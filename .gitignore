@@ -1,0 +1,18 @@
+# 비밀 값
+.env
+.env.*
+!.env.example
+
+# 화면
+node_modules/
+dist/
+
+# 서버
+.venv/
+__pycache__/
+*.sqlite3
+chroma_db/
+
+# 기타
+.DS_Store
+.vscode/

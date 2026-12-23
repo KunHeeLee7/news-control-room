@@ -1,0 +1,40 @@
+# 24시간 경제 뉴스 관제실
+
+미국 경제 뉴스를 하루 종일 확인해 사건별로 묶고, 중요한 것만 골라 한국어로 알려주는 서비스. 팀 관제탑의 온디바이스AI 수업 프로젝트로, Furiosa RNGD(NPU)의 언어 모델을 쓴다.
+
+![화면](docs/화면설계_전체.png)
+
+## 지금 상태
+
+| 부분 | 상태 |
+|---|---|
+| 화면 (React + Vite) | 완료. 예시 소식 5개로 움직인다. |
+| 기획서, API 명세서, ERD, 흐름도 | 완료. **[제안]** 값은 팀 확인 전 |
+| 서버 (FastAPI), 뉴스 수집, RNGD 연결 | 아직 없음 |
+
+## 실행
+
+Node.js 22 이상이 필요하다.
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+http://localhost:5173 에 접속한다.
+
+## 문서
+
+- [기획서](docs/prd-경제뉴스관제실.md)
+- [API 명세서](docs/API명세서.md)
+- [ERD](docs/ERD.md)
+- [로직 흐름도](docs/로직흐름도.md)
+- `docs/images/`: 흐름도와 ERD 그림 (발표 자료용)
+- [화면 코드 설명](frontend/README.md)
+
+`docs/화면설계.html`은 화면을 파일 하나로 합친 것이다. 내려받아 브라우저로 열면 된다. 화면을 고칠 때는 `frontend/src`를 고친다.
+
+## 주의
+
+RNGD API 키는 `.env`에만 두고 올리지 않는다.
