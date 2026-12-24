@@ -16,3 +16,9 @@ chroma_db/
 # 기타
 .DS_Store
 .vscode/
+
+# SQLite sidecars, local databases and test tools
+*.sqlite3-*
+backend/data/
+.pytest_cache/
+.ruff_cache/

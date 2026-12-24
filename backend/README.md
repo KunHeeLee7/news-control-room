@@ -1,0 +1,74 @@
+# 경제 뉴스 관제실 DB 연동 안내
+
+팀 저장소의 backend 폴더에서 실행한다. Python 3.12 환경에서 검증했다. SQLite는 표준 라이브러리로 실행되고 Chroma와 테스트 도구는 uv.lock으로 설치한다.
+
+```powershell
+cd backend
+uv sync --frozen
+uv run python -m app.db
+uv run python -m app.seed_demo
+uv run python -m app.db --demo
+uv run pytest -q
+```
+
+실제 수집 DB는 data/news.sqlite3, 데모는 data/demo.sqlite3다. DB가 없으면 초기화한다. 모르는 스키마나 다른 모드의 DB에 덮어쓰지 않는다. 이 브랜치 이전의 인수인계용 SQL로 만든 실험 파일은 별도 보관하고 새 경로를 쓴다. 데모는 frontend의 5건을 옮긴 시연용 스냅샷이다. 시각은 첫 실행에 맞추고 12시간 이후 시드 명령을 다시 실행하면 날짜를 옮긴다. 원문 전문과 실제 수집 결과가 없다.
+
+## 카드 목록을 확인하는 가장 빠른 방법
+
+```powershell
+uv run python -c "from app.db import Database,DEMO; d=Database(DEMO,demo=True); print([e['title_ko'] for e in d.load_lists()['fresh']])"
+```
+
+## 수집 담당 → AI 담당 → 화면 담당
+
+1. 수집 담당은 출처 이용 조건과 AI 허용 여부를 먼저 확인한다. source(name, kind, feed_url, interval_min)으로 출처를 등록한다. 같은 URL의 이름이나 종류를 바꾸면 오류가 난다. save_batch(source_id, items, cursor)는 새 글과 마지막 처리 위치를 함께 저장한다. 실패하면 source_error(source_id, code)로 오류를 남긴다. 수집기가 사용할 커서는 sources.cursor_value다. 같은 URL의 제목·본문 해시가 달라졌으면 반환값 changed에 담기므로 수집기가 별도 기록한다. 자동 정정과 원문 덮어쓰기는 하지 않는다.
+2. AI 담당은 claim_next()로 오래된 글부터 한 건을 선점한다. 비어 있으면 None이다. 기본 300초 안에 처리하고 모델 호출 중 DB 잠금을 유지하지 않는다. 신규·중복·후속 판정, 수치·내용 검증은 AI 파이프라인에서 먼저 수행한다. 아래 예시는 네트워크나 모델을 부르지 않는다.
+3. 화면 담당은 GET /events에 load_lists(), GET /events/new에 changes_since(since), GET /events/{id}에 load_event(id)를 연결한다. 조회 결과는 일반 dict다. 단건 None은 404로 변환한다. POST /ask의 근거는 resolve_evidence(article_id,event_id)로 확인한다. 시간은 시간대가 필요하며 내부 UTC, 응답 한국 시간이다. since는 서버가 준 checked_at을 그대로 URL 인코딩한다. 새 알림은 changed_at 기준이며 24시간이 지난 카드는 알림에서 빠진다.
+
+### 실행 가능한 예시
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from app.db import Database
+
+with TemporaryDirectory() as folder:
+    db = Database(Path(folder) / "example.sqlite3")
+    source = db.source("가상 기관", "official", "https://example.org/feed", 1)
+    db.save_batch(source, [{
+        "url": "https://example.org/gdp",
+        "publisher": "가상 기관", "title": "GDP report",
+        "published_at": "2026-12-23T13:30:00Z",
+        "body": "Quarterly GDP growth was 4.3 percent annualized."
+    }], cursor="batch-1")
+    job = db.claim_next()
+    result = db.apply_result(job["article_id"], job["tries"], {
+        "action": "create", "relation": "신규", "target_event_id": None,
+        "evidence_article_ids": [job["article_id"]],
+        "card": {
+            "title_ko": "GDP 발표", "summary_ko": "연율 4.3% 성장했어요.",
+            "key_label": "연율", "key_value": "4.3%", "indicator": "GDP",
+            "why_ko": "경기 흐름을 보여줘요.", "good_ko": "경제 규모가 늘었어요.",
+            "worry_ko": "앞으로의 성장률은 알 수 없어요.",
+            "importance": 4, "importance_reason": "전체 경제 지표"
+        }
+    })
+    print(db.load_event(result["event_id"]))
+```
+
+- 글의 body는 허용된 공식 전문만 받는다. 언론 기사 본문은 반드시 None으로 둔다. title_ko, origin_key(인용 계통), title_key(제목 묶음), priority(관련 뉴스 정렬 우선순위)는 수집·분석 담당이 제공할 수 있다. 제목 유사도나 취재 독립성을 DB가 자동으로 판정하지 않는다.
+- create는 새 ID를 발급한다. 나머지 작업은 target_event_id가 필요하다. attach는 중복 또는 짧은 공식 후속의 링크만 붙여 카드와 알림 시각을 보존한다. update는 공식 후속 전용이며 본문 600자 미만이면 attach로 바뀐다. promote는 언론 기사로 만든 카드를 최초 공식 자료로 다시 쓰는 경우에만 쓴다. 공식 원문 안내는 change_ko, 번역 기사 제목은 decision의 title_ko, 카드 비교표는 card.compare에 전달한다.
+- 정상 저장은 같은 트랜잭션에서 원문 연결, 점수, 카드와 이력을 반영한다. 입력 검증이 실패하면 저장을 롤백하고 해당 글은 작업자가 계속 소유한다. 작업자는 mark_failure(article_id, tries, error_code, retry_at)로 재시도 시각을 지정한다. 생략하거나 세 번째 선점이면 failed로 끝난다. StaleWork는 다른 작업자가 이어받았거나 기한이 지났다는 뜻이다. 기존 결과를 버린다.
+- rules.py는 PRD의 초기값을 사용한다. 공식 링크 존재와 기사 수는 사실 여부를 보증하지 않는다. 확인한 상충 사례는 review(event_id,"conflict",reason,0.2)로 표시한다. clear_review로 명시적으로 해제한다. 주기적으로 refresh_scores()를 호출해 시간 경과에 따른 화제성을 갱신한다. 대표 점수·충돌 상태의 상세 이유는 내부 전용이다.
+- reserve_call(scope,start,end,limit,request)는 공통 키의 한도 구간 [start,end)에서 전송 전에 슬롯을 확보한다. request에 model, task, 선택 article_id를 준다. 반환값이 None이면 호출 보류, 그 외에는 finish_call(request_id,"ok",elapsed_ms) 등으로 마친다. 실패와 재시도도 한도에 포함한다. 서로 다른 DB나 별도 도구의 호출까지 집계하지 않는다.
+
+## Chroma 연결
+
+- app.vectors.VectorStore(db)를 같은 서버에서 한 번 만들고 종료 시 store.client.close()를 호출한다. data/news.chroma 또는 data/demo.chroma 하위에 chroma_chunks가 생긴다. 내장 임베딩 모델은 내려받지 않는다.
+- 단일 색인 작업자가 db.pending_index()를 읽는다. job["document"]의 긴 전문을 누락 없이 나누고 Qwen 임베딩을 받은 다음 store.write(job, chunks, vectors)로 저장한다. 각 조각과 벡터는 1대1이다. 실패 시 db.finish_index(job, ok=False)를 사용한다. 색인은 나중에 다시 시도할 수 있다.
+- store.search(vector, kind="card", since=start, limit=5)는 사건 카드 후보를 찾는다. 원문 질의는 kind="article"을 쓰고 상세 화면에서는 event_id도 전달한다. 시간 범위는 초 단위 [since,until)이다. 모델 변경 시 기존 컬렉션과 다른 차원의 벡터를 섞지 않는다.
+- db.backup(새 파일 경로)으로 SQLite를 복사한다. Chroma는 별도다. 벡터 저장소를 잃은 경우 db.requeue_index() 후 같은 임베딩으로 다시 저장한다. 완료할 때까지 검색 결과가 비어 있을 수 있다.
+
+## 이번 구현의 경계
+
+서버 스케줄러, RSS 수집, LLM 검증, 실제 임베딩 요청, FastAPI 라우트, React 연동은 별도 작업이다. 테스트는 임시 SQLite와 실제 로컬 Chroma에 합성 벡터를 넣어 실행한다. API 키와 원문, DB, WAL, 백업은 커밋하지 않는다.
