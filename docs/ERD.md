@@ -14,7 +14,7 @@ erDiagram
 
     sources {
         int id PK
-        text name "예: 미국 연준"
+        text name "예: 미국 연준, GDELT, PBS"
         text kind "official 또는 news"
         text feed_url
         int interval_min "1 또는 15"
@@ -92,6 +92,7 @@ erDiagram
 - **`published_at`과 `changed_at`을 나눈다.** 새 소식과 지난 소식은 발표 시각(`published_at`)으로, 알림은 화면에 올라온 시각(`changed_at`)으로 정한다. `changed_at`은 카드를 새로 썼을 때만 바꾼다. 신규 카드, 후속 내용 추가, 기사로 만든 카드를 공식 발표로 다시 쓴 경우다.
 - **`place`와 `major`는 저장하지 않는다.** 시간이 지나거나 기사가 늘면 바뀌므로 요청 때 계산한다.
 - **비교 표는 `compare_json`에 통째로 둔다.** 항목별로 검색할 일이 없다.
+- **GDELT 기사의 `published_at`에는 기사 발표 시각을 넣고, 없으면 GDELT가 찾은 시각을 넣는다.** 파일 하나를 확인하니 발표 시각(`PAGE_PRECISEPUBTIMESTAMP`)이 있는 기사는 약 60%였다. 시간대가 적혀 있지 않으므로 UTC인지는 만들 때 확인한다.
 - **언론사 기사의 본문은 저장하지 않는다.** 제목과 링크만 둔다. 본문은 공식 발표만 Chroma에 넣고, 중간에 자르지 않고 전문을 넣는다.
 - **`relation`의 `후속`은 공식 발표에만 쓴다.** 언론 기사는 `신규` 아니면 `중복`이다.
 - **회원과 대화 표는 없다.** 회원가입이 없고, 대화는 브라우저에만 둔다.
@@ -103,7 +104,7 @@ erDiagram
 | API의 값 | 가져오는 곳 |
 |---|---|
 | `updates[]` | `event_updates` → `articles.url`, `sources.name`. `label`은 발표 시각과 `change_ko`로 만든다. |
-| `related[]` | `articles` 중 출처가 `news`인 것. 언론사마다 하나씩 최근 순 3개 |
+| `related[]` | `articles` 중 출처가 `news`인 것. 언론사마다 하나씩, 큰 언론사 먼저 최근 순 3개 |
 | `compare[]` | `events.compare_json` |
 | `sources[].ok` | `last_error`가 비어 있으면 참 |
 

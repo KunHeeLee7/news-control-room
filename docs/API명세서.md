@@ -122,7 +122,7 @@
 | `good_ko` | 문자열 | 좋은 점 |
 | `worry_ko` | 문자열 | 걱정되는 점 |
 | `updates` | 목록 | 공식 발표 원문 `{ source, label, url }`, 최근 순. 기사만 있는 소식은 `[]` |
-| `related` | 목록 | 관련 뉴스 `{ publisher, title_ko, url }`, 3개까지 **[제안]** |
+| `related` | 목록 | 관련 뉴스 `{ publisher, title_ko, url }`, 큰 언론사 먼저 3개까지 **[제안]** |
 | `example_question` | 문자열 또는 `null` | 상세 화면의 예시 질문 |
 
 ```json
