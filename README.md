@@ -10,7 +10,8 @@
 |---|---|
 | 화면 (React + Vite) | 완료. 예시 소식 5개로 움직인다. |
 | 기획서, API 명세서, ERD, 흐름도 | 완료. **[제안]** 값은 팀 확인 전 |
-| 서버 (FastAPI), 뉴스 수집, RNGD 연결 | 아직 없음 |
+| RNGD 모델 | 실제 뉴스 70개로 시험함. [검증 결과](docs/검증결과.md) |
+| 서버 (FastAPI), 자동 수집, DB | 아직 없음 |
 
 ## 실행
 
@@ -30,6 +31,7 @@ http://localhost:5173 에 접속한다.
 - [API 명세서](docs/API명세서.md)
 - [ERD](docs/ERD.md)
 - [로직 흐름도](docs/로직흐름도.md)
+- [검증 결과](docs/검증결과.md)
 - `docs/images/`: 흐름도와 ERD 그림 (발표 자료용)
 - [화면 코드 설명](frontend/README.md)
 
