@@ -1,6 +1,6 @@
 # ERD
 
-- 상태: 설계. 소식과 글은 SQLite에, 검색용 글 조각과 벡터는 Chroma에 둔다. **[제안]**
+- [DB 실행과 연동](../backend/README.md) · [SQLite 초기 스키마](../backend/migrations/001_init.sql) · SQLite 업무 테이블 6개, 관리 테이블 1개와 Chroma 컬렉션 1개
 - 관련 문서: [기획서](prd-경제뉴스관제실.md), [API 명세서](API명세서.md), [로직 흐름도](로직흐름도.md)
 
 ```mermaid
@@ -12,18 +12,60 @@ erDiagram
     articles |o--o{ chroma_chunks : "나눈다"
     events |o--o{ chroma_chunks : "요약도 넣는다"
 
+    events ||--|{ event_versions : "발행 이력"
+    articles ||--o| event_versions : "변경 원인"
+    articles |o--o{ model_calls : "요청 기록"
+
+    service_state {
+        int id PK
+        text mode
+        text watermark
+    }
+    event_versions {
+        text event_id PK,FK
+        int revision PK
+        int article_id FK
+        text action
+        text snapshot_json
+        text changed_at
+        text model
+        text prompt_version
+    }
+    model_calls {
+        int id PK
+        text request_id UK
+        text quota_scope
+        int article_id FK
+        text model
+        text task
+        text started_at
+        int elapsed_ms
+        text outcome
+        text error_code
+    }
     sources {
         int id PK
         text name "예: 미국 연준, GDELT, PBS"
         text kind "official 또는 news"
         text feed_url
         int interval_min "1 또는 15"
+        int enabled
+        text cursor_value
         text last_success_at
         text last_error
     }
     events {
         text id PK
         text status "신규 또는 후속"
+        text country
+        text institution
+        text indicator
+        text period_key
+        text release_stage
+        text verification
+        text verification_reason
+        int revision
+        text index_state
         text title_ko
         text summary_ko
         text key_label
@@ -53,13 +95,24 @@ erDiagram
         text published_at
         text collected_at
         text relation "신규, 중복, 후속"
-        text state "pending, done, failed"
+        text state "pending, processing, done, failed"
+        text source_kind
+        text body_text
+        text content_hash
+        text origin_key
+        text title_key
+        int priority
+        text index_state
+        text lease_until
+        text next_try_at
+        text last_error
         int tries
     }
     event_updates {
         int id PK
         text event_id FK
         int article_id FK "공식 발표 글"
+        text source_kind
         text change_ko "예: 3차 발표"
         text published_at
     }
@@ -68,6 +121,9 @@ erDiagram
         text kind "article 또는 card"
         int article_id
         text event_id
+        int revision
+        text doc_key
+        int part
         int published_ts
         text document
         vector embedding
@@ -84,6 +140,9 @@ erDiagram
 | `events` | 화면의 소식 하나. 점수도 여기에 둔다. |
 | `articles` | 수집한 글 하나. 신뢰도와 화제성은 여기서 기사 수를 세어 구한다. |
 | `event_updates` | 소식에 붙은 공식 발표. 상세 화면의 "공식 발표 원문"이 된다. 기사는 넣지 않는다. |
+| `event_versions` | 새 카드, 공식 재작성, 후속 발표 시점의 카드 원본을 보존한다. |
+| `model_calls` | 재시도까지 포함한 모델별 호출량과 시간, 오류 코드. |
+| `service_state` | 실사용·시연 구분과 변경 조회의 순서를 보장하는 단일 행. |
 | `chroma_chunks` | 비슷한 글을 찾는 데 쓴다. `article`은 원문 조각, `card`는 한국어 요약이다. |
 
 ## 정한 이유
@@ -93,7 +152,7 @@ erDiagram
 - **`place`와 `major`는 저장하지 않는다.** 시간이 지나거나 기사가 늘면 바뀌므로 요청 때 계산한다.
 - **비교 표는 `compare_json`에 통째로 둔다.** 항목별로 검색할 일이 없다.
 - **GDELT 기사의 `published_at`에는 기사 발표 시각을 넣고, 없으면 GDELT가 찾은 시각을 넣는다.** 파일 하나를 확인하니 발표 시각(`PAGE_PRECISEPUBTIMESTAMP`)이 있는 기사는 약 60%였다. 시간대가 적혀 있지 않으므로 UTC인지는 만들 때 확인한다.
-- **언론사 기사의 본문은 저장하지 않는다.** 제목과 링크만 둔다. 본문은 공식 발표만 Chroma에 넣고, 중간에 자르지 않고 전문을 넣는다.
+- **언론사 기사의 본문은 저장하지 않는다.** 제목과 링크만 둔다. 공식 발표의 허용된 전문은 SQLite에 보존하고 검색용 조각은 Chroma에 둔다.
 - **`relation`의 `후속`은 공식 발표에만 쓴다.** 언론 기사는 `신규` 아니면 `중복`이다.
 - **회원과 대화 표는 없다.** 회원가입이 없고, 대화는 브라우저에만 둔다.
 - **시각은 UTC로 저장한다.** 응답할 때 한국 시각으로 바꾼다.
@@ -108,6 +167,6 @@ erDiagram
 | `compare[]` | `events.compare_json` |
 | `sources[].ok` | `last_error`가 비어 있으면 참 |
 
-## 찾기 빠르게 할 인덱스
+## 인덱스
 
-`events(published_at)`, `events(changed_at)`, `articles(event_id, published_at)`, `articles(state)`
+[001_init.sql](../backend/migrations/001_init.sql)의 발표 시각, 변경 시각, 지표·기간, 처리 대기열, 사건별 기사·발표와 호출량 조회 인덱스를 사용한다.

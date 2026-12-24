@@ -14,7 +14,12 @@
 
 ## 관련 파일
 
-서버 파일은 모두 새로 만든다. 이름은 만들면서 바뀔 수 있다.
+DB 계층은 [실행 안내](../backend/README.md)를 참고한다. 체크는 팀 검토 후에 한다.
+
+- `backend/migrations/001_init.sql` - SQLite 초기 스키마
+- `backend/app/seed_demo.py`, `backend/app/demo.json` - 시연 전용 DB 생성
+- `backend/app/vectors.py` - Chroma에 외부 벡터 저장 및 검색
+- `backend/tests/test_db.py` - DB 통합 검사
 
 - `backend/pyproject.toml` - 서버에 필요한 패키지
 - `backend/.env.example` - 필요한 설정 이름만 적은 예시
