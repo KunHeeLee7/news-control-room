@@ -130,7 +130,7 @@ erDiagram
     }
 ```
 
-`chroma_chunks`는 SQLite의 표가 아니라 Chroma 컬렉션이다. SQLite와 외래 키로 묶이지 않으므로 `event_id`와 `article_id`를 메타데이터로 넣어 서버가 맞춘다.
+`chroma_chunks`는 SQLite의 표가 아니라 Chroma 컬렉션이다. SQLite와 외래 키로 묶이지 않으므로 `event_id`와 `article_id`를 메타데이터로 넣어 서버가 맞춘다. Windows에서 경로에 한글이 있으면 영어 경로에 따로 저장한다.
 
 ## 표마다 하는 일
 
@@ -162,10 +162,10 @@ erDiagram
 
 | API의 값 | 가져오는 곳 |
 |---|---|
-| `updates[]` | `event_updates` → `articles.url`, `sources.name`. `label`은 발표 시각과 `change_ko`로 만든다. |
+| `updates[]` | `event_updates` → `articles.url`, `sources.name`. `label`은 발표 시각과 `change_ko`로 만든다. 예: `12월 23일 22:30 · 3차 발표` |
 | `related[]` | `articles` 중 출처가 `news`인 것. 언론사마다 하나씩, 큰 언론사 먼저 최근 순 3개 |
 | `compare[]` | `events.compare_json` |
-| `sources[].ok` | `last_error`가 비어 있으면 참 |
+| `sources[].ok` | `last_error`가 비어 있으면 참. 아직 수집 전이어도 참이다. |
 
 ## 인덱스
 

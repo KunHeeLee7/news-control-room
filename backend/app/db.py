@@ -46,6 +46,13 @@ def local(value):
     return time_of(value).astimezone(KST).isoformat() if value else None
 
 
+def release_label(published_at, change_ko):
+    """API format: '12월 23일 22:30 발표' or '12월 23일 22:30 · 3차 발표'."""
+    t = time_of(published_at).astimezone(KST)
+    when = f"{t.month}월 {t.day}일 {t:%H:%M}"
+    return f"{when} 발표" if change_ko == "발표" else f"{when} · {change_ko}"
+
+
 def safe_url(value):
     url = urlsplit(value.strip())
     if url.scheme not in ("http", "https") or not url.hostname or url.username is not None:
@@ -242,25 +249,23 @@ class Database:
                     raise ValueError("Invalid action")
                 if not official and (action != "attach" or relation != "중복"):
                     raise ValueError("Only official releases can revise cards")
-                if action == "update":
-                    if relation != "후속":
-                        raise ValueError("Follow-up expected")
-                    if len((article["body_text"] or "").strip()) < 600:
-                        action = "attach"
-                if (
-                    action == "promote"
-                    and c.execute(
-                        "SELECT 1 FROM event_versions v JOIN articles a ON a.id=v.article_id WHERE v.event_id=? AND a.source_kind='official'",
-                        (target,),
-                    ).fetchone()
-                ):
+                if action == "update" and relation != "후속":
+                    raise ValueError("Follow-up expected")
+                has_official_card = c.execute(
+                    "SELECT 1 FROM event_versions v JOIN articles a ON a.id=v.article_id WHERE v.event_id=? AND a.source_kind='official'",
+                    (target,),
+                ).fetchone()
+                if action == "promote" and has_official_card:
                     raise ValueError("Already based on official release")
-                if (
-                    action != "attach"
-                    and article["published_at"] < prev["published_at"]
-                    and action != "promote"
-                ):
-                    raise ValueError("Older release cannot replace current card")
+                if action == "update":
+                    if not has_official_card:
+                        # News often carries a later time than the release it reports.
+                        action = "promote"
+                    elif (
+                        len((article["body_text"] or "").strip()) < 600
+                        or article["published_at"] < prev["published_at"]
+                    ):
+                        action = "attach"
             for ref in decision.get("evidence_article_ids", []):
                 if ref != article_id and (
                     not prev
@@ -313,7 +318,7 @@ class Database:
             if official:
                 c.execute(
                     """INSERT INTO event_updates(event_id,article_id,change_ko,published_at) VALUES (?,?,?,?)""",
-                    (target, article_id, decision.get("change_ko", relation), article["published_at"]),
+                    (target, article_id, decision.get("change_ko") or "발표", article["published_at"]),
                 )
             self._score(c, target, at)
             event = dict(c.execute("SELECT * FROM events WHERE id=?", (target,)).fetchone())
@@ -379,6 +384,8 @@ class Database:
 
     def refresh_scores(self, now=None):
         with self.transaction(True) as c:
+            if c.execute("SELECT mode FROM service_state").fetchone()[0] == "demo":
+                return  # Demo scores are fixed, not derived from its few links.
             for row in c.execute(
                 "SELECT id FROM events WHERE buzz>0 OR published_at>?",
                 (stamp(time_of(now) - timedelta(days=1)),),
@@ -407,7 +414,7 @@ class Database:
         data["updates"] = [
             {
                 "source": r["name"],
-                "label": f"{local(r['published_at'])[:16].replace('T', ' ')} · {r['change_ko']}",
+                "label": release_label(r["published_at"], r["change_ko"]),
                 "url": r["url"],
             }
             for r in c.execute(
@@ -463,7 +470,7 @@ class Database:
                 "sources": [
                     {
                         "name": r["name"],
-                        "ok": bool(r["last_success_at"]) and not r["last_error"],
+                        "ok": not r["last_error"],
                         "last_success_at": local(r["last_success_at"]),
                     }
                     for r in c.execute("SELECT * FROM sources WHERE enabled=1 ORDER BY id")
@@ -488,11 +495,19 @@ class Database:
     def resolve_evidence(self, article_id, event_id):
         with self.transaction() as c:
             row = c.execute(
-                """SELECT publisher AS source,coalesce(title_ko,title) AS label,url
-                FROM articles WHERE id=? AND event_id=? AND state='done'""",
+                """SELECT a.publisher,coalesce(a.title_ko,a.title) title,a.url,s.name,u.published_at,u.change_ko
+                FROM articles a JOIN sources s ON s.id=a.source_id
+                LEFT JOIN event_updates u ON u.article_id=a.id
+                WHERE a.id=? AND a.event_id=? AND a.state='done'""",
                 (article_id, event_id),
             ).fetchone()
-            return dict(row) if row else None
+            if not row:
+                return None
+            if row["change_ko"]:
+                source, label = row["name"], release_label(row["published_at"], row["change_ko"])
+            else:
+                source, label = row["publisher"], row["title"]
+            return {"source": source, "label": label, "url": row["url"]}
 
     def reserve_call(self, scope, start, end, limit, request, *, now=None):
         """One shared database per actual quota scope. Reserve before calling the model."""

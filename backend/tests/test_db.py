@@ -1,12 +1,15 @@
+import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
 from app.db import Database, StaleWork, stamp, time_of
 from app.rules import score
 from app.seed_demo import seed
+from app.vectors import VectorStore, default_folder
 
 T = time_of("2026-12-24T03:00:00Z")
 CARD = {
@@ -156,6 +159,54 @@ def test_promote_and_cursor(db):
     assert one(db, "SELECT revision FROM events") == 2
 
 
+def test_late_official_release(db):
+    # News first: the release has an earlier time but must still take over the card.
+    publish(db, 1, kind=2)
+    early = T - timedelta(minutes=30)
+    result = publish(db, 2, "update", when=early, key_value="4.4%")
+    assert result["action"] == "promote"
+    event = db.load_event("gdp", T)
+    assert (event["key_value"], event["reliability"], event["major"]) == ("4.4%", 1.0, True)
+    # Official card: an even older release only adds its link.
+    result = publish(db, 3, "update", when=early - timedelta(days=1), key_value="4.0%")
+    assert result["action"] == "attach"
+    event = db.load_event("gdp", T)
+    assert event["key_value"] == "4.4%" and len(event["updates"]) == 2
+
+
+def test_labels(db):
+    publish(db, 1)
+    publish(db, 2, "attach", 2)
+    label = "12월 24일 12:00 발표"
+    assert db.load_event("gdp", T)["updates"][0]["label"] == label
+    assert db.resolve_evidence(1, "gdp") == {
+        "source": "Fed",
+        "label": label,
+        "url": "https://example.org/1",
+    }
+    assert db.resolve_evidence(2, "gdp")["source"] == "P2"
+    assert db.resolve_evidence(2, "gdp")["label"] == "2"
+
+
+def test_demo_matches_screen(tmp_path):
+    demo = seed(tmp_path / "sample.sqlite3", T)
+    before = demo.load_lists(T)
+    demo.refresh_scores(T)
+    assert [e["buzz"] for e in demo.load_lists(T)["fresh"]] == [e["buzz"] for e in before["fresh"]]
+    assert demo.load_event("fed", T)["related"][0]["publisher"] == "CNBC"
+    assert demo.load_event("gdp", T)["updates"][0]["label"].endswith(" · 3차 발표")
+
+
+def test_chroma_folder(tmp_path):
+    ascii_db = Path("C:/repo/news.sqlite3")
+    assert default_folder(ascii_db) == Path("C:/repo/news.chroma")
+    if os.name == "nt":
+        first = default_folder(Path("C:/한글/news.sqlite3"))
+        assert str(first).isascii() and first != default_folder(Path("C:/한글/demo.sqlite3"))
+        with pytest.raises(ValueError):
+            VectorStore(Database(tmp_path / "a.sqlite3"), tmp_path / "한글")
+
+
 def test_rollback_and_reject_invalid_article(db):
     publish(db, 1)
     with pytest.raises(sqlite3.IntegrityError):
@@ -206,8 +257,6 @@ def test_quota(db):
 
 
 def test_chroma(db):
-    from app.vectors import VectorStore
-
     publish(db, 1)
     vs = VectorStore(db)
     jobs = db.pending_index()

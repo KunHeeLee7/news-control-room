@@ -1,8 +1,19 @@
 """Chroma storage for externally supplied vectors. Use one indexing worker."""
 
+import hashlib
+import os
 from pathlib import Path
 
 from .db import time_of
+
+
+def default_folder(db_path):
+    """Chroma on Windows cannot reopen a large index under a non-ASCII path."""
+    folder = Path(db_path).with_suffix(".chroma")
+    if os.name != "nt" or str(folder).isascii():
+        return folder
+    key = hashlib.sha256(str(folder).encode()).hexdigest()[:12]
+    return Path(os.environ["PROGRAMDATA"]) / "news-control-room" / f"{key}.chroma"
 
 
 class VectorStore:
@@ -11,7 +22,11 @@ class VectorStore:
         from chromadb.config import Settings
 
         self.db = db
-        path = Path(folder) if folder else db.path.with_suffix(".chroma")
+        path = Path(folder).resolve() if folder else default_folder(db.path)
+        if os.name == "nt" and not str(path).isascii():
+            raise ValueError("Chroma folder must be an ASCII path on Windows")
+        path.mkdir(parents=True, exist_ok=True)
+        self.path = path
         self.client = chromadb.PersistentClient(
             path=str(path), settings=Settings(anonymized_telemetry=False)
         )

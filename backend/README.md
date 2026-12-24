@@ -21,7 +21,7 @@ uv run python -c "from app.db import Database,DEMO; d=Database(DEMO,demo=True); 
 
 ## 수집 담당 → AI 담당 → 화면 담당
 
-1. 수집 담당은 출처 이용 조건과 AI 허용 여부를 먼저 확인한다. source(name, kind, feed_url, interval_min)으로 출처를 등록한다. 같은 URL의 이름이나 종류를 바꾸면 오류가 난다. save_batch(source_id, items, cursor)는 새 글과 마지막 처리 위치를 함께 저장한다. 실패하면 source_error(source_id, code)로 오류를 남긴다. 수집기가 사용할 커서는 sources.cursor_value다. 같은 URL의 제목·본문 해시가 달라졌으면 반환값 changed에 담기므로 수집기가 별도 기록한다. 자동 정정과 원문 덮어쓰기는 하지 않는다.
+1. 수집 담당은 출처 이용 조건과 AI 허용 여부를 먼저 확인한다. source(name, kind, feed_url, interval_min)으로 출처를 등록한다. 같은 URL의 이름이나 종류를 바꾸면 오류가 난다. save_batch(source_id, items, cursor)는 새 글과 마지막 처리 위치를 함께 저장한다. 제목이나 시각이 없거나 주소가 잘못된 글이 하나라도 있으면 묶음 전체를 저장하지 않으므로 먼저 걸러낸다. 실패하면 source_error(source_id, code)로 오류를 남긴다. 수집기가 사용할 커서는 sources.cursor_value다. 같은 URL의 제목·본문 해시가 달라졌으면 반환값 changed에 담기므로 수집기가 별도 기록한다. 자동 정정과 원문 덮어쓰기는 하지 않는다.
 2. AI 담당은 claim_next()로 오래된 글부터 한 건을 선점한다. 비어 있으면 None이다. 기본 300초 안에 처리하고 모델 호출 중 DB 잠금을 유지하지 않는다. 신규·중복·후속 판정, 수치·내용 검증은 AI 파이프라인에서 먼저 수행한다. 아래 예시는 네트워크나 모델을 부르지 않는다.
 3. 화면 담당은 GET /events에 load_lists(), GET /events/new에 changes_since(since), GET /events/{id}에 load_event(id)를 연결한다. 조회 결과는 일반 dict다. 단건 None은 404로 변환한다. POST /ask의 근거는 resolve_evidence(article_id,event_id)로 확인한다. 시간은 시간대가 필요하며 내부 UTC, 응답 한국 시간이다. since는 서버가 준 checked_at을 그대로 URL 인코딩한다. 새 알림은 changed_at 기준이며 24시간이 지난 카드는 알림에서 빠진다.
 
@@ -57,15 +57,15 @@ with TemporaryDirectory() as folder:
 ```
 
 - 글의 body는 허용된 공식 전문만 받는다. 언론 기사 본문은 반드시 None으로 둔다. title_ko, origin_key(인용 계통), title_key(제목 묶음), priority(관련 뉴스 정렬 우선순위)는 수집·분석 담당이 제공할 수 있다. 제목 유사도나 취재 독립성을 DB가 자동으로 판정하지 않는다.
-- create는 새 ID를 발급한다. 나머지 작업은 target_event_id가 필요하다. attach는 중복 또는 짧은 공식 후속의 링크만 붙여 카드와 알림 시각을 보존한다. update는 공식 후속 전용이며 본문 600자 미만이면 attach로 바뀐다. promote는 언론 기사로 만든 카드를 최초 공식 자료로 다시 쓰는 경우에만 쓴다. 공식 원문 안내는 change_ko, 번역 기사 제목은 decision의 title_ko, 카드 비교표는 card.compare에 전달한다.
+- create는 새 ID를 발급한다. 나머지 작업은 target_event_id가 필요하다. attach는 중복 또는 짧은 공식 후속의 링크만 붙여 카드와 알림 시각을 보존한다. update는 공식 후속 전용이며 본문이 600자 미만이거나 지금 카드보다 먼저 나온 발표면 attach로 바뀐다. 언론 기사로만 만든 카드면 길이와 시각에 상관없이 promote로 바뀌므로 card를 항상 함께 준다. promote는 언론 기사로 만든 카드를 최초 공식 자료로 다시 쓰는 경우에만 쓴다. 공식 원문 안내는 change_ko(예: 3차 발표, 없으면 발표), 번역 기사 제목은 decision의 title_ko, 카드 비교표는 card.compare에 전달한다.
 - 정상 저장은 같은 트랜잭션에서 원문 연결, 점수, 카드와 이력을 반영한다. 입력 검증이 실패하면 저장을 롤백하고 해당 글은 작업자가 계속 소유한다. 작업자는 mark_failure(article_id, tries, error_code, retry_at)로 재시도 시각을 지정한다. 생략하거나 세 번째 선점이면 failed로 끝난다. StaleWork는 다른 작업자가 이어받았거나 기한이 지났다는 뜻이다. 기존 결과를 버린다.
-- rules.py는 PRD의 초기값을 사용한다. 공식 링크 존재와 기사 수는 사실 여부를 보증하지 않는다. 확인한 상충 사례는 review(event_id,"conflict",reason,0.2)로 표시한다. clear_review로 명시적으로 해제한다. 주기적으로 refresh_scores()를 호출해 시간 경과에 따른 화제성을 갱신한다. 대표 점수·충돌 상태의 상세 이유는 내부 전용이다.
+- rules.py는 PRD의 초기값을 사용한다. 공식 링크 존재와 기사 수는 사실 여부를 보증하지 않는다. 확인한 상충 사례는 review(event_id,"conflict",reason,0.2)로 표시한다. clear_review로 명시적으로 해제한다. 주기적으로 refresh_scores()를 호출해 시간 경과에 따른 화제성을 갱신한다. 시연 DB에서는 점수를 바꾸지 않는다. 대표 점수·충돌 상태의 상세 이유는 내부 전용이다.
 - reserve_call(scope,start,end,limit,request)는 공통 키의 한도 구간 [start,end)에서 전송 전에 슬롯을 확보한다. request에 model, task, 선택 article_id를 준다. 반환값이 None이면 호출 보류, 그 외에는 finish_call(request_id,"ok",elapsed_ms) 등으로 마친다. 실패와 재시도도 한도에 포함한다. 서로 다른 DB나 별도 도구의 호출까지 집계하지 않는다.
 
 ## Chroma 연결
 
-- app.vectors.VectorStore(db)를 같은 서버에서 한 번 만들고 종료 시 store.client.close()를 호출한다. data/news.chroma 또는 data/demo.chroma 하위에 chroma_chunks가 생긴다. 내장 임베딩 모델은 내려받지 않는다.
-- 단일 색인 작업자가 db.pending_index()를 읽는다. job["document"]의 긴 전문을 누락 없이 나누고 Qwen 임베딩을 받은 다음 store.write(job, chunks, vectors)로 저장한다. 각 조각과 벡터는 1대1이다. 실패 시 db.finish_index(job, ok=False)를 사용한다. 색인은 나중에 다시 시도할 수 있다.
+- app.vectors.VectorStore(db)를 같은 서버에서 한 번 만들고 종료 시 store.client.close()를 호출한다. data/news.chroma 또는 data/demo.chroma 하위에 chroma_chunks가 생긴다. Windows에서 저장소 경로에 한글이 있으면 조각이 많아진 뒤 Chroma가 다시 열리지 않으므로 C:/ProgramData/news-control-room 아래에 대신 만든다. 실제 위치는 store.path다. 저장소 폴더를 옮기면 새 위치에 만들어지므로 db.requeue_index()로 다시 넣는다. 내장 임베딩 모델은 내려받지 않는다.
+- 단일 색인 작업자가 db.pending_index()를 읽는다. job["document"]의 긴 전문을 누락 없이 나누고 Qwen 임베딩을 받은 다음 store.write(job, chunks, vectors)로 저장한다. 각 조각과 벡터는 1대1이다. 실패 시 db.finish_index(job, ok=False)를 사용한다. 색인은 나중에 다시 시도할 수 있다. 다음 claim_next()를 부르기 전에 pending_index()를 비운다. 색인 전인 카드는 검색되지 않아 같은 사건의 카드가 두 장 생길 수 있다.
 - store.search(vector, kind="card", since=start, limit=5)는 사건 카드 후보를 찾는다. 원문 질의는 kind="article"을 쓰고 상세 화면에서는 event_id도 전달한다. 시간 범위는 초 단위 [since,until)이다. 모델 변경 시 기존 컬렉션과 다른 차원의 벡터를 섞지 않는다.
 - db.backup(새 파일 경로)으로 SQLite를 복사한다. Chroma는 별도다. 벡터 저장소를 잃은 경우 db.requeue_index() 후 같은 임베딩으로 다시 저장한다. 완료할 때까지 검색 결과가 비어 있을 수 있다.
 

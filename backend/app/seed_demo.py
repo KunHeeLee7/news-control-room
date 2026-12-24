@@ -91,8 +91,8 @@ def seed(path=DEMO, now=None):
                     date = stamp(published - timedelta(days=28 * n if kind == "official" else 0))
                     aid = c.execute(
                         """INSERT INTO articles(source_id,source_kind,event_id,url,publisher,
-                        title,title_ko,published_at,collected_at,relation,state)
-                        VALUES(?,?,?,?,?,?,?,?,?,?,'done')""",
+                        title,title_ko,priority,published_at,collected_at,relation,state)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,'done')""",
                         (
                             sid,
                             kind,
@@ -101,6 +101,7 @@ def seed(path=DEMO, now=None):
                             pub,
                             title,
                             title,
+                            len(links) - n,
                             date,
                             at,
                             "중복" if kind == "news" else "신규" if n else e["status"],
