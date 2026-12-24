@@ -1,5 +1,5 @@
 // 서버와 주고받는 곳. 지금은 예시 데이터를 돌려준다.
-// FastAPI가 준비되면 아래 네 함수의 안쪽만 fetch로 바꾸면 되고, 화면 코드는 고치지 않는다.
+// FastAPI가 준비되면 아래 네 함수의 안쪽을 fetch로 바꾼다. App.jsx에서 고칠 것은 frontend/README.md에 있다.
 // 주고받는 값은 docs/API명세서.md와 같다.
 import { MOCK_ANSWERS, MOCK_EVENTS, MOCK_KEYWORDS } from './mockEvents'
 import { classify, toLists } from '../lib/score'

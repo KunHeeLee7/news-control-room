@@ -33,7 +33,7 @@ http://localhost:5173 에 접속한다. 문법 검사는 `npm run lint`, 배포�
    - `getEvents` → `GET /events`
    - `getEvent` → `GET /events/{id}`
    - `getNewEvents` → `GET /events/new?since=`
-   - `askQuestion` → `POST /ask`
+   - `askQuestion` → `POST /ask`. 이어 묻기를 위해 `App.jsx`에서 같은 대화창의 최근 대화 3번을 `history`로 함께 보낸다
 2. `src/lib/demo.js`와 `DemoTimes.jsx`를 지우고, `App.jsx`의 시안용 시계를 `Date.now()`로 바꾼다. 새 소식 확인은 1분마다 되풀이하고, 받은 `checked_at`을 다음 `since`로 쓰며, 아직 안 본 새 소식은 지우지 말고 이어 붙인다.
 3. 소식을 나누고 개수를 자르는 일(`src/lib/score.js`)은 서버로 옮긴다.
 
