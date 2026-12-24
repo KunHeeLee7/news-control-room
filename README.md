@@ -28,6 +28,7 @@ http://localhost:5173 에 접속한다.
 ## 문서
 
 - [기획서](docs/prd-경제뉴스관제실.md)
+- [작업 목록](docs/tasks-prd-경제뉴스관제실.md)
 - [API 명세서](docs/API명세서.md)
 - [ERD](docs/ERD.md)
 - [로직 흐름도](docs/로직흐름도.md)
@@ -36,6 +37,20 @@ http://localhost:5173 에 접속한다.
 - [화면 코드 설명](frontend/README.md)
 
 `docs/화면설계.html`은 화면을 파일 하나로 합친 것이다. 내려받아 브라우저로 열면 된다. 화면을 고칠 때는 `frontend/src`를 고친다.
+
+## 개발 방법 (3-file system)
+
+AI에게 한 번에 작업 하나만 맡기고, 사람이 확인한 뒤 다음으로 넘어간다.
+
+| 단계 | AI에게 줄 지시서 | 결과물 |
+|---|---|---|
+| 1. 요구사항 정리 | [create-prd.md](ai-dev-tasks/create-prd.md) | [기획서](docs/prd-경제뉴스관제실.md) (완료) |
+| 2. 작업 분해 | [generate-tasks.md](ai-dev-tasks/generate-tasks.md) | [작업 목록](docs/tasks-prd-경제뉴스관제실.md) (팀 확인 전) |
+| 3. 단계별 실행 | [process-task-list.md](ai-dev-tasks/process-task-list.md) | 완료 체크, 커밋 |
+
+개발을 시작할 때는 AI에게 이렇게 말한다.
+
+> `ai-dev-tasks/process-task-list.md`의 규칙대로 `docs/tasks-prd-경제뉴스관제실.md`의 다음 작업을 해줘.
 
 ## 주의
 
