@@ -1,4 +1,4 @@
-:root{--k:#191f28;--g7:#4e5968;--g5:#6b7684;--g3:#d1d6db;--g2:#e5e8eb;--g1:#f2f4f6;--g0:#f9fafb;--blue:#3182f6;--bluet:#1b64da;--side:260px;--list:400px;--ease:.36s cubic-bezier(.3,.7,.2,1)}
+:root{--k:#191f28;--g7:#4e5968;--g5:#6b7684;--g3:#d1d6db;--g2:#e5e8eb;--g1:#f2f4f6;--g0:#f9fafb;--blue:#6e8cfb;--bluet:#50589c;--side:260px;--list:400px;--ease:.36s cubic-bezier(.3,.7,.2,1)}
 *{box-sizing:border-box}
 html,body,#root{height:100%}
 .app{height:100%;display:flex}
@@ -42,7 +42,7 @@ h1{font-size:30px;line-height:1.38;font-weight:700;letter-spacing:-.025em}
 .news h3 button{font-weight:700}
 .news p{margin:3px 0 4px}
 .list h2{font-size:18px;margin:34px 0 0}
-.badge{display:inline-flex;align-items:center;gap:4px;background:#e8f3ff;color:var(--bluet);border-radius:7px;padding:2px 8px 2px 7px;font-size:13px;font-weight:600;line-height:1.5;margin-bottom:6px}
+.badge{display:inline-flex;align-items:center;gap:4px;background:#ebeffe;color:var(--bluet);border-radius:7px;padding:2px 8px 2px 7px;font-size:13px;font-weight:600;line-height:1.5;margin-bottom:6px}
 .side nav{flex:1;min-height:0;display:flex;flex-direction:column}
 .side nav>button{flex:none}
 .items{flex:1;min-height:0;overflow-y:auto}
