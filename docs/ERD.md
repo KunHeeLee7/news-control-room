@@ -2,7 +2,7 @@
 
 [데이터 설계도 2쪽](diagrams/NewsControlRoom_DB_Atlas.pdf) · [기업 기능 요구사항](prd-관심기업브리핑.md)
 
-## 관심 기업을 위한 추가 관계 [SQLite v3]
+## 관심 기업을 위한 추가 관계 [SQLite v3·v4]
 
 [1.2 추가 SQL](../backend/migrations/002_companies.sql)로 아래 네 테이블과 연결 제약을 구현했다. 공시 색인은 고정 벡터로 검증했다. 맞춤 표시 가능 여부는 서버 내부에서 확인한다. 화면 연결은 후속 작업이다. 별도 계정 없이 브라우저가 선택한 기업 코드만 기억하는 것을 첫 시연안으로 둔다.
 
@@ -32,11 +32,13 @@ erDiagram
 
 **[판정 재사용과 변경 처리](../backend/app/match_jobs.py) (3.3)** — 같은 사건·버전·기업은 사용자 수와 무관하게 한 판정을 공유한다. `events.revision`과 맞는 결과만 읽고 후속 발표 전의 판정은 이력으로 남긴다. 정정 공시가 사건 당시 유효하면 이 문서의 이전 버전을 인용한 현재 판정만 재검토한다. 재검토 시 `match_id`를 유지하고 판정과 근거 쌍을 함께 교체한다. 공시 원본은 버전별로 유지하되 같은 카드 키의 이전 판정 사본은 따로 보존하지 않는다.
 
-### v1 또는 v2에서 v3로 전환할 때
+### 기존 DB를 v4로 전환할 때
 
-새 DB는 v3로 생성한다. 기존 v1·v2는 열 때 그대로 유지한다. [백업과 복원 절차](../backend/README.md)를 거친 복원본에서 `Database.upgrade()`를 실행한다. v1은 4개 테이블을 추가해 v2를 거친다. [v3 변경](../backend/migrations/003_evidence_order.sql)은 테이블 수를 11개로 유지하고 근거 개수·순위와 중복 순위 방지 인덱스를 추가한다. 옛 단일 근거는 1순위로 옮긴다. 옛 복수 근거는 재판정 전까지 순위가 비어 있어 공개하지 않는다. 오류가 발생하면 추가한 테이블과 버전 변경을 함께 취소한다. [검증 기록](개발기록.md#작업-12-검증)
+새 DB는 v4로 생성한다. 기존 v1~v3는 열 때 그대로 유지한다. [백업과 복원 절차](../backend/README.md)를 거친 복원본에서 `Database.upgrade()`를 실행한다. v1은 4개 테이블을 추가해 v2를 거친다. [v3 변경](../backend/migrations/003_evidence_order.sql)은 테이블 수를 11개로 유지하고 근거 개수·순위와 중복 순위 방지 인덱스를 추가한다. 옛 단일 근거는 1순위로 옮긴다. 옛 복수 근거는 재판정 전까지 순위가 비어 있어 공개하지 않는다. 오류가 발생하면 추가한 테이블과 버전 변경을 함께 취소한다. [검증 기록](개발기록.md#작업-12-검증)
 
-## 공통 구조 (v1부터 v3까지)
+[v4 변경](../backend/migrations/004_excluded.sql)은 기사 처리 상태에 `excluded`를 추가한다. 해설처럼 정상 제외된 기사는 원문 식별자를 남기고 사건 ID·관계·잠금·재시도 시각·오류는 비운다. 판정 실패와 구분하며 재선점하지 않는다. 버전 4에서도 테이블은 총 11개다. [기사 처리 기록](개발기록.md#작업-54-b-기사-처리와-기업-재판정)
+
+## 공통 구조 (v1부터 v4까지)
 
 아래의 기사·카드 벡터 저장 방식은 초기 구현 기록이다. 관심 기업 설계에서 사용하는 공시 색인과 분리한다.
 
@@ -137,7 +139,7 @@ erDiagram
         text published_at
         text collected_at
         text relation "신규, 중복, 후속"
-        text state "pending, processing, done, failed"
+        text state "pending, processing, done, failed, excluded(v4)"
         text source_kind
         text body_text
         text content_hash

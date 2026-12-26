@@ -126,7 +126,7 @@ def test_legacy_single_and_ambiguous_upgrade(tmp_path):
     single = Probe(original).run().primary
     check_routes(original, single)
     copy = restore_copy(original, tmp_path)
-    assert copy.upgrade() and version(copy) == 3 and not copy.upgrade()
+    assert copy.upgrade() and version(copy) == 4 and not copy.upgrade()
     check_routes(copy, single)
     with original.transaction(write=True) as c:
         c.execute(
@@ -140,7 +140,7 @@ def test_legacy_single_and_ambiguous_upgrade(tmp_path):
     another = tmp_path / "another"
     another.mkdir()
     copy = restore_copy(old, another)
-    assert copy.upgrade() and version(copy) == 3
+    assert copy.upgrade() and version(copy) == 4
     check_routes(copy)
     worker = Probe(copy, candidate_numbers=[2, 1])
     assert worker.run() is None and worker.calls == 0
@@ -166,7 +166,7 @@ def test_v2_upgrade_failure_is_atomic(tmp_path, monkeypatch):
     primary = Probe(db).run().primary
 
     def fail(conn):
-        assert snapshots.validate(conn, demo=True) == 3
+        assert snapshots.validate(conn, demo=True) == 4
         raise sqlite3.DatabaseError("test rollback")
 
     with monkeypatch.context() as patch:

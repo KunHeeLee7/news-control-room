@@ -1,4 +1,4 @@
-"""v1 through v3 upgrade rehearsal. Every database below lives under pytest's tmp_path."""
+"""v1 through v4 upgrade rehearsal. Every database below lives under pytest's tmp_path."""
 
 import sqlite3
 from contextlib import closing
@@ -177,11 +177,11 @@ def test_destination_created_during_verification(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("demo", [False, True])
-def test_fresh_v3_reopen(tmp_path, demo):
+def test_fresh_v4_reopen(tmp_path, demo):
     db = Database(tmp_path / "new.db", demo=demo)
     original = contents(db)
     with db.transaction() as c:
-        assert snapshots.validate(c, demo=demo) == 3
+        assert snapshots.validate(c, demo=demo) == 4
     assert len(original) == 11
     assert set(original) - set(snapshots.V1_TABLES) == {
         "companies",
@@ -252,7 +252,7 @@ def test_upgrade_rollback_then_retry(tmp_path, monkeypatch, fail_at):
             db.upgrade()
     assert created[:2] == ["companies", "company_documents"]
     if fail_at == "integrity_check":
-        assert created[-1] == "match_evidence"
+        assert created[-2:] == ["match_evidence", "articles_v4"]
     reopened = Database(db.path, demo=True)
     assert contents(reopened) == original
     assert len(original) == 7
@@ -342,3 +342,39 @@ def test_v1_foreign_key_error_blocks_upgrade(tmp_path):
     with Database(db.path, demo=True).transaction() as c:
         assert snapshots.validate(c, demo=True) == 1
         assert c.execute("PRAGMA foreign_key_check").fetchone() is not None
+
+
+def test_v3_article_transition_preserves_history_and_recovers(tmp_path, monkeypatch):
+    old = v1(tmp_path / "legacy.db")
+    with closing(sqlite3.connect(old.path)) as c:
+        c.executescript(snapshots.V2_SQL.read_text("utf8"))
+        c.executescript(snapshots.V3_SQL.read_text("utf8"))
+        c.execute("CREATE INDEX extra_title ON articles(title)")
+        c.execute("PRAGMA user_version=3")
+    before = contents(old)
+    assert before["articles"] and before["event_versions"]
+    original = tmp_path / "archive.db"
+    old.backup(original)
+    copy = Database.restore(original, tmp_path / "new.db", demo=True)
+
+    def reject(conn):
+        assert snapshots.validate(conn, demo=True) == 4
+        raise RuntimeError("rollback-v4")
+
+    with monkeypatch.context() as m:
+        m.setattr(snapshots, "check_integrity", reject)
+        with pytest.raises(RuntimeError, match="rollback-v4"):
+            copy.upgrade()
+    with copy.transaction() as c:
+        assert snapshots.validate(c, demo=True) == 3
+        assert c.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    assert contents(copy) == before
+    assert copy.upgrade() and not copy.upgrade()
+    assert contents(copy) == before == contents(old)
+    with copy.transaction() as c:
+        assert snapshots.validate(c, demo=True) == 4
+        assert c.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        snapshots.check_integrity(c)
+        assert {"ix_articles_queue", "ix_articles_event", "extra_title"} <= {
+            row[1] for row in c.execute("PRAGMA index_list(articles)")
+        }

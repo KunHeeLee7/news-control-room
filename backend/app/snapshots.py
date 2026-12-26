@@ -13,7 +13,8 @@ APP_ID = 1313034835
 V1_SQL = Path(__file__).resolve().parents[1] / "migrations" / "001_init.sql"
 V2_SQL = V1_SQL.with_name("002_companies.sql")
 V3_SQL = V1_SQL.with_name("003_evidence_order.sql")
-LATEST_VERSION = 3
+V4_SQL = V1_SQL.with_name("004_excluded.sql")
+LATEST_VERSION = 4
 V1_TABLES = (
     "sources",
     "articles",
@@ -24,11 +25,11 @@ V1_TABLES = (
     "service_state",
 )
 V2_TABLES = V1_TABLES + ("companies", "company_documents", "event_companies", "match_evidence")
-TABLES = {1: V1_TABLES, 2: V2_TABLES, 3: V2_TABLES}
+TABLES = {1: V1_TABLES, 2: V2_TABLES, 3: V2_TABLES, 4: V2_TABLES}
 
 
 def migrations():
-    return ((2, V2_SQL), (3, V3_SQL))
+    return ((2, V2_SQL), (3, V3_SQL), (4, V4_SQL))
 
 
 def _schema(conn):

@@ -125,10 +125,20 @@ class Database:
 
     def upgrade(self):
         """Upgrade explicitly, keeping every migration in one transaction."""
-        with self.transaction(write=True) as c:
+        # v4 rebuilds the referenced articles table. Disable FK actions on this
+        # private connection only. Verify all references before commit, then close it.
+        with closing(self._connect()) as c, c:
+            c.execute("PRAGMA foreign_keys=OFF")
+            c.execute("BEGIN IMMEDIATE")
             version = snapshots.validate(c, demo=self.demo)
             if version == snapshots.LATEST_VERSION:
                 return False
+            # Rebuilding articles drops its indexes. Preserve user-created indexes
+            # alongside the standard queue and event indexes recreated by v4.
+            extra_indexes = c.execute(
+                """SELECT sql FROM sqlite_schema WHERE type='index' AND tbl_name='articles'
+                   AND sql IS NOT NULL AND name NOT IN ('ix_articles_queue','ix_articles_event')"""
+            ).fetchall()
             # executescript() would commit before the DDL. Keep the BEGIN IMMEDIATE lock.
             for target, path in snapshots.migrations():
                 if target <= version:
@@ -141,6 +151,9 @@ class Database:
                         statement = ""
                 if statement.strip():
                     raise ValueError(f"Incomplete v{target} migration")
+                if target == 4:
+                    for index in extra_indexes:
+                        c.execute(index["sql"])
                 c.execute(f"PRAGMA user_version={target}")
                 snapshots.validate(c, demo=self.demo)
             snapshots.check_integrity(c)
@@ -273,6 +286,19 @@ class Database:
         if not row:
             raise StaleWork(aid)
         return row
+
+    def exclude_article(self, article_id, expected_tries, *, now=None):
+        """Finish an out-of-scope item without inventing an event or a model error."""
+        with self.transaction(True) as c:
+            at = stamp(now)
+            article = self._owned(c, article_id, expected_tries, at)
+            if article["published_at"] > at:
+                raise StaleWork(article_id)
+            c.execute(
+                """UPDATE articles SET state='excluded', lease_until=NULL,
+                   last_error=NULL, next_try_at=NULL WHERE id=?""",
+                (article_id,),
+            )
 
     def mark_failure(self, article_id, expected_tries, error_code, retry_at=None, *, now=None):
         with self.transaction(True) as c:
