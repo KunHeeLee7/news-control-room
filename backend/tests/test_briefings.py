@@ -132,10 +132,10 @@ def test_two_companies_single_hidden_card_order_and_deduplication(db, client):
         "kind": "filing",
         "document_id": "report",
         "document_version": 1,
-        "part_id": "business-01",
-        "label": "CHIP · Item 1",
+        "part_id": "risk-01",
+        "label": "CHIP · Item 1A",
         "published_on": "2023-02-24",
-        "section": "Item 1",
+        "section": "Item 1A",
         "url": "https://example.org/report/1",
     }
     assert cars["evidence"][1]["document_id"] == "auto"

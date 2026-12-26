@@ -12,6 +12,8 @@ from tempfile import TemporaryDirectory
 APP_ID = 1313034835
 V1_SQL = Path(__file__).resolve().parents[1] / "migrations" / "001_init.sql"
 V2_SQL = V1_SQL.with_name("002_companies.sql")
+V3_SQL = V1_SQL.with_name("003_evidence_order.sql")
+LATEST_VERSION = 3
 V1_TABLES = (
     "sources",
     "articles",
@@ -22,7 +24,11 @@ V1_TABLES = (
     "service_state",
 )
 V2_TABLES = V1_TABLES + ("companies", "company_documents", "event_companies", "match_evidence")
-TABLES = {1: V1_TABLES, 2: V2_TABLES}
+TABLES = {1: V1_TABLES, 2: V2_TABLES, 3: V2_TABLES}
+
+
+def migrations():
+    return ((2, V2_SQL), (3, V3_SQL))
 
 
 def _schema(conn):
@@ -31,7 +37,7 @@ def _schema(conn):
         (kind, name): " ".join(sql.split())
         for kind, name, sql in conn.execute(
             "SELECT type, name, sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' "
-            "AND type IN ('table', 'view', 'trigger')"
+            "AND (type IN ('table', 'view', 'trigger') OR name='ix_match_evidence_rank')"
         )
     }
 
@@ -40,8 +46,9 @@ def _schema(conn):
 def _expected_schema(version):
     with closing(sqlite3.connect(":memory:")) as ref:
         ref.executescript(V1_SQL.read_text(encoding="utf-8"))
-        if version == 2:
-            ref.executescript(V2_SQL.read_text(encoding="utf-8"))
+        for target, sql in migrations():
+            if target <= version:
+                ref.executescript(sql.read_text(encoding="utf-8"))
         expected = _schema(ref)
         if {name for kind, name in expected if kind == "table"} != set(TABLES[version]):
             raise ValueError(f"Incomplete v{version} schema")

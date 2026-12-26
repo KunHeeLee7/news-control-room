@@ -106,22 +106,25 @@ class Database:
                 snapshots.validate(c, demo=demo)
 
     def upgrade(self):
-        """Upgrade a restored copy explicitly. Existing v1 files stay v1 on open."""
+        """Upgrade explicitly, keeping every migration in one transaction."""
         with self.transaction(write=True) as c:
-            if snapshots.validate(c, demo=self.demo) == 2:
+            version = snapshots.validate(c, demo=self.demo)
+            if version == snapshots.LATEST_VERSION:
                 return False
-            # executescript() would commit before running the DDL. Execute one
-            # complete statement at a time under the same BEGIN IMMEDIATE lock.
-            statement = ""
-            for line in snapshots.V2_SQL.read_text(encoding="utf-8").splitlines(keepends=True):
-                statement += line
-                if sqlite3.complete_statement(statement):
-                    c.execute(statement)
-                    statement = ""
-            if statement.strip():
-                raise ValueError("Incomplete v2 migration")
-            c.execute("PRAGMA user_version=2")
-            snapshots.validate(c, demo=self.demo)
+            # executescript() would commit before the DDL. Keep the BEGIN IMMEDIATE lock.
+            for target, path in snapshots.migrations():
+                if target <= version:
+                    continue
+                statement = ""
+                for line in path.read_text(encoding="utf-8").splitlines(keepends=True):
+                    statement += line
+                    if sqlite3.complete_statement(statement):
+                        c.execute(statement)
+                        statement = ""
+                if statement.strip():
+                    raise ValueError(f"Incomplete v{target} migration")
+                c.execute(f"PRAGMA user_version={target}")
+                snapshots.validate(c, demo=self.demo)
             snapshots.check_integrity(c)
             return True
 

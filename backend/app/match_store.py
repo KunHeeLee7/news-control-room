@@ -26,6 +26,11 @@ class VisibleMatch:
     article: ArticleSource
     paragraphs: tuple[Paragraph, ...]
 
+    @property
+    def primary(self) -> Paragraph:
+        """The same verified lead paragraph drives the public citation and the answer."""
+        return self.paragraphs[0]
+
 
 def _snapshot(c, event_id, revision, company_id):
     row = c.execute(
@@ -108,6 +113,9 @@ def _write_match(db, c, result: MatchResult, *, replace_id: int | None = None) -
     if not c.execute("SELECT 1 FROM events WHERE id=? AND revision=?", key[:2]).fetchone():
         raise ValueError("Obsolete event revision")
     checked = _verify(db, c, result) if result.evidence_pairs else None
+    ranked = c.execute("PRAGMA user_version").fetchone()[0] >= 3
+    if not ranked and len(result.evidence_pairs) > 1:
+        raise ValueError("Multiple evidence pairs require a v3 database. Upgrade a restored copy.")
     fields = result.state, result.relation, result.reason_ko, result.unknown_ko, stamp()
     if replace_id is None:
         match_id = c.execute(
@@ -126,11 +134,18 @@ def _write_match(db, c, result: MatchResult, *, replace_id: int | None = None) -
         if changed.rowcount != 1:
             raise ValueError("Missing judgment for review")
         c.execute("DELETE FROM match_evidence WHERE match_id=?", (match_id,))
+    if ranked:
+        c.execute(
+            "UPDATE event_companies SET evidence_count=? WHERE match_id=?",
+            (len(result.evidence_pairs), match_id),
+        )
     if checked:
+        columns = "match_id,event_id,company_id,article_id,doc_id,document_version,section,part_id"
+        if ranked:
+            columns += ",evidence_rank"
+        placeholders = ",".join("?" for _ in columns.split(","))
         c.executemany(
-            """INSERT INTO match_evidence
-               (match_id,event_id,company_id,article_id,doc_id,document_version,section,part_id)
-               VALUES(?,?,?,?,?,?,?,?)""",
+            f"INSERT INTO match_evidence ({columns}) VALUES ({placeholders})",
             [
                 (
                     match_id,
@@ -141,8 +156,9 @@ def _write_match(db, c, result: MatchResult, *, replace_id: int | None = None) -
                     p.document_version,
                     p.section,
                     p.part_id,
+                    *((rank,) if ranked else ()),
                 )
-                for p in checked.paragraphs
+                for rank, p in enumerate(checked.paragraphs, 1)
             ],
         )
     return match_id
@@ -169,10 +185,19 @@ def visible_match(db: Database, event_id: str, revision: int, company_id: str) -
 def read_verified_match(db, c, row, *, documents=None) -> VisibleMatch:
     """Caller selects a current related row. Use the same transaction for every source check."""
     event_id, revision, company_id = row["event_id"], row["revision"], row["company_id"]
-    refs = c.execute(
-        "SELECT * FROM match_evidence WHERE match_id=? ORDER BY article_id,doc_id,document_version,part_id",
-        (row["match_id"],),
-    ).fetchall()
+    columns = row.keys()  # sqlite3.Row iterates over values.
+    ranked = "evidence_count" in columns
+    sql = "SELECT * FROM match_evidence WHERE match_id=?"
+    if ranked:
+        sql += " ORDER BY evidence_rank"
+    refs = c.execute(sql, (row["match_id"],)).fetchall()
+    if ranked:
+        if row["evidence_count"] != len(refs) or any(
+            ref["evidence_rank"] != rank for rank, ref in enumerate(refs, 1)
+        ):
+            raise ValueError("Missing or ambiguous evidence order")
+    elif len(refs) != 1:
+        raise ValueError("Legacy evidence needs a new judgment")
     if any((r["event_id"], r["company_id"]) != (event_id, company_id) for r in refs):
         raise ValueError("Stored evidence mismatch")
     result = MatchResult(

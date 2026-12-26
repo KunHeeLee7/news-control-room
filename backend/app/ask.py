@@ -286,7 +286,7 @@ class QuestionService:
         if restricted or not record.checked:
             return empty(record, POLICY if restricted else NO_FILING)
         checked = record.checked
-        part = checked.paragraphs[0]
+        part = checked.primary
         scope = (
             "company",
             body.event_id,

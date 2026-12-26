@@ -49,9 +49,16 @@ def _plan(c, key: Key, retry_unresolved: bool) -> _Plan | None:
         return _Plan(event, versions, None, None)
     if prior["state"] == "done":
         refs = c.execute(
-            "SELECT doc_id,document_version FROM match_evidence WHERE match_id=?", (prior["match_id"],)
+            "SELECT * FROM match_evidence WHERE match_id=?", (prior["match_id"],)
+        ).fetchall()
+        # v2 multi-paragraph decisions have no recoverable priority. Rejudge only on request.
+        columns = refs[0].keys() if refs else ()
+        needs_order = (
+            retry_unresolved
+            and "evidence_rank" in columns
+            and any(r["evidence_rank"] is None for r in refs)
         )
-        if not any(
+        if not needs_order and not any(
             r["doc_id"] in versions and versions[r["doc_id"]]["document_version"] > r["document_version"]
             for r in refs
         ):

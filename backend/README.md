@@ -13,7 +13,7 @@ uv run python -m app.db --demo
 uv run pytest -q
 ```
 
-실제 수집 DB는 data/news.sqlite3, 데모는 data/demo.sqlite3다. DB가 없으면 v2로 초기화한다. 기존 v1은 열어도 v1을 유지한다. 모르는 스키마나 다른 모드의 DB에 덮어쓰지 않는다. 이 브랜치 이전의 인수인계용 SQL로 만든 실험 파일은 별도 보관하고 새 경로를 쓴다. 데모는 frontend의 5건을 옮긴 시연용 스냅샷이다. 시각은 첫 실행에 맞추고 12시간 이후 시드 명령을 다시 실행하면 날짜를 옮긴다. 원문 전문과 실제 수집 결과가 없다.
+실제 수집 DB는 data/news.sqlite3, 데모는 data/demo.sqlite3다. 새 DB는 v3로 초기화한다. 기존 v1·v2는 열 때 자동으로 변경하지 않는다. 여러 공시 근거를 저장하려면 [복원본을 v3로 전환](#복원한-파일을-v3로-전환)한다. 모르는 스키마나 다른 모드의 DB에 덮어쓰지 않는다. 이 브랜치 이전의 인수인계용 SQL로 만든 실험 파일은 별도 보관하고 새 경로를 쓴다. 데모는 frontend의 5건을 옮긴 시연용 스냅샷이다. 시각은 첫 실행에 맞추고 12시간 이후 시드 명령을 다시 실행하면 날짜를 옮긴다. 원문 전문과 실제 수집 결과가 없다.
 
 ## 엔비디아 공시 문단 준비
 
@@ -51,13 +51,13 @@ uv run --frozen pytest -q tests/test_matches.py
 
 ## 두 출처 검증과 저장
 
-3.2의 [저장 모듈](app/match_store.py)은 SQLite v2와 등록한 공시 문단 파일을 사용한다. 아래 [시험](tests/test_match_store.py)은 임시 DB에서 실행되며 개인 키와 실제 공시 파일이 필요 없다.
+3.2의 [저장 모듈](app/match_store.py)은 SQLite v3와 등록한 공시 문단 파일을 사용한다. 아래 [시험](tests/test_match_store.py)은 임시 DB에서 실행되며 개인 키와 실제 공시 파일이 필요 없다.
 
 ```powershell
 uv run --frozen pytest -q tests/test_match_store.py
 ```
 
-서버에서 사용할 순서는 다음과 같다. `db`는 기사·카드·기업·공시를 등록한 v2 DB다. `lookup`과 `generate`는 위에서 설명한 두 함수다. 조회와 생성을 마친 뒤에만 쓰기 잠금을 건다.
+서버에서 사용할 순서는 다음과 같다. `db`는 기사·카드·기업·공시를 등록한 v3 DB다. `lookup`과 `generate`는 위에서 설명한 두 함수다. 조회와 생성을 마친 뒤에만 쓰기 잠금을 건다.
 
 ```python
 from app.match_store import load_match_input, store_match, visible_match
@@ -73,6 +73,16 @@ checked = visible_match(db, *key)
 - `store_match`는 키당 한 번만 추가한다. 같은 키가 있으면 SQLite 제약 오류가 나며 기존 판정을 유지한다. 유효하지 않은 근거, 문단 파일 누락, 저장 오류는 호출자에게 전달된다. 이번 저장 전체가 취소되며 일반 카드는 유지된다.
 - `visible_match`는 현재 카드의 직접·간접 결과와 모든 근거를 다시 대조한다. `checked.article`은 해당 버전의 기사, `checked.paragraphs`는 그 기사와 짝지은 공시 문단들이다. 연결 이유는 `checked.result.reason_ko`, 추가 확인할 점은 `checked.result.unknown_ko`에 있다. 문단 본문은 서버 내부 검증용이다.
 - 조회 결과 `None`은 표시 가능한 연결이 없다는 뜻이다. 보류·실패·무관은 DB에서 각각 구분하며 실제 SQLite 오류는 호출자가 처리한다. 일반 분석 작업에서는 아래 `ensure_match`를 사용한다. 목록 API는 4.1에 연결했다. 화면 연동은 후속 작업이다.
+
+## 대표 공시 근거
+
+대표 문단은 사건 원문과 함께 연결 이유를 설명하는 데 충분한 공시 문단이다. 예를 들어 검색 후보 1이 기업 소개, 2가 특정 제품의 수출 제한이라면 판정자는 `candidate_numbers=[2, 1]`로 2번을 우선 지정할 수 있다. 보조 근거는 그 뒤에 둔다. 두 문단을 합쳐야만 설명할 수 있으면 `relation=null`과 빈 배열로 보류한다.
+
+- **분석 담당** — 모델 프롬프트와 수동 판정 모두 같은 규칙을 쓴다. `evidence_pairs`를 집합으로 바꾸거나 문단 ID로 정렬하지 않는다. 서버는 번호·순위·개수와 각 원문을 검증한다. 문장의 의미가 근거와 맞는지는 별도 평가한다.
+- **서버 담당** — v3는 `event_companies.evidence_count`와 `match_evidence.evidence_rank`를 판정과 함께 저장한다. `checked.primary`를 카드와 기업 질문의 공통 공시 근거로 쓴다. 개수가 다르거나 순위가 1부터 연속되지 않으면 다른 문단으로 대체하지 않는다.
+- **화면 담당** — 출처는 기존과 같이 사건 원문과 대표 공시 한 쌍이다. 응답 필드 추가는 없다. 근거를 확정할 수 없을 때 해당 연결은 목록에서 빠지고 기업 질문은 `insufficient_evidence`로 응답한다. 공시 파일을 열 수 없는 장애는 기존 오류 처리를 유지한다.
+
+[근거 순위 검증](tests/test_evidence_order.py) · [DB 변경 SQL](migrations/003_evidence_order.sql) · [기존 데이터 전환](#복원한-파일을-v3로-전환)
 
 ## 판정 공유와 정정 처리
 
@@ -214,7 +224,7 @@ uv run --frozen uvicorn app.main:create_demo_app --factory --host 127.0.0.1 --po
 
 [4.1 조회 코드](app/briefings.py) · [응답 규격](../docs/API명세서.md#d-맞춤-카드-조회) · [시험](tests/test_briefings.py)
 
-`GET /companies`는 SQLite v2에 등록한 기업의 티커와 한글 이름을 배열로 돌려준다. `GET /briefings?tickers=NVDA,AAPL`은 선택한 기업만 묶어 최신 카드와 원문 두 곳을 돌려준다. 조회 자체는 모델, Chroma, 수집기를 호출하지 않는다. 일반 데모 5건에는 기업 판정이 없어 기업 목록이 비어 있다.
+`GET /companies`는 SQLite v2·v3에 등록한 기업의 티커와 한글 이름을 배열로 돌려준다. `GET /briefings?tickers=NVDA,AAPL`은 선택한 기업만 묶어 최신 카드와 원문 두 곳을 돌려준다. 조회 자체는 모델, Chroma, 수집기를 호출하지 않는다. 일반 데모 5건에는 기업 판정이 없어 기업 목록이 비어 있다.
 
 **프론트 연결 시험** — `backend`에서 `uv sync --frozen`을 마친 뒤 아래 PowerShell 예시로 별도 서버를 실행한다. 임시 DB에 테스트용 기업 CHIP과 CARS, 중요도 2점짜리 사건 하나를 준비한다. 링크는 `example.org` 시험값이다. 실제 기업 분석으로 사용하지 않는다. Ctrl+C로 종료하면 임시 폴더도 정리된다.
 
@@ -306,7 +316,7 @@ console.log(feed.checked_at, changes.checked_at)
 
 ### 실사용 DB로 실행할 때
 
-데모 서버를 먼저 종료하고 아래 명령을 사용한다. 서버 시작 시 `data/news.sqlite3`가 없으면 빈 v2를 만들고, 기존 v1은 자동 전환하지 않는다. 초기 데이터가 없으면 상태 확인은 200이고 사건 조회는 404다. 다른 모드나 알 수 없는 스키마는 시작 시 거절한다.
+데모 서버를 먼저 종료하고 아래 명령을 사용한다. 서버 시작 시 `data/news.sqlite3`가 없으면 빈 v3를 만들고, 기존 v1·v2는 자동 전환하지 않는다. 초기 데이터가 없으면 상태 확인은 200이고 사건 조회는 404다. 다른 모드나 알 수 없는 스키마는 시작 시 거절한다.
 
 ```powershell
 uv run --frozen uvicorn app.main:app --host 127.0.0.1 --port 8000
@@ -422,14 +432,16 @@ uv run python -m app.snapshots restore "$folder/before.sqlite3" "$folder/restore
 if ($LASTEXITCODE -ne 0) { throw "복원 실패" }
 ```
 
-1. 두 명령에서 `verified`, 모드, 테이블별 행 수(v1은 7개, v2는 11개)를 확인한다. 입력 파일이 없으면 새 DB를 만들지 않고 실패한다. 대상 폴더는 미리 준비한다.
+1. 두 명령에서 `verified`, 모드, 테이블별 행 수(v1은 7개, v2·v3는 11개)를 확인한다. 입력 파일이 없으면 새 DB를 만들지 않고 실패한다. 대상 폴더는 미리 준비한다.
 2. 한 시점의 확정된 내용만 SQLite 백업 API로 읽는다. 임시 복사본의 무결성·외래 키, 행 수, 현재 카드와 이력의 ID·버전이 일치해야 최종 파일을 만든다. WAL 파일을 수동으로 따로 복사할 필요가 없다.
 3. 기존 대상이나 같은 이름의 `-wal`, `-shm`, `-journal`이 있으면 멈춘다. 실패 시 입력을 보존하고 원인을 확인한 뒤 다른 새 경로에서 다시 시도한다. 운영 중인 파일에 덮어쓰지 않는다.
 4. 후속 업그레이드 시험은 `restored.sqlite3` 복원본만 대상으로 한다. 실패하면 원래 백업에서 다시 새 복원본을 만든다. 서버의 DB 연결 경로는 자동 전환되지 않는다.
 
 Python에서는 `db.backup(새_경로)`가 테이블별 행 수를 반환하고 `Database.restore(백업_경로, 새_경로, demo=True)`가 검증된 새 DB를 반환한다. 비어 있지 않은 기존 DB는 앱 ID, 버전, 해당 버전의 테이블·뷰·트리거 정의와 모드를 확인한다. 수동으로 스키마를 변경한 파일은 거절될 수 있다. 백업과 복원은 입력의 SQLite 버전을 유지한다. Chroma 데이터는 포함하지 않는다.
 
-## 복원한 파일을 v2로 전환
+## 복원한 파일을 v3로 전환
+
+v2에서 문단 하나를 인용한 판정은 그대로 읽을 수 있다. 복수 근거는 순위를 알 수 없어 보류한다. v2에 새 복수 근거를 쓰려 하면 저장 전체를 취소한다. 새 판정 작업 전 복원본을 전환한다. **공시가 있다면** 같은 시점의 `<원래 DB 파일명>.filings`도 복원본 옆에 `restored.sqlite3.filings`로 준비한다. SQLite 복사 명령은 이 폴더를 옮기지 않는다.
 
 [작업 1.2](../docs/개발기록.md#작업-12-검증) · [추가 SQL](migrations/002_companies.sql) · [관계와 제약](../docs/ERD.md)
 
@@ -442,7 +454,18 @@ uv run python -c "import sys; from app.db import Database; db=Database(sys.argv[
 if ($LASTEXITCODE -ne 0) { throw "전환 실패" }
 ```
 
-- v1이면 네 테이블과 버전 변경을 한 트랜잭션으로 처리한다. 무결성 검사와 외래 키 검사가 통과하면 `upgraded True`가 나온다. v2에서 다시 실행하면 `upgraded False`로 변경 없이 끝난다.
+- v1은 기업 관련 네 테이블을 추가한 뒤 v3로 전환한다. v2는 근거 순위와 개수를 추가한다. 모든 변경과 검증은 한 트랜잭션에서 진행한다. 무결성 검사와 외래 키 검사가 통과하면 `upgraded True`, v3 재실행은 `upgraded False`다.
+- 기존 단일 근거는 1순위로 옮긴다. 여러 근거를 가진 기존 판정은 순위를 추측하지 않는다. 아래 조회로 현재 버전의 미확정 키를 확인하고 공시 파일과 검색 준비를 마친 뒤 [판정 작업](#판정-공유와-정정-처리)의 `ensure_match(db, event_id, revision, company_id, lookup=lookup, generate=generate, retry_unresolved=True)`를 각 키에 명시적으로 실행한다. 새 순위가 저장되면 같은 요청에서 모델을 다시 부르지 않는다.
+
+```sql
+SELECT DISTINCT m.event_id, m.revision, m.company_id
+FROM event_companies m
+JOIN events e ON e.id = m.event_id AND e.revision = m.revision
+JOIN match_evidence r ON r.match_id = m.match_id
+WHERE m.state = 'done' AND r.evidence_rank IS NULL
+ORDER BY m.event_id, m.company_id
+```
+
 - 마이그레이션 도중 실패하면 변경을 취소한다. 원인을 확인하고 새 복원본에서 다시 실행한다. 앱 연결 경로와 백업은 자동으로 바뀌지 않는다. SQL 파일만 따로 실행하면 트랜잭션과 검증을 건너뛰게 된다.
 
 ## Chroma 연결

@@ -39,8 +39,8 @@ def _selection(c, values):
 
 
 def public_match(verified: VisibleMatch) -> BriefingMatch:
-    # The whole set has been verified. Use one deterministic pair without exposing paragraph text.
-    result, article, filing = verified.result, verified.article, verified.paragraphs[0]
+    # The whole set has been verified. Use the selected pair without exposing paragraph text.
+    result, article, filing = verified.result, verified.article, verified.primary
     return BriefingMatch(
         ticker=verified.ticker,
         relation=result.relation,

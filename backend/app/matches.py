@@ -132,7 +132,10 @@ def _prompt(event: MatchInput, parts: tuple[Paragraph, ...]) -> str:
         "무관함을 확인한 경우만 unrelated, 판단 근거가 부족하면 null입니다. 단순 언급은 당사자 근거가 아닙니다. "
         "JSON 객체 한 개만 출력하세요. 필드는 relation, reason_ko, unknown_ko, candidate_numbers입니다. "
         "이유와 미확인 조건은 링크나 식별자 없는 짧은 한국어 문장으로 작성하세요. "
-        "직접·간접은 근거가 된 후보 번호를 1부터 시작하는 정수 배열로, 나머지는 빈 배열로 주세요.\n"
+        "직접·간접은 근거가 된 후보 번호를 1부터 시작하는 정수 배열로, 나머지는 빈 배열로 주세요. "
+        "첫 번째 번호는 사건 원문과 함께 연결 이유를 단독으로 뒷받침하는 대표 공시 문단입니다. "
+        "보조 문단은 그 뒤에 중요도순으로 적으세요. 여러 문단을 합쳐야만 설명할 수 있다면 "
+        "판정을 보류하고 relation은 null, candidate_numbers는 빈 배열로 주세요.\n"
         + json.dumps(payload, ensure_ascii=False)
     )
 
