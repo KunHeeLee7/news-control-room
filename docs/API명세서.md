@@ -93,13 +93,15 @@
   "ticker": "NVDA",
   "document_id": "nvda-fy23",
   "document_version": 1,
-  "part_id": "risk-01",
-  "published_at": "2023-02-24T22:30:00Z",
+  "part_id": "risk-151",
+  "published_at": "2023-02-24T22:23:43.000000Z",
   "section": "Item 1A",
   "text": "엔비디아는 A100과 H100의 중국 수출에 적용되는 기존 허가 요건을 설명했다.",
   "url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581023000017/nvda-20230129.htm"
 }
 ```
+
+[실제 문단 준비](../backend/README.md#엔비디아-공시-문단-준비)에서 확인한 수출 허가 근거는 `risk-151`이다. 이 사례의 `published_at`은 SEC 접수 시각을 UTC로 변환한 대체값이다. 별도 배포 시각은 확인하지 못했다.
 
 `ticker`는 화면에서 보내는 종목 코드다. 서버가 기업 목록에서 내부 `company_id`로 바꾼다. 공시 번호는 ERD의 `doc_id`에 대응한다. 문단은 `document_id + document_version + part_id`로 찾는다. 사건 시각 이하의 공시만 허용하며 정정본으로 과거 버전을 덮어쓰지 않는다.
 
@@ -117,7 +119,7 @@
   "reason_ko": "미국 발표와 엔비디아 공시는 모두 첨단 반도체의 중국 수출 허가 요건과 관련된다.",
   "unknown_ko": "새 기준이 개별 제품에 적용되는지와 매출 영향은 추가 확인이 필요하다.",
   "evidence_pairs": [
-    {"article_id": 1, "document_id": "nvda-fy23", "document_version": 1, "part_id": "risk-01"}
+    {"article_id": 1, "document_id": "nvda-fy23", "document_version": 1, "part_id": "risk-151"}
   ]
 }
 ```
@@ -146,7 +148,7 @@
       "unknown_ko": "새 기준이 개별 제품에 적용되는지와 매출 영향은 추가 확인이 필요하다.",
       "evidence": [
         {"kind":"event","article_id":1,"published_on":"2023-10-17","section":"pp. 1–2","label":"BIS 2023-10-17","url":"https://www.bis.gov/media/documents/2023.10.17-bis-press-release-acs-sme-rules-final-js.pdf"},
-        {"kind":"filing","document_id":"nvda-fy23","document_version":1,"part_id":"risk-01","published_on":"2023-02-24","section":"Item 1A","label":"NVIDIA FY2023 10-K · Item 1A","url":"https://www.sec.gov/Archives/edgar/data/1045810/000104581023000017/nvda-20230129.htm"}
+        {"kind":"filing","document_id":"nvda-fy23","document_version":1,"part_id":"risk-151","published_on":"2023-02-24","section":"Item 1A","label":"NVIDIA FY2023 10-K · Item 1A","url":"https://www.sec.gov/Archives/edgar/data/1045810/000104581023000017/nvda-20230129.htm"}
       ]
     }]
   }]
@@ -187,7 +189,7 @@
   "answer": "두 자료 모두 첨단 반도체의 중국 수출 허가 요건을 다뤄요. 새 기준이 어떤 제품에 적용되는지는 더 확인해야 해요.",
   "evidence": [
     {"kind":"event","article_id":1,"published_on":"2023-10-17","section":"pp. 1–2","label":"BIS 2023-10-17","url":"https://www.bis.gov/media/documents/2023.10.17-bis-press-release-acs-sme-rules-final-js.pdf"},
-    {"kind":"filing","document_id":"nvda-fy23","document_version":1,"part_id":"risk-01","published_on":"2023-02-24","section":"Item 1A","label":"NVIDIA FY2023 10-K · Item 1A","url":"https://www.sec.gov/Archives/edgar/data/1045810/000104581023000017/nvda-20230129.htm"}
+    {"kind":"filing","document_id":"nvda-fy23","document_version":1,"part_id":"risk-151","published_on":"2023-02-24","section":"Item 1A","label":"NVIDIA FY2023 10-K · Item 1A","url":"https://www.sec.gov/Archives/edgar/data/1045810/000104581023000017/nvda-20230129.htm"}
   ]
 }
 ```
