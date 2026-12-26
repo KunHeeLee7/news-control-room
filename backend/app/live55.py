@@ -147,6 +147,34 @@ def no_filing(db, event_id, cfg):
     }
 
 
+def check_card(api, saved, top5, report):
+    eid = saved["event_id"]
+    card = api.get(f"/events/{eid}").raise_for_status().json()
+    report["card"] = {
+        k: card[k] for k in ("id", "title_ko", "summary_ko", "importance", "published_at")
+    }
+    require(card["id"] == eid and time_of(card["published_at"]) == time_of(FILED), "event")
+    items = api.get("/briefings?tickers=NVDA").raise_for_status().json()["items"]
+    require(len(items) == 1 and len(items[0]["matches"]) == 1, "briefing_count")
+    match = items[0]["matches"][0]
+    pair = match["evidence"]
+    report["briefing"] = match
+    require(
+        (items[0]["event_id"], items[0]["revision"]) == (eid, saved["revision"])
+        and match["ticker"] == ck.TICKER
+        and match["relation"] == "indirect"
+        and len(pair) == 2
+        and [e["url"] for e in pair] == [URL, ck.URL]
+        and pair[0]["article_id"] == saved["article_id"]
+        and pair[1]["document_id"] == ck.DOC_ID
+        and pair[1]["document_version"] == 1
+        and pair[1]["part_id"] in top5
+        and time_of(ck.ACCEPTED) < time_of(FILED),
+        "briefing_evidence",
+    )
+    return pair
+
+
 def questions(db, client, saved, top5, report):
     eid = saved["event_id"]
     history, rows = [], []
@@ -159,29 +187,7 @@ def questions(db, client, saved, top5, report):
         return result
 
     with TestClient(create_app(db, answerer=answer)) as api:
-        card = api.get(f"/events/{eid}").raise_for_status().json()
-        report["card"] = {
-            k: card[k] for k in ("id", "title_ko", "summary_ko", "importance", "published_at")
-        }
-        require(card["id"] == eid and time_of(card["published_at"]) == time_of(FILED), "event")
-        items = api.get("/briefings?tickers=NVDA").raise_for_status().json()["items"]
-        require(len(items) == 1 and len(items[0]["matches"]) == 1, "briefing_count")
-        match = items[0]["matches"][0]
-        pair = match["evidence"]
-        report["briefing"] = match
-        require(
-            (items[0]["event_id"], items[0]["revision"]) == (eid, saved["revision"])
-            and match["ticker"] == ck.TICKER
-            and match["relation"] == "indirect"
-            and len(pair) == 2
-            and [e["url"] for e in pair] == [URL, ck.URL]
-            and pair[0]["article_id"] == saved["article_id"]
-            and pair[1]["document_id"] == ck.DOC_ID
-            and pair[1]["document_version"] == 1
-            and pair[1]["part_id"] in top5
-            and time_of(ck.ACCEPTED) < time_of(FILED),
-            "briefing_evidence",
-        )
+        pair = check_card(api, saved, top5, report)
         for n, question in enumerate(QUESTIONS):
             row = {"turn": n + 1}
             rows.append(row)
@@ -212,7 +218,7 @@ def questions(db, client, saved, top5, report):
             history.append({"question": question, "answer": result["answer"]})
 
 
-def exercise(db, index, article, client, report):
+def prepare_event(db, index, article, client, report):
     source = db.source("BIS", "official", URL, 1)
     worker = NewsWorker(
         db,
@@ -257,9 +263,13 @@ def exercise(db, index, article, client, report):
         "duplicate",
     )
     report["missing"] = no_filing(db, saved["event_id"], client.settings)
-    questions(db, client, saved, report["top5"], report)
     require(all(report["missing"].values()), "missing_control")
     require(len(report["top5"]) == len(set(report["top5"])) == 5, "retrieval")
+
+
+def exercise(db, index, article, client, report):
+    prepare_event(db, index, article, client, report)
+    questions(db, client, report["saved"], report["top5"], report)
 
 
 def config(key):
@@ -272,8 +282,8 @@ def config(key):
     return cfg
 
 
-def run(folder, live, report):
-    db = Database(folder / "trial.sqlite3", demo=True)
+def prepare_index(folder, *, demo=True):
+    db = Database(folder / "trial.sqlite3", demo=demo)
     register(db)
     parts = ck.load_version(db, 1)
     require(len(parts) == 289, "corpus")
@@ -281,6 +291,11 @@ def run(folder, live, report):
     require((source / "chroma.sqlite3").is_file(), "index_missing")
     copy = shutil.copytree(source, folder / "index")
     config("preflight-not-a-credential")
+    return db, copy, parts
+
+
+def run(folder, live, report):
+    db, copy, parts = prepare_index(folder)
     with closing(ObservedIndex(db, model=MODEL, dimension=DIM, folder=copy)) as index:
         report["index"] = inspect_index(index, parts)
         require(not report["index"]["remaining"], "index_incomplete")

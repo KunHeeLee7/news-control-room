@@ -8,7 +8,7 @@ from datetime import date as calendar_date
 from .ask import AnswerInput, Draft
 from .rngd import RngdClient
 
-PROMPT_VERSION = 4
+PROMPT_VERSION = 5
 
 
 def _display_date(iso: str) -> str:
@@ -18,13 +18,13 @@ def _display_date(iso: str) -> str:
 
 def prompt(data: AnswerInput) -> str:
     payload = {
-        "question": data.question,
         "history": [turn.model_dump() for turn in data.history],
         "ticker": data.ticker,
         "companies": data.company_names,
         "facts": [dict(number=i, **asdict(fact)) for i, fact in enumerate(data.facts, 1)],
         "reason": data.reason,
         "unknown": data.unknown,
+        "question": data.question,
     }
     if data.ticker:
         for fact, kind, date in zip(
@@ -32,6 +32,15 @@ def prompt(data: AnswerInput) -> str:
         ):
             fact.update(kind=kind, published_on=date)
         event_day, filing_day = map(_display_date, data.published_on)
+        focus = (
+            "현재 질문은 후속 질문입니다. 맨 끝의 question에 새로 묻는 내용을 먼저 답하세요. "
+            "앞선 답변을 반복하지 말고 facts에서 추가로 확인되는 구체적인 내용을 찾아 쓰세요. "
+            "공시의 제품이나 위험을 물었다면 공시 문장에서 해당 제품명, 적용 대상과 허가 조건을 "
+            "확인되는 범위에서 구체적으로 제시하고 원문 문장은 짧게 쓰세요. "
+            if data.history
+            else "연관성을 물었다면 사건과 기업 사업의 접점을 간결하게 설명하세요. "
+            "세부 제품이나 수치를 묻지 않았다면 모델명과 수치를 나열하지 마세요. "
+        )
         rules = (
             "기업 질문에는 아래 두 근거를 비교하는 답변만 허용합니다. 후속 질문에도 같은 규칙입니다. "
             "1번 published_on은 원문 기준일이며 최초 발표일이나 시행일로 단정할 수 없습니다. "
@@ -42,7 +51,7 @@ def prompt(data: AnswerInput) -> str:
             "앞선 공시는 나중 발표의 결과를 보여주지 않습니다. 발표에 명시되지 않은 개별 적용이나 "
             "실제 결과를 묻는다면 추정하거나 관련 설명으로 대신하지 말고 보류하세요. "
             '답변 형식은 {"answer":"두 자료를 비교한 한국어 문장","citations":[1,2]}입니다. '
-            "둘 다 사용하지 못하면 보류하세요. 단일 인용은 허용되지 않습니다. "
+            "둘 다 사용하지 못하면 보류하세요. 단일 인용은 허용되지 않습니다. " + focus
         )
     else:
         rules = '사용한 자료 번호만 한 번씩 넣으세요. 예시는 {"answer":"한국어 답변","citations":[1]}입니다. '
