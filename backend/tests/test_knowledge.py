@@ -10,6 +10,8 @@ import pytest
 
 from app import company_knowledge as ck
 from app.db import Database, stamp
+from app.filing_index import FilingIndex, IndexUnavailable
+from app.vectors import default_folder
 
 ORIGINAL = (
     ("Item 1", "Example business continues across pages."),
@@ -211,3 +213,213 @@ def test_read_only_verification_does_not_create_data(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as error:
         ck.main()
     assert error.value.code == 2 and not path.exists()
+
+
+# 2.4 uses real local Chroma collections with synthetic, explicitly supplied embeddings.
+MODEL = "fixture-3d"
+Q = [1, 0, 0]
+
+
+def fixed(text):
+    if text == ORIGINAL[-1][1]:
+        return [0.8, 0.6, 0]
+    if text == CORRECTED[-1][1]:
+        return Q
+    return [0, 0, 1]
+
+
+def register_other(db, *, company="other", doc="other-filing", when=ck.ACCEPTED, parts=ORIGINAL):
+    data = ck._encode(parts)
+    digest = hashlib.sha256(data).hexdigest()
+    ck._store(ck._snapshot(db, digest), data)
+    with db.transaction(True) as c:
+        if company != ck.COMPANY:
+            c.execute(
+                "INSERT INTO companies(company_id,ticker,name_ko,name_en) VALUES (?,?,?,?)",
+                (company, company.upper(), "다른 기업", "Other"),
+            )
+        c.execute(
+            "INSERT INTO company_documents VALUES (?,1,?,?,?,?)",
+            (doc, company, "https://example.org/other", stamp(when), digest),
+        )
+
+
+@pytest.fixture
+def idx(db, source):
+    ck.import_fy23(db, source)
+    instance = FilingIndex(db, model=MODEL, dimension=3)
+    try:
+        yield instance
+    finally:
+        instance.close()
+
+
+def search(idx, when=ck.ACCEPTED, company=ck.COMPANY, limit=1):
+    return idx.search(Q, company_id=company, event_at=when, limit=limit)
+
+
+def test_separate_collection_repeated_news_and_persistence(db, source):
+    original = ck.import_fy23(db, source)
+    idx = FilingIndex(db, model=MODEL, dimension=3)
+    try:
+        assert idx.collection.name == "company_knowledge"
+        assert idx.path != default_folder(db.path)
+        assert idx.index_version(ck.COMPANY, ck.DOC_ID, 1, embed=fixed) == 3
+        before = idx.collection.get(include=["documents", "metadatas"])
+        assert (
+            idx.index_version(ck.COMPANY, ck.DOC_ID, 1, embed=lambda _: pytest.fail("re-embedded")) == 0
+        )
+        assert idx.collection.count() == 3
+        for _ in range(10):
+            assert search(idx) == [original[-1]]
+        after = idx.collection.get(include=["documents", "metadatas"])
+        for key in ("ids", "metadatas", "documents"):
+            assert before[key] == after[key]
+        assert counts(db) == (1, 1, 0)
+    finally:
+        idx.close()
+    reopened = FilingIndex(db, model=MODEL, dimension=3)
+    try:
+        assert search(reopened) == [original[-1]]
+    finally:
+        reopened.close()
+    for model, dim in [(MODEL, 4), ("different", 3)]:
+        with pytest.raises(ValueError, match="configuration"):
+            FilingIndex(db, model=model, dimension=dim)
+
+
+def test_filter_before_top_k_with_stronger_foreign_and_future_hits(idx, db):
+    register_other(db)
+    future = "2023-02-24T22:23:43.000001Z"
+    register_other(db, company=ck.COMPANY, doc="future", when=future)
+    idx.index_version("other", "other-filing", 1, embed=lambda _: Q)
+    idx.index_version(ck.COMPANY, "future", 1, embed=lambda _: Q)
+    idx.index_version(ck.COMPANY, ck.DOC_ID, 1, embed=fixed)
+    assert search(idx, when="2023-02-24T22:23:42.999999Z") == []
+    assert search(idx, company="unknown") == []
+    assert search(idx, company="other")[0].company_id == "other"
+    assert search(idx, when="2023-02-25T07:23:43+09:00")[0].part_id == "risk-01"
+    assert search(idx, when=future)[0].document_id == "future"
+    assert {p.document_id for p in search(idx, when=future, limit=10)} == {ck.DOC_ID, "future"}
+    assert idx.collection.count() == 9
+
+
+def test_correction_timeline_and_vector_reuse(idx, db):
+    idx.index_version(ck.COMPANY, ck.DOC_ID, 1, embed=fixed)
+    update(db)
+    with pytest.raises(IndexUnavailable):
+        search(idx, when=LATER)
+    seen = []
+
+    def collect(text):
+        seen.append(text)
+        return fixed(text)
+
+    assert idx.index_version(ck.COMPANY, ck.DOC_ID, 2, embed=collect) == 3
+    assert seen == ["Corrected risk."]
+    assert idx.collection.count() == 6
+    old = search(idx, when="2023-03-20T11:59:59.999999Z", limit=10)
+    new = search(idx, when=LATER, limit=10)
+    assert len(old) == len(new) == 3
+    assert all(p.document_version == 1 and p.url == ck.URL for p in old)
+    assert all(p.document_version == 2 and p.url == NEW_URL for p in new)
+    assert old[0].text == "Example risk."
+    assert new[0].text == "Corrected risk."
+
+
+def test_partial_batch_hidden_and_retry_resumes(idx, db):
+    parts = tuple(("Item 1", f"item {i}") for i in range(34)) + (("Item 1A", "risk"),)
+    register_other(db, parts=parts)
+
+    def fail(text):
+        if text == "item 32":
+            raise TimeoutError
+        return Q
+
+    with pytest.raises(TimeoutError):
+        idx.index_version("other", "other-filing", 1, embed=fail)
+    assert idx.collection.count() == 32
+    with pytest.raises(IndexUnavailable):
+        search(idx, company="other")
+    seen = []
+
+    def finish(text):
+        seen.append(text)
+        return Q
+
+    assert idx.index_version("other", "other-filing", 1, embed=finish) == 3
+    assert seen == ["item 32", "item 33", "risk"]
+    assert len(search(idx, company="other", limit=5)) == 5
+
+
+def test_validation_and_no_query_write(idx):
+    for vector in ([0, 0, 0], [1, 0], [True, 1, 0], [1, 0, float("inf")], [float("nan"), 1, 1]):
+        with pytest.raises(ValueError):
+            idx.index_version(ck.COMPANY, ck.DOC_ID, 1, embed=lambda _, value=vector: value)
+        with pytest.raises(ValueError):
+            idx.search(vector, company_id=ck.COMPANY, event_at=ck.ACCEPTED)
+    for when in ("", "2023-02-25", None, "invalid"):
+        with pytest.raises(ValueError):
+            search(idx, when=when)
+    for limit in (0, 101, True):
+        with pytest.raises(ValueError):
+            search(idx, limit=limit)
+    with pytest.raises(LookupError):
+        idx.index_version("other", ck.DOC_ID, 1, embed=fixed)
+    assert idx.collection.count() == 0
+
+
+def test_tampered_evidence_is_not_returned(idx, db):
+    idx.index_version(ck.COMPANY, ck.DOC_ID, 1, embed=fixed)
+    ref = idx.collection.get(where={"part_id": "risk-01"}, include=["metadatas"])
+    idx.collection.update(ids=ref["ids"], metadatas=[{"url": "https://example.org/false"}])
+    with pytest.raises(IndexUnavailable):
+        search(idx)
+    assert idx.index_version(ck.COMPANY, ck.DOC_ID, 1, embed=fixed) == 1
+    assert search(idx)[0].url == ck.URL
+    (path,) = db.path.parent.rglob("*.sqlite3.filings/*.json")
+    path.write_bytes(b"damaged")
+    with pytest.raises(IndexUnavailable):
+        search(idx)
+
+
+def test_late_correction_while_searching(idx, db, monkeypatch):
+    idx.index_version(ck.COMPANY, ck.DOC_ID, 1, embed=fixed)
+    query = idx.collection.query
+
+    def race(**kwargs):
+        result = query(**kwargs)
+        update(db)
+        return result
+
+    monkeypatch.setattr(idx.collection, "query", race)
+    with pytest.raises(IndexUnavailable):
+        search(idx, when=LATER)
+
+
+def test_large_cluster_does_not_hide_isolated_exact_hit_after_reopen(db):
+    # Regression: a dense group of near-duplicates used to displace the exact match after reopening.
+    parts = tuple(("Item 1", str(i)) for i in range(288)) + (("Item 1A", "isolated"),)
+    register_other(db, parts=parts)
+
+    def vector(text):
+        return Q if text == "isolated" else [0, 1, int(text) / 288]
+
+    for attempt in range(3):
+        index = FilingIndex(db, model=MODEL, dimension=3)
+        try:
+            assert index.index_version("other", "other-filing", 1, embed=vector) == (
+                0 if attempt else 289
+            )
+            assert search(index, company="other", limit=5)[0].text == "isolated"
+            assert index.collection.count() == 289
+        finally:
+            index.close()
+
+
+def test_can_index_corrected_version_first(idx, db):
+    update(db)
+    assert idx.index_version(ck.COMPANY, ck.DOC_ID, 2, embed=fixed) == 3
+    assert search(idx, when=LATER)[0].document_version == 2
+    with pytest.raises(IndexUnavailable):
+        search(idx, when=ck.ACCEPTED)

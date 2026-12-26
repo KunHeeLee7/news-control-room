@@ -46,8 +46,8 @@
   - [x] **2.1 공통 호출 모듈** — 서버 설정에서만 키와 주소를 읽고 생성·임베딩 요청을 분리한다. **검증** 고정 응답으로 정상, 키 누락, 시간 초과, 잘못된 JSON, 벡터 차원 오류를 각각 재현한다. 키 값이 로그와 응답에 없다.
   - [x] **2.2 호출량과 재시도** — 기존 `reserve_call`과 `finish_call`을 연결한다. **검증** 잔여 1회에 동시 요청 두 개 중 하나만 전송한다. 재시도도 별도 집계하고 결과·지연을 남긴다. 일 5,000회는 팀 공유 가정이며 실제 한도·초기화 시각·공유 범위를 확인할 때까지 설정값으로 둔다.
   - [x] **2.3 엔비디아 자료 준비** — [시연 자료](prd-관심기업브리핑.md)에서 10-K의 사업·위험 요인을 문단별로 구분한다. **검증** 각 문단에 기업, 문서 버전, 공개 시각, 항목, 문단 ID, 원문 링크가 있다. 같은 자료를 두 번 넣어도 중복이 없고 정정 전 버전은 재현할 수 있다.
-  - [ ] **2.4 공시 전용 검색** — `company_knowledge`를 별도 구성한다. **검증** 고정 벡터로 다른 기업·사건 이후 공개 문서를 제외한다. 같은 공시를 다시 넣어도 문단 수가 늘지 않고 뉴스 검색 전후 저장 벡터 수가 같다.
-  - [ ] **2.5 실제 RNGD 확인** — 실습 연결이 가능할 때 Qwen으로 공시와 사건을 임베딩하고 Gemma로 짧은 구조화 응답을 받는다. **검증** 수출 통제 질의 상위 5개에 사전 지정한 위험 요인 문단이 있는지 기록하고 원문을 대조한다. 모델명, 벡터 차원, 호출 수와 시간을 남긴다. 실제 호출 실패나 미실행은 통과로 처리하지 않는다.
+  - [x] **2.4 공시 전용 검색** — `company_knowledge`를 별도 구성한다. **검증** 고정 벡터로 다른 기업·사건 이후 공개 문서를 제외한다. 같은 공시를 다시 넣어도 문단 수가 늘지 않고 뉴스 검색 전후 저장 벡터 수가 같다.
+  - [ ] **2.5 실제 RNGD 확인** · **API 키 수령까지 보류** — 실습 연결이 가능할 때 Qwen으로 공시와 사건을 임베딩하고 Gemma로 짧은 구조화 응답을 받는다. **검증** 수출 통제 질의 상위 5개에 사전 지정한 위험 요인 문단이 있는지 기록하고 원문을 대조한다. 모델명, 벡터 차원, 호출 수와 시간을 남긴다. 실제 호출 실패나 미실행은 통과로 처리하지 않는다.
 
 **시연** — 검색된 문단에서 출처까지 열어 본다. 검색 후보를 아직 관련 뉴스로 확정하지 않는다.
 
@@ -105,7 +105,8 @@
 | 2.1 | [호출 모듈](../backend/app/rngd.py), [모의 시험](../backend/tests/test_rngd.py), [설정 예시](../backend/.env.example), [실행법](../backend/README.md#rngd-설정과-연결-점검), [키 교체 절차](../backend/README.md#수업에서-새-키를-받으면), [의존성](../backend/pyproject.toml), [잠금 파일](../backend/uv.lock), [개발 기록](개발기록.md#작업-21-검증) | 승인 완료 |
 | 2.2 | [호출 기록](../backend/app/db.py), [호출 모듈](../backend/app/rngd.py), [모의 시험](../backend/tests/test_rngd.py), [설정 예시](../backend/.env.example), [실행법](../backend/README.md#모델-호출량과-재시도), [개발 기록](개발기록.md#작업-22-검증) | 승인 완료 |
 | 2.3 | [공시 준비](../backend/app/company_knowledge.py), [문단 구분 정보](../backend/app/nvda_fy23.json), [검증](../backend/tests/test_knowledge.py), [실행법](../backend/README.md#엔비디아-공시-문단-준비), [공시 예시](API명세서.md), [개발 기록](개발기록.md#작업-23-검증) | 승인 완료 |
-| 2.4~2.5 | [공시 준비](../backend/app/company_knowledge.py), [검증](../backend/tests/test_knowledge.py), [기존 벡터 모듈](../backend/app/vectors.py), [ERD](ERD.md) | 공시 전용 색인과 실제 모델 검증 예정 |
+| 2.4 | [공시 검색](../backend/app/filing_index.py), [문단 로드](../backend/app/company_knowledge.py), [검증](../backend/tests/test_knowledge.py), [실행법](../backend/README.md#공시-전용-검색), [전체 안내](../README.md), [ERD](ERD.md), [개발 기록](개발기록.md#작업-24-검증) | 승인 완료 |
+| 2.5 | [공시 검색](../backend/app/filing_index.py), [RNGD 호출](../backend/app/rngd.py), [공시 준비](../backend/app/company_knowledge.py), [검증](../backend/tests/test_knowledge.py) | 키 수령 전까지 보류 · 3.1 고정 응답 먼저 진행 |
 | 3 | [DB](../backend/app/db.py), [처리 흐름](로직흐름도.md) | `backend/app/matches.py`, `backend/tests/test_matches.py` |
 | 4 | [App.jsx](../frontend/src/App.jsx), [통신](../frontend/src/api/index.js), [점수](../frontend/src/lib/score.js), [채팅](../frontend/src/components/Chat.jsx) | `frontend/src/components/Watchlist.jsx`, `frontend/src/components/Evidence.jsx` |
 | 5 | [예시 DB](../backend/app/seed_demo.py), [화면 실행법](../frontend/README.md), [검증결과](검증결과.md) | `backend/tests/test_briefing_flow.py` |

@@ -1,6 +1,6 @@
 # 경제 뉴스 관제실 DB 연동 안내
 
-> 이 문서는 **현재 코드**의 사용법이다. 아래 `chroma_chunks`와 `pending_index()`는 기존 기사·카드 실험용이며 [관심 기업 목표 설계](../docs/ERD.md)의 `company_knowledge`와 다르다. SQLite에 기업·공시·판정·근거 구조를 추가했다. 공시 검색과 맞춤 API는 아직 구현하지 않았다.
+> 이 문서는 **현재 코드**의 사용법이다. 아래 `chroma_chunks`와 `pending_index()`는 기존 기사·카드 실험용이며 [관심 기업 목표 설계](../docs/ERD.md)의 `company_knowledge`와 다르다. SQLite에 기업·공시·판정·근거 구조를 추가했다. 공시 전용 검색은 고정 벡터로 검증했다. 실제 모델 평가와 맞춤 API 연결은 남아 있다.
 
 기존 DB를 열지 않고 서버부터 확인하려면 아래 [임시 데모 서버](#처음-확인할-때는-임시-데모-서버)를 실행한다. 다음 초기화 명령은 저장소 최상위 폴더에서 시작하고 로컬 DB 파일을 생성하거나 갱신할 수 있다. Python 3.12 환경에서 검증했다. SQLite는 표준 라이브러리로 실행되고 Chroma와 테스트 도구는 uv.lock으로 설치한다.
 
@@ -32,7 +32,38 @@ uv run --frozen python -m app.company_knowledge --source .\data\nvda-20230129.tx
 - **저장**은 일반 뉴스 DB와 분리한다. `data/filings/nvda.sqlite3`의 `companies`와 `company_documents`에는 회사와 문서 버전 정보를 둔다. 문단은 옆의 `nvda.sqlite3.filings/`에 내용 해시별 JSON으로 보관한다. 두 항목은 Git에서 제외되므로 백업·이동할 때 함께 보관한다. 원문과 문단 파일을 커밋하지 않는다.
 - **시각**은 SEC에 표시된 접수 시각 2023-02-24 17:23:43 미국 동부 표준시를 UTC 22:23:43으로 변환해 `published_at`의 대체값으로 사용한다. 실제 배포 시각은 미확인이다. 시연의 기준 사건은 같은 해 10월 17일이다.
 - **재사용**은 `load_version(db, 1)`로 한다. `register_version`은 검토한 전체 문단 묶음만 받는다. 정정 시에는 새 원문 URL, 다음 버전, 더 늦은 공개 시각을 지정한다. 이전 버전은 그대로 남는다. 정정 일부를 자동 병합하지 않는다. 같은 버전의 다른 내용이나 손상된 문단 파일을 감지하면 중단한다.
-- **범위**는 문단 준비까지다. Chroma 색인과 검색은 2.4, 실제 임베딩과 생성은 2.5에서 검증한다.
+
+## 공시 전용 검색
+
+[공시 색인 모듈](app/filing_index.py)은 SQLite에 등록된 공시 문단만 Chroma의 `company_knowledge`에 넣는다. `search`는 외부에서 받은 사건 벡터로 조회하며 뉴스를 저장하지 않는다. 반환값은 [API 명세 B](../docs/API명세서.md)의 후보 문단 목록이다. 유사도만으로 기업 관련성을 확정하지 않는다.
+
+```powershell
+# backend에서 실행. 임시 DB와 고정 벡터를 사용하므로 키와 공시 원문 파일이 필요 없다.
+uv run --frozen pytest -q tests/test_knowledge.py
+```
+
+다음은 [등록한 시연 DB](#엔비디아-공시-문단-준비)를 가진 서버에서 호출하는 예다. `embed`는 문단 하나를 벡터로 바꾸는 함수다. `news_vector`도 같은 모델로 생성해야 한다. 실제 서버 호출은 2.5에서 별도로 검증한다.
+
+```python
+from app.company_knowledge import COMPANY, DOC_ID
+from app.filing_index import FilingIndex
+
+# 서버 시작 시 한 번 열고 종료할 때 닫는다.
+index = FilingIndex(db, model=model, dimension=dimension)
+try:
+    # 공시가 추가되거나 바뀔 때만 색인 작업자 한 곳에서 실행한다.
+    index.index_version(COMPANY, DOC_ID, 1, embed=embed)
+
+    # 사건별 검색은 공시를 다시 등록하지 않는다.
+    hits = index.search(news_vector, company_id=COMPANY, event_at=event_at, limit=5)
+finally:
+    index.close()
+```
+
+- **보관** — 기본 폴더는 `*.knowledge.chroma`로 기존 기사·카드용 `*.chroma`와 분리된다. 모델이나 차원이 달라지면 별도 폴더를 지정한다. 시험용 고정 벡터는 임시 경로에서만 사용한다.
+- **등록** — 기업·문서·버전·문단 ID 조합으로 저장한다. 동일 버전의 정상 문단은 다시 임베딩하지 않는다. 정정본은 이전 버전과 본문이 같은 문단의 벡터를 재사용하면서 새 출처를 기록한다. 32개 단위로 쓰므로 실패한 묶음은 재실행할 때 다시 계산할 수 있다.
+- **검색** — `event_at`에는 시간대가 있는 ISO 8601 시각을 준다. SQLite에서 해당 기업의 사건 시각 이하 문서 중 문서별 마지막 버전을 고른다. 허용된 ID로 후보를 제한한 뒤 코사인 유사도로 검색하고 본문·메타데이터·버전을 재검증한다. 시연 규모에서는 매번 해당 문단 파일을 읽는다. 대량 공시에서 성능은 미측정이다.
+- **누락과 장애** — 당시 등록된 공시가 없으면 빈 목록이다. 공시가 있어도 색인이 덜 끝났거나 확인한 근거가 달라지면 `IndexUnavailable`로 중단한다. 이전 판본으로 대신 답하지 않는다. 일반 뉴스 조회 경로에서는 이 색인을 열지 않는다.
 
 ## RNGD 설정과 연결 점검
 

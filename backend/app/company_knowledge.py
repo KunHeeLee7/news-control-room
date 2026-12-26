@@ -164,19 +164,26 @@ def register_version(
         _store(_snapshot(db, digest), data)
 
 
-def load_version(db: Database, version: int) -> tuple[Paragraph, ...]:
+def load_version(
+    db: Database, version: int, *, company_id: str = COMPANY, document_id: str = DOC_ID
+) -> tuple[Paragraph, ...]:
+    """Read a registered snapshot. NVDA remains the default for the FY2023 importer."""
     if type(version) is not int or version < 1:
         raise ValueError("Expected a positive document version")
     with db.transaction() as c:
         row = c.execute(
-            "SELECT url,published_at,content_hash FROM company_documents "
-            "WHERE doc_id=? AND document_version=? AND company_id=?",
-            (DOC_ID, version, COMPANY),
+            "SELECT d.url,d.published_at,d.content_hash,c.ticker FROM company_documents d "
+            "JOIN companies c ON c.company_id=d.company_id "
+            "WHERE d.doc_id=? AND d.document_version=? AND d.company_id=?",
+            (document_id, version, company_id),
         ).fetchone()
     if row is None:
         raise LookupError("Unknown filing version")
     digest = row["content_hash"]
-    _check_original(version, row["url"], row["published_at"], digest)
+    if document_id == DOC_ID:
+        if company_id != COMPANY or row["ticker"] != TICKER:
+            raise ValueError("Company mismatch")
+        _check_original(version, row["url"], row["published_at"], digest)
     data = _snapshot(db, digest).read_bytes()
     if hashlib.sha256(data).hexdigest() != digest:
         raise ValueError("Damaged filing snapshot")
@@ -187,9 +194,9 @@ def load_version(db: Database, version: int) -> tuple[Paragraph, ...]:
         prefix = "business" if section == "Item 1" else "risk"
         result.append(
             Paragraph(
-                COMPANY,
-                TICKER,
-                DOC_ID,
+                company_id,
+                row["ticker"],
+                document_id,
                 version,
                 f"{prefix}-{counts[section]:02d}",
                 row["published_at"],
