@@ -1,10 +1,11 @@
 import { useEffect, useRef } from 'react'
 import { useScrollToNewTalk } from '../lib/hooks'
 import { clockText, greeting } from '../lib/time'
-import BriefingCard from './BriefingCard'
 import { AskBox, Talk } from './Chat'
 import NewsCard from './NewsCard'
+import Notice from './Notice'
 import Watchlist from './Watchlist'
+import WatchPane from './WatchPane'
 
 const EXAMPLES = [
   '무연탄 관세 뉴스가 있었던 것 같은데 찾아줘',
@@ -16,25 +17,25 @@ const EXAMPLES = [
 // 왼쪽 칸: 관심 기업, 전체 뉴스, 주요 소식, 전체 채팅
 export default function ListPane({
   view,
-  now,
+  feed,
+  failed,
   events,
-  fresh,
-  past,
-  major,
   watch,
   selectedId,
   isUnread,
   talk,
+  onReload,
   onView,
   onPick,
   onOpen,
   onAsk,
 }) {
+  const { now, fresh, past, major } = feed
   const pane = useRef(null)
   useEffect(() => {
     pane.current.scrollTop = 0
   }, [view])
-  useScrollToNewTalk(pane, talk)
+  useScrollToNewTalk(pane, view === 'chat' ? talk : undefined, view)
 
   const card = (event, top) => (
     <NewsCard
@@ -51,7 +52,8 @@ export default function ListPane({
     const event = events.find((e) => e.id === id)
     return event && card(event)
   }
-  const hello = greeting(now, fresh)
+  const hello = view === 'home' && greeting(now, fresh, past)
+  const late = feed.sources.filter((s) => !s.ok).map((s) => s.name)
 
   const group = (title, list, highlight) =>
     list.length > 0 && (
@@ -72,28 +74,13 @@ export default function ListPane({
   return (
     <section className="pane list" aria-label="소식과 채팅" ref={pane}>
       {view === 'watch' && (
-        <div className="in">
-          <h1>관심 기업 소식</h1>
-          {picker || <p style={{ marginTop: 6 }}>고른 기업과 관련된 소식만 모았어요.</p>}
-          {watch.tickers && (
-            <>
-              {watch.result?.items.map((c) => (
-                <BriefingCard key={c.event_id} card={c} companies={watch.companies} />
-              ))}
-              <div className="notice" role="status">
-                {!watch.result && '관련 소식을 불러오고 있어요…'}
-                {watch.result?.items.length === 0 && (
-                  <>
-                    확인된 소식이 아직 없어요.
-                    <button type="button" onClick={() => onView('home')}>
-                      전체 뉴스 보기
-                    </button>
-                  </>
-                )}
-              </div>
-            </>
-          )}
-        </div>
+        <WatchPane
+          watch={watch}
+          picker={picker}
+          selectedId={selectedId}
+          onHome={() => onView('home')}
+          onOpen={onOpen}
+        />
       )}
       {view === 'home' && (
         <div className="in">
@@ -106,6 +93,8 @@ export default function ListPane({
           <p className="sm" style={{ marginTop: 8 }}>
             {clockText(now)} 기준 · {hello.note}
           </p>
+          {late.length > 0 && <p className="sm">일부 출처의 소식이 늦어지고 있어요: {late.join(', ')}</p>}
+          {failed && <Notice actions={{ '다시 시도': onReload }}>새 소식을 불러오지 못했어요.</Notice>}
           {group('새 소식', fresh, true)}
           {group('지난 소식', past)}
         </div>
@@ -127,12 +116,13 @@ export default function ListPane({
           <div className="in">
             <h1>무엇을 찾아드릴까요?</h1>
             <p style={{ marginTop: 6 }}>기억나는 내용만 적어도 모아둔 뉴스에서 찾아드려요.</p>
-            <Talk talk={talk} renderEvent={found} />
+            <Talk talk={talk} renderEvent={found} onRetry={(m) => onAsk(m.question, m)} />
           </div>
           <AskBox
             placeholder="이런 뉴스가 있었던 것 같은데 찾아줘"
             examples={EXAMPLES.filter((q) => !talk.some((m) => m.question === q))}
-            onAsk={onAsk}
+            busy={talk.some((m) => m.waiting)}
+            onAsk={(q) => onAsk(q)}
           />
         </>
       )}

@@ -1,6 +1,6 @@
 import { DEMO_TIMES } from '../lib/demo'
 
-// 시안용 버튼. 실제 서비스에서는 뺀다.
+// 시안용 버튼. 예시 데이터를 쓸 때만 보인다.
 export default function DemoTimes({ current, onPick }) {
   return (
     <div className="demo">

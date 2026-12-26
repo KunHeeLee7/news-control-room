@@ -1,0 +1,22 @@
+import { isConfirmed } from './watchlist.js'
+
+// 대화는 key마다 따로 쌓는다. 전체 채팅은 'chat', 소식 하나는 'pce', 관심 기업 소식은 'pce/1/NVDA'(소식/버전/기업)다.
+export const companyKey = ({ event_id, revision }, ticker) => [event_id, revision, ticker].join('/')
+
+export const hasSource = (m) => Boolean(m.source || m.event_ids?.length || m.evidence?.length)
+
+// 다음 질문과 함께 보낼 최근 문답 3개. 출처가 있는 답만 넣고 보류와 실패는 뺀다.
+export const historyOf = (talk) =>
+  talk
+    .filter(hasSource)
+    .slice(-3)
+    .map(({ question, answer }) => ({ question, answer }))
+
+// 기업 질문에 온 답을 확인한다. 물어본 소식·버전·기업의 답이 아니거나 근거 두 개가 없으면 보여주지 않는다.
+export function checkAnswer(reply, key) {
+  if (companyKey(reply, reply.ticker) !== key) {
+    return { stale: true, error: '그사이 소식이 바뀌었어요. 새로 불러온 뒤 다시 물어봐 주세요.' }
+  }
+  if (reply.answer_status === 'answered' && !isConfirmed(reply)) return { error: '답변의 근거를 확인하지 못했어요.' }
+  return reply
+}

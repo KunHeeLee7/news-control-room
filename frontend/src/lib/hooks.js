@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { getBriefings, getCompanies } from '../api'
-import { loadPicked, savePicked } from './watchlist'
+import { askQuestion, getBriefings, getCompanies } from '../api'
+import { checkAnswer, historyOf } from './talk'
+import { confirmed, loadPicked, savePicked } from './watchlist'
 
 // 메뉴에 보이는 순서와 이름
 export const VIEW_NAMES = { watch: '관심 기업', home: '전체 뉴스', major: '주요 소식', chat: '전체 채팅' }
@@ -24,24 +25,35 @@ export const go = (path) => {
 // 관심 기업. 고를 수 있는 기업은 서버가 정하고, 고른 티커는 브라우저에만 저장한다.
 // 화면을 열거나(open) 선택을 바꿀 때마다 관련 소식을 다시 받는다.
 export function useWatch(open) {
-  const [companies, setCompanies] = useState([])
+  const [companies, setCompanies] = useState(null) // 아직 받지 못했으면 null
+  const [failed, setFailed] = useState(false)
+  const [tries, setTries] = useState(0)
   const [picked, setPicked] = useState(loadPicked)
   const [result, setResult] = useState(null) // { tickers, analysis_status, items }
 
   useEffect(() => {
-    getCompanies().then(setCompanies)
-  }, [])
+    let active = true
+    getCompanies()
+      .then((list) => active && setCompanies(list))
+      .catch(() => active && setFailed(true))
+    return () => {
+      active = false
+    }
+  }, [tries])
 
   // 서버에 없는 티커가 하나라도 섞이면 요청 전체가 거절되므로 목록에 있는 것만 보낸다.
-  const tickers = companies.map((c) => c.ticker).filter((t) => picked.includes(t)).join()
+  const tickers = (companies ?? []).map((c) => c.ticker).filter((t) => picked.includes(t)).join()
   useEffect(() => {
     if (!open || !tickers) return
     let active = true
-    getBriefings(tickers.split(',')).then((r) => active && setResult({ ...r, tickers }))
+    getBriefings(tickers.split(','))
+      .then(confirmed)
+      .catch(() => ({ analysis_status: 'unavailable', items: [] }))
+      .then((r) => active && setResult({ ...r, tickers }))
     return () => {
       active = false // 늦게 도착한 이전 선택의 응답은 버린다
     }
-  }, [open, tickers])
+  }, [open, tickers, tries])
 
   const toggle = (ticker) => {
     const next = picked.includes(ticker) ? picked.filter((t) => t !== ticker) : [...picked, ticker]
@@ -50,15 +62,54 @@ export function useWatch(open) {
     return next
   }
 
-  return { companies, picked, toggle, tickers, result: result?.tickers === tickers ? result : null }
+  // 다시 받는다. 이미 보이는 카드는 새 결과가 올 때까지 그대로 둔다.
+  const retry = () => {
+    setFailed(false)
+    setResult((old) => (old?.analysis_status === 'unavailable' ? null : old))
+    setTries((n) => n + 1)
+  }
+
+  return {
+    companies: companies ?? [],
+    ready: companies !== null,
+    failed: failed && !companies,
+    picked,
+    toggle,
+    tickers,
+    result: result?.tickers === tickers ? result : null,
+    retry,
+  }
 }
 
-// 대화가 바뀌면 맨 아래로 내린다. 처음 열 때는 움직이지 않는다.
-export function useScrollToNewTalk(ref, talk) {
-  const seen = useRef(talk)
+// 질문과 답. key와 대화를 나누는 기준은 talk.js에 있다. target은 { event_id, ticker }이고 전체 채팅이면 비어 있다.
+export function useTalks() {
+  const [talks, setTalks] = useState({}) // { chat: [...], pce: [...], 'pce/1/NVDA': [...] }
+  const nextId = useRef(0)
+
+  // 다시 물을 때는 실패한 문답(old)을 빼고 맨 아래에 새로 묻는다. 답은 번호로 찾아 물어본 자리에 넣는다.
+  const ask = async (key, target, question, old) => {
+    const id = ++nextId.current
+    const history = historyOf(talks[key] ?? [])
+    setTalks((t) => ({ ...t, [key]: [...(t[key] ?? []).filter((m) => m.id !== old?.id), { id, question, waiting: true }] }))
+    const reply = await askQuestion({ event_id: null, ...target, question, history })
+      .then((r) => (target.ticker ? checkAnswer(r, key) : r))
+      .catch((e) => ({ error: typeof e.detail === 'string' ? e.detail : '답변을 가져오지 못했어요.' }))
+    setTalks((t) => ({ ...t, [key]: t[key].map((m) => (m.id === id ? { ...m, ...reply, waiting: false } : m)) }))
+  }
+
+  return { talks, ask }
+}
+
+// 대화에 새 말이 붙으면 마지막 질문까지 내린다. 답이 길어도 첫 줄부터 읽을 수 있게 질문을 맨 위에 둔다.
+// 처음 열거나 다른 대화(key)로 바꿀 때는 움직이지 않는다.
+export function useScrollToNewTalk(ref, talk, key) {
+  const seen = useRef({ talk, key })
   useEffect(() => {
-    if (seen.current === talk) return
-    seen.current = talk
-    ref.current.scrollTop = ref.current.scrollHeight
-  }, [ref, talk])
+    const before = seen.current
+    seen.current = { talk, key }
+    if (!talk?.length || before.talk === talk || before.key !== key) return
+    const pane = ref.current
+    const last = pane.querySelector('.talk').lastElementChild
+    pane.scrollTop += last.getBoundingClientRect().top - pane.getBoundingClientRect().top - 72 // 72는 맨 위 '뒤로' 줄과 여백
+  }, [ref, talk, key])
 }

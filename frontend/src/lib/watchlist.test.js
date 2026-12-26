@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { loadPicked, savePicked } from './watchlist.js'
+import { confirmed, loadPicked, savePicked, withAnd } from './watchlist.js'
 
 const setStorage = (storage) =>
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, ...storage })
@@ -38,4 +38,45 @@ test('저장이 막힌 브라우저에서도 멈추지 않는다', () => {
   })
   assert.deepEqual(loadPicked(), [])
   assert.doesNotThrow(() => savePicked(['NVDA']))
+})
+
+const event = { kind: 'event', url: 'https://example.org/event' }
+const filing = { kind: 'filing', url: 'https://example.org/filing' }
+const card = (...evidences) => ({ matches: evidences.map((evidence, i) => ({ ticker: `T${i}`, evidence })) })
+const tickers = (result) => result.items.map((c) => c.matches.map((m) => m.ticker))
+
+test('발표와 공시가 모두 확인된 연결만 보여준다', () => {
+  const ready = confirmed({ analysis_status: 'ready', items: [card([event, filing])] })
+  assert.deepEqual([ready.analysis_status, tickers(ready)], ['ready', [['T0']]])
+
+  for (const evidence of [
+    [event],
+    [filing],
+    [],
+    [event, event],
+    [event, { ...filing, url: 'javascript:alert(1)' }],
+    [{ ...event, url: 'data:text/html,x' }, filing],
+    [event, { kind: 'filing' }],
+  ]) {
+    const result = confirmed({ analysis_status: 'ready', items: [card(evidence)] })
+    assert.deepEqual([result.analysis_status, result.items], ['partial', []], JSON.stringify(evidence))
+  }
+
+  // 두 기업 중 하나만 확인됐으면 그 기업만 남긴다.
+  const half = confirmed({ analysis_status: 'ready', items: [card([event], [event, filing])] })
+  assert.deepEqual([half.analysis_status, tickers(half)], ['partial', [['T1']]])
+})
+
+test('서버가 알려준 상태는 바꾸지 않는다', () => {
+  for (const analysis_status of ['ready', 'partial', 'unavailable']) {
+    assert.equal(confirmed({ analysis_status, items: [] }).analysis_status, analysis_status)
+  }
+  assert.equal(confirmed({ analysis_status: 'unavailable', items: [card([event])] }).analysis_status, 'unavailable')
+})
+
+test('기업 이름에 맞춰 와와 과를 고른다', () => {
+  assert.deepEqual(
+    ['엔비디아', '애플', '마이크론', 'AMD', 'ASML', 'NVDA'].map(withAnd),
+    ['엔비디아와', '애플과', '마이크론과', 'AMD와', 'ASML과', 'NVDA와'],
+  )
 })
