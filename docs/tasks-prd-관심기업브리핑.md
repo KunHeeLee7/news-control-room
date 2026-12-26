@@ -76,7 +76,7 @@
 
 - [x] **5단계 전 백엔드 독립 감사** — 4.4 승인 커밋만 별도 환경에 꺼내 전체 검사와 독립 시나리오로 DB·복구·공시·호출량·판정·조회·질문을 대조한다. **검증** 재현 절차, 기대값과 실제값, 우선순위, 미측정 범위를 남긴다. 감사 중에는 서비스 코드를 수정하지 않고 5.1은 시작하지 않는다.
 
-[감사 결과와 재현 코드](백엔드-독립감사.md) · [실행 기록](개발기록.md#백엔드-독립-감사) · **승인 완료**. A·B·C·D 승인 완료, E 진행 요청을 받았다. F 이후는 후속 제안이다.
+[감사 결과와 재현 코드](백엔드-독립감사.md) · [실행 기록](개발기록.md#백엔드-독립-감사) · **승인 완료**. A·B·C·D·E 승인 완료. F 이후는 후속 제안이다.
 
 | 순서 | 후속 작업 제안 | 마칠 기준 |
 |---|---|---|
@@ -94,6 +94,8 @@
 - [x] **C 경제 뉴스 통화·구두점 처리** — 발표 제목과 요약에 쓰인 콜론, 금액·단위, 등락 기호를 보존한다. **검증** 감사 당시 503 두 사례와 일반·개별·기업 질문, 고정 모델 응답, 출처 일치, 여러 기사 묶음, 전각 표기와 길이 제한을 확인한다. 링크·태그·임의 출처 ID 차단은 유지하고 D의 질문 분류는 바꾸지 않는다.
 
 - [x] **D 질문 범위와 공매도 오탐** — 시연 질문이 선택한 사건·기업과 맞을 때만 정해 둔 답을 제공한다. **검증** NVDA 수출 사건에서 여행업·다른 회사·근거 없는 추측을 거절하고 정상 질문과 후속 질문은 보존한다. 질문과 생성문 양쪽에서 공매도 제도 설명과 실제 거래 요청·가격 예측을 나누고, 거절 시 출처가 비는지 확인한다.
+
+- [x] **E 공시를 포함한 백업과 복원** — SQLite 단독 복사를 유지하고 등록된 모든 버전의 공시 파일을 한 폴더로 옮긴다. **검증** 새 경로에서 DB 이름과 공시 폴더를 맞추고 해시·버전·무결성을 검사한다. DB만 복원한 대조군과 비교해 맞춤 카드와 질문에서 같은 원문·공시 근거 2개가 열리는지 확인한다. 누락·손상·모드 불일치·기존 경로 충돌 시 원본과 기존 대상을 보존한다. Chroma 색인 재건과 정정 재시도는 범위 밖이다.
 
 ## 5. 검증과 월요일 인계
 
@@ -134,6 +136,7 @@
 | B | [판정](../backend/app/matches.py), [저장](../backend/app/match_store.py), [재검토](../backend/app/match_jobs.py), [브리핑](../backend/app/briefings.py), [질문](../backend/app/ask.py), [DB](../backend/app/db.py), [복사 검증](../backend/app/snapshots.py), [순위 SQL](../backend/migrations/003_evidence_order.sql), [근거 검증](../backend/tests/test_evidence_order.py), [브리핑 시험](../backend/tests/test_briefings.py), [버전 시험](../backend/tests/test_migration.py), [ERD](ERD.md), [명세](API명세서.md), [서버 안내](../backend/README.md), [개요](../README.md), [개발 기록](개발기록.md#작업-b-검증) | 승인 완료 |
 | C | [문장 검증](../backend/app/matches.py), [경제 문장 시험](../backend/tests/test_economic_text.py), [서버 안내](../backend/README.md), [API 명세](API명세서.md), [개발 기록](개발기록.md#작업-c-검증) | 승인 완료 |
 | D | [질문 처리](../backend/app/ask.py), [질문 범위 시험](../backend/tests/test_question_scope.py), [대화 이력 시험](../backend/tests/test_ask.py), [서버 안내](../backend/README.md), [API 명세](API명세서.md), [개발 기록](개발기록.md#작업-d-검증) | 승인 완료 |
+| E | [공시 포함 복사](../backend/app/filing_backup.py), [복원 시험](../backend/tests/test_filing_backup.py), [서버 안내](../backend/README.md), [커밋 제외](../.gitignore), [개발 기록](개발기록.md#작업-e-검증) | 승인 완료 |
 | 2.1 | [호출 모듈](../backend/app/rngd.py), [모의 시험](../backend/tests/test_rngd.py), [설정 예시](../backend/.env.example), [실행법](../backend/README.md#rngd-설정과-연결-점검), [키 교체 절차](../backend/README.md#수업에서-새-키를-받으면), [의존성](../backend/pyproject.toml), [잠금 파일](../backend/uv.lock), [개발 기록](개발기록.md#작업-21-검증) | 승인 완료 |
 | 2.2 | [호출 기록](../backend/app/db.py), [호출 모듈](../backend/app/rngd.py), [모의 시험](../backend/tests/test_rngd.py), [설정 예시](../backend/.env.example), [실행법](../backend/README.md#모델-호출량과-재시도), [개발 기록](개발기록.md#작업-22-검증) | 승인 완료 |
 | 2.3 | [공시 준비](../backend/app/company_knowledge.py), [문단 구분 정보](../backend/app/nvda_fy23.json), [검증](../backend/tests/test_knowledge.py), [실행법](../backend/README.md#엔비디아-공시-문단-준비), [공시 예시](API명세서.md), [개발 기록](개발기록.md#작업-23-검증) | 승인 완료 |

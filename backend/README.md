@@ -447,6 +447,45 @@ with TemporaryDirectory() as folder:
 
 현재는 SQLite와 파이썬 표준 라이브러리로 조회한다. 기존 기사 벡터 실험 모듈을 호출하지 않는다. 대량 누적 시 제목 비교 비용과 실제 사건 30건의 판별 정확도는 아직 측정하지 않았다.
 
+## 공시 포함 백업과 복원
+
+관심 기업 카드를 옮길 때는 [공시 포함 복사](app/filing_backup.py)를 쓴다. DB에는 문단 파일의 해시와 근거 위치가 있고, 실제 문단은 DB 옆의 `<DB 이름>.filings` 폴더에 있다. SQLite 단독 복원 후 `/health`가 정상이어도 공시가 없으면 맞춤 목록과 기업 질문이 실패할 수 있다.
+
+**준비** — 쓰기 작업과 공시 파일 정리를 멈춘다. 입력은 기존 v2·v3 DB 파일, 출력은 아직 존재하지 않는 폴더다. 출력 폴더의 부모는 미리 만든다. 새 폴더가 이미 있으면 빈 폴더라도 중단한다. DB와 공시를 별도 매체로 옮길 때는 백업 폴더 전체를 가져간다. 원문이 포함되므로 Git에 추가하지 않는다.
+
+### 실습용 복원 확인
+
+`backend`에서 아래 PowerShell을 실행한다. 합성 자료로 만든 CHIP 카드 한 건과 공시 문단 두 개를 사용한다. `data/demo.sqlite3`의 일반 뉴스 5건과 별개다. 원래 서버의 경로는 바뀌지 않는다.
+
+```powershell
+$root = Join-Path "data" ("restore-check-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $root | Out-Null
+@"
+import sys
+from pathlib import Path
+sys.path.insert(0, "tests")
+from match_cases import make_db
+from test_briefings import save_result
+db = make_db(Path(sys.argv[1]))
+save_result(db, parts=("risk-01", "business-01"))
+"@ | uv run --frozen python - "$root"
+if ($LASTEXITCODE -ne 0) { throw "시연 DB 생성 실패" }
+uv run --frozen python -m app.filing_backup backup "$root/matches.sqlite3" "$root/backup" --demo --check rule CHIP
+if ($LASTEXITCODE -ne 0) { throw "백업 실패" }
+uv run --frozen python -m app.filing_backup restore "$root/backup/backup.sqlite3" "$root/recovered" --demo --check rule CHIP
+if ($LASTEXITCODE -ne 0) { throw "복원 실패" }
+Get-ChildItem -LiteralPath "$root/recovered"
+```
+
+- 두 명령에서 `evidence=2`를 확인한다. 검증된 결과는 `recovered/restored.sqlite3`와 `recovered/restored.sqlite3.filings`다. 백업 안에서는 각각 `backup.sqlite3`와 `backup.sqlite3.filings`다.
+- 파일 검사는 SQLite 복사본에 등록된 **모든 문서 버전**을 기준으로 한다. 같은 해시의 파일은 한 번만 복사하고 미등록 파일은 제외한다. DB 무결성·외래 키, 문서 해시, 문단 형식을 검사한다. 문서가 없는 DB는 공시 폴더가 없어도 파일 검사가 가능하다.
+- 선택 옵션 `--check 사건ID 티커`는 데모에서만 쓸 수 있다. 내부 HTTP 요청으로 `/briefings`와 `/ask`의 해당 사건·버전·기업, 답변 성공 및 두 출처의 순서와 내용을 대조한다. 다른 사건의 상태까지 보장하지 않는다. 카드가 없거나 출처가 다르면 실패한다. `--check`를 생략하면 `evidence=not_checked`가 표시된다.
+- 실패하면 원본 DB와 같은 시점의 공시 폴더를 확인하고 손상되지 않은 세트로 다시 시도한다. 파일 검사와 요청한 질문 검사가 끝나야 결과 폴더가 나타난다. 기존 운영 DB에 덮어쓰지 않는다.
+
+**실사용** — 위 명령의 경로를 실제 입력과 새 출력으로 바꾸고 `--demo`와 `--check rule CHIP`을 모두 뺀다. 복원본을 격리된 서버에 연결한 뒤 기존에 확인한 사건과 티커로 맞춤 카드와 질문을 다시 조회한다. 원본과 사건 버전, 기사 링크, 공시 버전·문단 ID가 일치하는지 확인하고 서버 전환 여부를 결정한다. 실사용 답변은 모델 연결이 필요하다. 이 도구는 Chroma 색인과 API 키를 복사하지 않는다. 저장된 근거 조회와 새 검색은 별도다. 새 검색에는 원래 임베딩 모델과 차원으로 색인을 재구성하고 검색 결과를 따로 점검한다.
+
+[복원 시험](tests/test_filing_backup.py) · [실패·재검증 기록](../docs/개발기록.md#작업-e-검증)
+
 ## v1 업그레이드 전 백업과 복원
 
 [작업 1.1](../docs/tasks-prd-관심기업브리핑.md) · [구현](app/snapshots.py) · [검증 기록](../docs/개발기록.md#작업-11-검증)
@@ -471,7 +510,7 @@ Python에서는 `db.backup(새_경로)`가 테이블별 행 수를 반환하고 
 
 ## 복원한 파일을 v3로 전환
 
-v2에서 문단 하나를 인용한 판정은 그대로 읽을 수 있다. 복수 근거는 순위를 알 수 없어 보류한다. v2에 새 복수 근거를 쓰려 하면 저장 전체를 취소한다. 새 판정 작업 전 복원본을 전환한다. **공시가 있다면** 같은 시점의 `<원래 DB 파일명>.filings`도 복원본 옆에 `restored.sqlite3.filings`로 준비한다. SQLite 복사 명령은 이 폴더를 옮기지 않는다.
+v2에서 문단 하나를 인용한 판정은 그대로 읽을 수 있다. 복수 근거는 순위를 알 수 없어 보류한다. v2에 새 복수 근거를 쓰려 하면 저장 전체를 취소한다. 새 판정 작업 전 복원본을 전환한다. **공시가 있다면** [공시 포함 백업과 복원](#공시-포함-백업과-복원)을 사용한다. 위 SQLite 단독 명령은 공시 폴더를 옮기지 않는다. 공시 포함 명령을 썼다면 아래 `$copy`를 실제 `restored.sqlite3` 경로로 지정한다.
 
 [작업 1.2](../docs/개발기록.md#작업-12-검증) · [추가 SQL](migrations/002_companies.sql) · [관계와 제약](../docs/ERD.md)
 
