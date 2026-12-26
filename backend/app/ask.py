@@ -13,7 +13,7 @@ from typing import Annotated
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PositiveInt
 
 from .briefings import UnsupportedTicker, public_match
-from .db import Database, release_label, safe_url
+from .db import Database, release_label, safe_url, stamp
 from .match_store import VisibleMatch, read_verified_match
 from .matches import Text, plain_korean
 from .schemas import AskRequest, CompanyAnswer, NewsAnswer, Turn, Update
@@ -112,13 +112,17 @@ def _news(db, body, history):
              FROM events e JOIN event_versions v ON v.event_id=e.id AND v.revision=e.revision
              JOIN articles a ON a.id=v.article_id AND a.event_id=e.id AND a.state='done'
              JOIN sources s ON s.id=a.source_id
-             LEFT JOIN event_updates u ON u.article_id=a.id"""
+             LEFT JOIN event_updates u ON u.article_id=a.id
+             WHERE e.published_at<=? AND a.published_at<=?"""
     with db.transaction() as c:
+        at = stamp()
         if body.event_id:
-            rows = c.execute(sql + " WHERE e.id=?", (body.event_id,)).fetchall()
+            rows = c.execute(sql + " AND e.id=?", (at, at, body.event_id)).fetchall()
             if (
                 not rows
-                and not c.execute("SELECT 1 FROM events WHERE id=?", (body.event_id,)).fetchone()
+                and not c.execute(
+                    "SELECT 1 FROM events WHERE id=? AND published_at<=?", (body.event_id, at)
+                ).fetchone()
             ):
                 raise UnknownEvent
         else:
@@ -130,7 +134,7 @@ def _news(db, body, history):
             field = "lower(e.title_ko || ' ' || e.summary_ko || ' ' || e.key_label || ' ' || e.id)"
             where = " OR ".join(f"instr({field}, ?) > 0" for _ in terms)
             rows = c.execute(
-                sql + " WHERE " + where + " ORDER BY e.changed_at DESC,e.id LIMIT 3", terms
+                sql + " AND (" + where + ") ORDER BY e.changed_at DESC,e.id LIMIT 3", (at, at, *terms)
             ).fetchall()
         found = []
         for r in rows:
@@ -164,7 +168,8 @@ def _company(db, body):
         if not co:
             raise UnsupportedTicker
         event = c.execute(
-            "SELECT title_ko,summary_ko,revision FROM events WHERE id=?", (body.event_id,)
+            "SELECT title_ko,summary_ko,revision FROM events WHERE id=? AND published_at<=?",
+            (body.event_id, stamp()),
         ).fetchone()
         if not event:
             raise UnknownEvent

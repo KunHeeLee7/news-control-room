@@ -1,6 +1,6 @@
 """Read-only company selection and evidence-backed briefings. No inference or feed cursor writes."""
 
-from .db import Database, local, time_of
+from .db import Database, local, stamp, time_of
 from .match_store import VisibleMatch, read_verified_match
 from .schemas import BriefingCard, BriefingMatch, Briefings, Company, EventEvidence, FilingEvidence
 
@@ -70,19 +70,21 @@ def public_match(verified: VisibleMatch) -> BriefingMatch:
 def list_briefings(db: Database, tickers: list[str]) -> Briefings:
     with db.transaction() as c:
         selected = _selection(c, tickers)
-        checked_at = local(time_of())
+        at = stamp()
+        checked_at = local(at)
         if not selected:
             return Briefings(checked_at=checked_at, analysis_status="ready", items=[])
 
         # Count unprocessed combinations without materializing an event x company cross join.
-        expected = c.execute("SELECT count(*) FROM events").fetchone()[0] * len(selected)
+        published = c.execute("SELECT count(*) FROM events WHERE published_at<=?", (at,)).fetchone()[0]
+        expected = published * len(selected)
         placeholders = ",".join("?" for _ in selected)
         rows = c.execute(
             f"""SELECT m.*,e.title_ko FROM event_companies m
                 JOIN events e ON e.id=m.event_id AND e.revision=m.revision
-                WHERE m.company_id IN ({placeholders})
+                WHERE e.published_at<=? AND m.company_id IN ({placeholders})
                 ORDER BY e.changed_at DESC,e.id""",
-            tuple(selected.values()),
+            (at, *selected.values()),
         )
         documents = {}
         cards = {}

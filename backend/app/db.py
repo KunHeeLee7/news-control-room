@@ -64,9 +64,13 @@ def safe_url(value):
     return url._replace(fragment="").geturl()
 
 
-def tick(c, now):
+def tick(c, now, *, advance=True):
+    """Writes must follow the last cursor. Repeated polls need not move past wall time."""
     last = c.execute("SELECT watermark FROM service_state").fetchone()[0]
-    value = stamp(max(time_of(now), time_of(last) + timedelta(microseconds=1)))
+    floor = time_of(last)
+    if advance:
+        floor += timedelta(microseconds=1)
+    value = stamp(max(time_of(now), floor))
     c.execute("UPDATE service_state SET watermark=?", (value,))
     return value
 
@@ -200,6 +204,7 @@ class Database:
         return {"new": new, "changed": changed}
 
     def claim_next(self, now=None, lease_seconds=300):
+        """Keep scheduled articles pending without consuming a try before publication."""
         if lease_seconds <= 0:
             raise ValueError("Invalid lease")
         with self.transaction(True) as c:
@@ -211,10 +216,11 @@ class Database:
                 (at,),
             )
             job = c.execute(
-                """SELECT * FROM articles WHERE
-                (state='pending' AND (next_try_at IS NULL OR next_try_at<=?))
-                OR (state='processing' AND lease_until<=?) ORDER BY published_at,id LIMIT 1""",
-                (at, at),
+                """SELECT * FROM articles WHERE published_at<=? AND (
+                    (state='pending' AND (next_try_at IS NULL OR next_try_at<=?))
+                    OR (state='processing' AND lease_until<=?)
+                ) ORDER BY published_at,id LIMIT 1""",
+                (at, at, at),
             ).fetchone()
             if not job:
                 return None
@@ -272,6 +278,7 @@ class Database:
             f"(topic({key}) IS NULL OR topic({key})=:{key})" for key in TOPIC if params[key] is not None
         ]
         where = " AND ".join(conditions) or "1"
+        params["now"] = stamp()
         with self.transaction() as c:
             c.create_function("topic", 1, topic_key, deterministic=True)
             c.create_function("headline", 1, title_matcher(title), deterministic=True)
@@ -286,9 +293,9 @@ class Database:
                                 ELSE 0 END AS topic_rank,
                            max(headline(e.title_ko), coalesce((
                                SELECT max(max(headline(a.title), headline(a.title_ko)))
-                               FROM articles a WHERE a.event_id=e.id AND a.state='done'
+                               FROM articles a WHERE a.event_id=e.id AND a.state='done' AND a.published_at<=:now
                            ), 0)) AS title_rank
-                    FROM events e WHERE {where}
+                    FROM events e WHERE e.published_at<=:now AND ({where})
                 )
                 SELECT * FROM ranked WHERE topic_rank>0 OR title_rank>0
                 ORDER BY topic_rank DESC, title_rank DESC, published_at DESC, event_id
@@ -304,6 +311,9 @@ class Database:
         with self.transaction(True) as c:
             at = stamp(now)
             article = self._owned(c, article_id, expected_tries, at)
+            # A worker may hold an old lease or see the clock move back during inference.
+            if article["published_at"] > at:
+                raise StaleWork(article_id)
             action = decision["action"]
             relation = decision["relation"]
             target = decision.get("target_event_id")
@@ -511,8 +521,8 @@ class Database:
             for r in c.execute(
                 """SELECT s.name,u.published_at,u.change_ko,a.url FROM event_updates u
                   JOIN articles a ON u.article_id=a.id JOIN sources s ON s.id=a.source_id
-                  WHERE u.event_id=? ORDER BY u.published_at DESC,u.id DESC""",
-                (row["id"],),
+                  WHERE u.event_id=? AND u.published_at<=? ORDER BY u.published_at DESC,u.id DESC""",
+                (row["id"], now),
             )
         ]
         data["related"] = [
@@ -520,9 +530,9 @@ class Database:
             for r in c.execute(
                 """SELECT publisher,coalesce(title_ko,title) title_ko,url FROM (
             SELECT *,row_number() OVER (PARTITION BY publisher ORDER BY published_at DESC,id DESC) rn
-            FROM articles WHERE event_id=? AND source_kind='news')
+            FROM articles WHERE event_id=? AND source_kind='news' AND published_at<=?)
             WHERE rn=1 ORDER BY priority DESC,published_at DESC,id DESC LIMIT 3""",
-                (row["id"],),
+                (row["id"], now),
             )
         ]
         return data
@@ -539,23 +549,27 @@ class Database:
 
     def load_event(self, event_id, now=None):
         with self.transaction() as c:
-            row = c.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone()
-            return self._view(c, row, now) if row else None
+            at = stamp(now)
+            row = c.execute(
+                "SELECT * FROM events WHERE id=? AND published_at<=?", (event_id, at)
+            ).fetchone()
+            return self._view(c, row, at) if row else None
 
     def load_lists(self, now=None):
         with self.transaction(True) as c:
-            checked = tick(c, now)
-            cutoff = stamp(time_of(checked) - timedelta(hours=24))
+            at = stamp(now)
+            checked = tick(c, at, advance=False)
+            cutoff = stamp(time_of(at) - timedelta(hours=24))
 
             def cards(where, args=(), limit=""):
                 return [
-                    self._view(c, r, checked)
+                    self._view(c, r, at)
                     for r in c.execute(
-                        "SELECT * FROM events WHERE "
+                        "SELECT * FROM events WHERE published_at<=? AND "
                         + where
                         + " ORDER BY published_at DESC,id "
                         + limit,
-                        args,
+                        (at, *args),
                     )
                 ]
 
@@ -586,15 +600,18 @@ class Database:
         except (ValueError, OverflowError) as exc:
             raise InvalidSince("Invalid polling time") from exc
         with self.transaction(True) as c:
-            checked = tick(c, now)
+            at = stamp(now)
+            checked = tick(c, at, advance=False)
             if start > checked:
                 raise InvalidSince("since must not be in the future")
+            # Older databases can contain cards written before their publication time.
+            # A late import still notifies on change, an early card only on release.
             rows = c.execute(
-                """SELECT * FROM events WHERE changed_at>? AND changed_at<=?
-                AND published_at>? AND importance>=3 ORDER BY changed_at DESC,id""",
-                (start, checked, stamp(time_of(checked) - timedelta(hours=24))),
+                """SELECT * FROM events WHERE (changed_at>? OR published_at>?) AND changed_at<=?
+                AND published_at>? AND published_at<=? AND importance>=3 ORDER BY changed_at DESC,id""",
+                (start, start, checked, stamp(time_of(at) - timedelta(hours=24)), at),
             )
-            return {"checked_at": local(checked), "events": [self._view(c, r, checked) for r in rows]}
+            return {"checked_at": local(checked), "events": [self._view(c, r, at) for r in rows]}
 
     def resolve_evidence(self, article_id, event_id):
         with self.transaction() as c:
@@ -602,8 +619,8 @@ class Database:
                 """SELECT a.publisher,coalesce(a.title_ko,a.title) title,a.url,s.name,u.published_at,u.change_ko
                 FROM articles a JOIN sources s ON s.id=a.source_id
                 LEFT JOIN event_updates u ON u.article_id=a.id
-                WHERE a.id=? AND a.event_id=? AND a.state='done'""",
-                (article_id, event_id),
+                WHERE a.id=? AND a.event_id=? AND a.state='done' AND a.published_at<=?""",
+                (article_id, event_id, stamp()),
             ).fetchone()
             if not row:
                 return None
