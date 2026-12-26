@@ -33,6 +33,22 @@ uv run --frozen python -m app.company_knowledge --source .\data\nvda-20230129.tx
 - **시각**은 SEC에 표시된 접수 시각 2023-02-24 17:23:43 미국 동부 표준시를 UTC 22:23:43으로 변환해 `published_at`의 대체값으로 사용한다. 실제 배포 시각은 미확인이다. 시연의 기준 사건은 같은 해 10월 17일이다.
 - **재사용**은 `load_version(db, 1)`로 한다. `register_version`은 검토한 전체 문단 묶음만 받는다. 정정 시에는 새 원문 URL, 다음 버전, 더 늦은 공개 시각을 지정한다. 이전 버전은 그대로 남는다. 정정 일부를 자동 병합하지 않는다. 같은 버전의 다른 내용이나 손상된 문단 파일을 감지하면 중단한다.
 
+## 기업 관련성 판정 시연
+
+3.1은 한 사건 버전과 기업 한 곳을 대상으로 [입력과 결과](../docs/API명세서.md#c-기업-분석-결과와-두-근거)를 검사한다. 다음 명령은 `backend`에서 실행한다. 키, 외부 서버와 DB가 필요 없다.
+
+```powershell
+uv run --frozen python -m app.demo_matches
+uv run --frozen pytest -q tests/test_matches.py
+```
+
+[고정 응답 예시](app/demo_matches.py)에서는 미국 수출 통제 발표와 엔비디아 공시 요약을 넣는다. 정해 둔 응답에서 후보 1번을 고르면 `article_id=1`과 `nvda-fy23` 버전 1의 `risk-151`이 연결된다. 이 예시는 AI의 실제 예측이나 정확도 측정에 사용하지 않는다.
+
+- [judge](app/matches.py)는 서버가 가진 `MatchInput`, 검색 함수 `lookup`, 생성 함수 `generate`를 받는다. 기본 모델이나 자동 대체 응답은 없다. 실제 모델을 붙일 때도 시연용 응답이 섞이지 않게 호출자가 두 함수를 지정한다.
+- `lookup`에 `company_id`와 `event_at`을 전달한다. 공시 검색의 `index.search`에 질의 벡터를 먼저 묶으면 같은 형식으로 사용할 수 있다. 검색 결과가 비었거나 시각·기업·후보가 맞지 않으면 생성 요청을 보내지 않는다.
+- `generate`는 프롬프트 문자열을 받아 JSON 문자열을 돌려준다. 서버가 부여한 1부터 시작하는 후보 번호만 인용할 수 있다. 반환값은 `MatchResult.model_dump(mode="json")`으로 확인한다.
+- 검증 범위는 이 요청의 입력과 후보 목록까지다. 실제 기사 소속과 버전의 DB 재확인 및 저장은 3.2, 후속 변경과 재사용은 3.3에서 진행한다. 이 단계의 결과를 일반 뉴스나 맞춤 화면에 자동 노출하지 않는다.
+
 ## 공시 전용 검색
 
 [공시 색인 모듈](app/filing_index.py)은 SQLite에 등록된 공시 문단만 Chroma의 `company_knowledge`에 넣는다. `search`는 외부에서 받은 사건 벡터로 조회하며 뉴스를 저장하지 않는다. 반환값은 [API 명세 B](../docs/API명세서.md)의 후보 문단 목록이다. 유사도만으로 기업 관련성을 확정하지 않는다.
