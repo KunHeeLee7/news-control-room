@@ -1,0 +1,341 @@
+// Run on trusted Vite builds only. See 프론트감사-5.7-A.md. All HTTP is simulated.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { Script } from 'node:vm'
+import { JSDOM } from 'jsdom'
+
+const [demoDir, apiDir] = process.argv.slice(2)
+const origin = 'http://127.0.0.1:8011'
+const at = '2026-12-26T20:00:00.123456+09:00'
+const later = '2026-12-26T20:01:00.123456+09:00'
+const companies = [{ticker:'NVDA', name_ko:'엔비디아'}, {ticker:'AAPL', name_ko:'애플'}]
+const event = {
+  id:'rule', title_ko:'규정 1판', summary_ko:'본문 1판', published_at:at,
+  importance:5, reliability:1, buzz:0.7, place:'hidden', major:false, status:'신규',
+  key_label:'요건', key_value:'대상', compare_title:'', compare:[], why_ko:'이유',
+  good_ko:'기회', worry_ko:'주의', updates:[], related:[], example_question:null,
+}
+const feed = {
+  checked_at:at, fresh:[{...event,id:'feed',place:'new',title_ko:'일반 기사'}],
+  major:[], past:[], sources:[{name:'출처A',ok:false,last_success_at:null}],
+}
+const pair = (ticker, revision=1) => [
+  {kind:'event',label:'규정',published_on:'2026-12-26',section:'원문',
+   article_id:revision,url:'https://example.org/rule/'+revision},
+  {kind:'filing',label:'공시',published_on:'2026-02-24',section:'Item 1A',
+   document_id:ticker,document_version:1,part_id:'risk-1',url:'https://example.org/'+ticker},
+]
+function cards(tickers, revision=1) {
+  return {checked_at:at,analysis_status:'ready',items:[{
+    event_id:'rule',revision,title_ko:'규정 '+revision+'판',
+    matches:tickers.map(ticker=>({ticker,relation:ticker==='NVDA'?'indirect':'direct',
+      reason_ko:ticker+' 이유 '+revision,unknown_ko:'미확인',evidence:pair(ticker,revision)})),
+  }]}
+}
+const answer = (ticker,revision=1) => ({
+  event_id:'rule',revision,ticker,answer_status:'answered',answer:ticker+' 응답',
+  evidence:pair(ticker,revision),
+})
+const response = (data,status=200) => Response.json(data,{status})
+const deferred = () => Promise.withResolvers()
+const tests = []
+const evidence = []
+let ui
+async function test(name,run) {
+  try {
+    await run()
+    tests.push({name,ok:true})
+  } catch(e) {
+    tests.push({name,ok:false,error:e.message.replace(/\s+/g,' ').slice(0,190)})
+  } finally {
+    ui?.close()
+    ui = undefined
+  }
+}
+async function until(fn, label) {
+  for(let i=0;i<100;i++) {
+    if(fn()) return
+    await delay(15)
+  }
+  throw Error('timeout: '+label+' / '+ui?.text('main')?.slice(0,125))
+}
+
+function open({demo=false,picks=[],hash='',mock=()=>null}={}) {
+  const dir = demo?demoDir:apiDir
+  const html = readFileSync(join(dir,'index.html'),'utf8')
+  const bundle = html.match(/src="\/assets\/([\w.-]+\.js)"/)[1]
+  const dom = new JSDOM(html,{url:'http://127.0.0.1:5173/'+hash,
+    runScripts:'outside-only',pretendToBeVisual:true})
+  const w = dom.window
+  const one = q=>w.document.querySelector(q)
+  const all = q=>[...w.document.querySelectorAll(q)]
+  const text = q=>one(q)?.textContent??''
+  const requests = []
+  const timers = new Map()
+  const setTimer = w.setTimeout.bind(w)
+  const clear = w.clearTimeout.bind(w)
+  let n=0
+  w.setTimeout = (fn,ms,...args)=>{
+    if(ms!==60000) return setTimer(fn,ms,...args)
+    timers.set(--n,fn)
+    return n
+  }
+  w.clearTimeout = id=>timers.delete(id)||clear(id)
+  if(picks.length) w.localStorage.setItem('watch-tickers', JSON.stringify(picks))
+  w.fetch = async (input,opts={})=>{
+    const url=new URL(input)
+    const path=url.pathname
+    const body=opts.body?JSON.parse(opts.body):null
+    const row={path,query:url.search,method:opts.method??'GET',body}
+    requests.push(row)
+    assert.equal(url.origin,origin)
+    const tickers=url.searchParams.get('tickers')?.split(',')??[]
+    let result = await mock(path,body,tickers)
+    if (!result) {
+      if(path==='/events') result=response(feed)
+      if(path==='/events/rule') result=response(event)
+      if(path==='/companies') result=response(companies)
+      if(path==='/briefings') result=response(cards(tickers))
+      if(path==='/events/new') result=response({checked_at:later,events:[]})
+      if(path==='/ask') result=response(body.ticker?answer(body.ticker):
+        {answer:'일반 답변',event_ids:['feed'],source:null})
+    }
+    if(!result) throw Error('unknown path '+path)
+    evidence.push({...row,status:result.status,result:await result.clone().json()})
+    return result
+  }
+  const click = async q=>{
+    const el=one(q)
+    assert.ok(el,'missing '+q)
+    el.click()
+    await delay(35)
+  }
+  const type = async value=>{
+    const area=one('main.on .detail textarea')??one('textarea')
+    Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype,'value').set.call(area,value)
+    area.dispatchEvent(new w.Event('input',{bubbles:true}))
+    await delay(20)
+  }
+  ui = {w,one,all,text,requests,click,type,close:()=>w.close(),
+    submit:async value=>{await type(value); await click(one('main.on .detail textarea')?'.detail button[aria-label="보내기"]':'.list button[aria-label="보내기"]')},
+    tick:async ()=>{
+      await until(()=>timers.size>0,'60s timer registered')
+      assert.equal(timers.size,1)
+      const [id,fn]=timers.entries().next().value
+      timers.delete(id)
+      await fn()
+      await delay(35)
+    },
+    count:path=>requests.filter(x=>x.path===path).length,
+    asks:()=>requests.filter(x=>x.path==='/ask').map(x=>x.body),
+  }
+  new Script(readFileSync(join(dir,'assets',bundle),'utf8')).runInContext(dom.getInternalVMContext())
+  return ui
+}
+async function watch(mock,picks=['NVDA','AAPL']) {
+  const u=open({picks,mock})
+  await until(()=>u.one('.list .news'), 'watch')
+  await u.click('.list .news h3 button')
+  await until(()=>u.text('.detail').includes('본문'), 'detail')
+  return u
+}
+const tab = n=>'.tabs button:nth-child('+n+')'
+await test('T03 demo marker, zero API requests',async()=>{
+  const u=open({demo:true})
+  await until(()=>u.one('.list .news'),'demo')
+  assert.ok(u.text('.brand').includes('예시'))
+  assert.equal(u.requests.length,0)
+})
+await test('T03 offline then retry, no sample news',async()=>{
+  let down=true
+  const u=open({mock:p=>{if(down&&p==='/events') throw Error('offline')}})
+  await until(()=>u.text('main').includes('불러오지 못'),'outage')
+  assert.ok(!u.text('.brand').includes('예시')&&!u.one('.news'))
+  down=false
+  await u.click('main button')
+  await until(()=>u.text('.news').includes('일반 기사'),'retry')
+})
+await test('T04 delayed source, server major flag, 404',async()=>{
+  const u=open({hash:'#home/unknown',mock:p=>p==='/events/unknown'?response({detail:'없음'},404):null})
+  await until(()=>u.text('.detail').includes('없는 소식'),'404')
+  assert.ok(u.text('.list').includes('출처A'))
+  u.w.location.hash='major'
+  await until(()=>u.text('.list').includes('아직 주요 소식이 없어요'),'major')
+  assert.equal(u.all('.list .news').length,0)
+})
+await test('T05 cursor, retry, one timer, duplicate alert',async()=>{
+  let count=0
+  const u=open({mock:p=>{
+    if(p==='/events/new') return ++count===2?response({detail:'장애'},503):
+      response({checked_at:later,events:[feed.fresh[0]]})
+  }})
+  await until(()=>u.one('.list .news'),'feed')
+  await u.tick(); await u.tick(); await u.tick()
+  const queries=u.requests.filter(r=>r.path==='/events/new').map(r=>r.query)
+  assert.deepEqual(queries,[at,later,later].map(ts=>'?since='+encodeURIComponent(ts)))
+  assert.ok(u.text('.toast').includes('1개'))
+  await u.click('.toast button')
+  await until(()=>!u.one('.toast'),'close')
+})
+await test('T06 restore, ignore unknown, remove last ticker',async()=>{
+  const u=open({picks:['NVDA','OLD']})
+  await until(()=>u.text('.list').includes('NVDA 이유'),'restore')
+  assert.equal(u.requests.find(r=>r.path==='/briefings').query,'?tickers=NVDA')
+  await u.click('.side .pick')
+  await until(()=>u.text('.list').includes('일반 기사'),'home')
+  assert.deepEqual(Object.keys(u.w.localStorage),['watch-tickers'])
+  assert.ok(!JSON.parse(u.w.localStorage.getItem('watch-tickers')).includes('NVDA'))
+  assert.ok(u.requests.every(r=>r.method==='GET'))
+})
+await test('T07/T08 two tickers, one card, two source links',async()=>{
+  const u=await watch()
+  assert.equal(u.all('.list .news').length,1)
+  assert.deepEqual(u.all('.detail .links a').map(a=>a.href),pair('NVDA').map(r=>r.url))
+  assert.ok(u.all('.detail a').every(a=>a.target==='_blank'&&a.rel.includes('noopener')))
+  await u.click(tab(2))
+  assert.ok(u.text('.detail').includes('AAPL 이유')&&!u.text('.detail').includes('NVDA 이유'))
+})
+await test('T09 ignore late prior selection',async()=>{
+  const slow=deferred()
+  const u=open({picks:['NVDA'],mock:(p,_,ts)=>p==='/briefings'&&ts.length===1?slow.promise:null})
+  await until(()=>u.count('/briefings')===1,'first')
+  await u.click('.side .pick:nth-child(2)')
+  await until(()=>u.text('.list').includes('애플'),'both')
+  slow.resolve(response(cards(['NVDA'])))
+  await delay(60)
+  assert.ok(u.text('.list').includes('애플'))
+})
+await test('T10 global and event question scopes',async()=>{
+  const u=open({hash:'#chat'})
+  await until(()=>u.one('.list textarea'),'chat')
+  await u.submit('전체')
+  await until(()=>u.one('.talk .news'),'link')
+  await u.click('.talk .news h3 button')
+  await until(()=>u.one('.detail textarea'),'event')
+  await u.submit('단건')
+  assert.deepEqual(u.asks(),[
+    {event_id:null,question:'전체',history:[]},
+    {event_id:'feed',question:'단건',history:[]},
+  ])
+})
+await test('T11 hold and failed answer do not enter history',async()=>{
+  let n=0
+  const u=await watch((p,b)=>{
+    if(p!=='/ask') return
+    if(++n===1) return response({...answer(b.ticker),answer_status:'insufficient_evidence',answer:'보류',evidence:[]})
+    if(n===2) return response({detail:'일시 장애'},503)
+  })
+  await u.submit('질문1')
+  await until(()=>u.one('.held'),'hold')
+  await u.submit('질문2')
+  await until(()=>u.text('.talk').includes('일시 장애'),'503')
+  await u.click('.talk button')
+  assert.equal(u.asks().length,3)
+  assert.deepEqual(u.asks()[2].history,[])
+})
+await test('T12 limit, latest three turns and ticker isolation',async()=>{
+  const u=await watch()
+  await u.submit('  ');await u.submit('가'.repeat(501))
+  assert.equal(u.count('/ask'),0)
+  for(const question of ['가'.repeat(500),'둘','셋','넷','다섯']) {
+    await u.submit(question)
+    await until(()=>!u.one('.detail button[aria-label="보내기"]').disabled,'answer')
+  }
+  assert.deepEqual(u.asks()[4].history.map(m=>m.question),['둘','셋','넷'])
+  await u.click(tab(2));await u.submit('애플')
+  assert.deepEqual(u.asks()[5],{event_id:'rule',ticker:'AAPL',question:'애플',history:[]})
+})
+
+await test('T08 reject unsafe or incomplete evidence',async()=>{
+  const data=cards(['NVDA','AAPL'])
+  data.items[0].matches[0].evidence[1].url='not-a-web-link'
+  data.items[0].matches[1].evidence.pop()
+  const u=open({picks:['NVDA','AAPL'],mock:p=>p==='/briefings'?response(data):null})
+  await until(()=>u.text('.list').includes('아직 확인 중'),'pending')
+  assert.equal(u.all('.list .news').length,0)
+})
+await test('T09 unavailable and retry to empty',async()=>{
+  let outage=true
+  const u=open({picks:['NVDA'],mock:p=>p==='/briefings'?
+    response({checked_at:at,analysis_status:outage?'unavailable':'ready',items:[]}):null})
+  await until(()=>u.text('.list').includes('공시를 확인할 수 없어요'),'outage')
+  outage=false
+  const retry=u.all('.list button').find(b=>b.textContent==='다시 시도')
+  retry.click()
+  await until(()=>u.text('.list').includes('확인된 소식이 아직 없어요'),'empty')
+})
+await test('T12 reject stale version reply',async()=>{
+  const u=await watch(p=>p==='/ask'?response(answer('NVDA',2)):null)
+  await u.submit('이전 질문')
+  await until(()=>u.text('.talk').includes('소식 새로 불러오기'),'stale')
+  assert.ok(!u.text('.talk').includes('NVDA 응답'))
+})
+await test('R1 old and new versions must not appear together',async()=>{
+  const u=await watch(p=>p==='/events/rule'?
+    response({...event, title_ko:'규정 2판',summary_ko:'본문 2판',status:'후속'}):null)
+  assert.ok(!(u.text('.detail').includes('NVDA 이유 1')&&u.text('.detail').includes('본문 2판')),
+    'mixed: old evidence/heading and newer body')
+})
+await test('R2 discard delayed answer after changing company and returning',async()=>{
+  const slow=deferred()
+  const u=await watch(p=>p==='/ask'?slow.promise:null)
+  await u.submit('이전 회사 질문')
+  assert.equal(u.asks().length,1)
+  await u.click(tab(2))
+  assert.ok(u.text('.detail').includes('AAPL 이유'))
+  slow.resolve(response(answer('NVDA')))
+  await delay(60)
+  assert.ok(!u.text('.talk').includes('NVDA 응답'))
+  await u.click(tab(1))
+  const old=u.text('.talk').includes('NVDA 응답')
+  await u.submit('복귀 후 질문')
+  assert.ok(!old&&u.asks().at(-1).history.length===0,
+    'NVDA reply restored='+old+', next history='+u.asks().at(-1).history.length)
+})
+await test('R3 isolate unsent drafts across company tabs',async()=>{
+  const u=await watch()
+  await u.type('NVDA 전용 질문')
+  await u.click(tab(2))
+  assert.ok(u.text('.detail').includes('AAPL 이유'))
+  const draft=u.one('.detail textarea').value
+  await u.click('.detail button[aria-label="보내기"]')
+  assert.ok(!draft&&u.asks().length===0,'draft='+draft+', sent to '+u.asks()[0]?.ticker)
+})
+await test('R4 pending watchlist can recover in place',async()=>{
+  let ready=false
+  const u=open({picks:['NVDA'],mock:p=>p==='/briefings'&&!ready?
+    response({checked_at:at,analysis_status:'partial',items:[]}):null})
+  await until(()=>u.text('.list').includes('아직 확인 중'),'pending')
+  ready=true
+  await u.tick()
+  await u.tick()
+  const retry=u.all('.list button').find(b=>b.textContent==='다시 시도')
+  assert.ok(u.count('/briefings')>1||retry,'after 2 polls: briefings='+u.count('/briefings')+', retry='+!!retry)
+})
+await test('R5 distinguish HTTP/network failure from filing outage',async()=>{
+  const u=open({picks:['NVDA'],mock:p=>p==='/briefings'?response({detail:'서버 오류'},503):null})
+  await until(()=>u.text('.list').includes('다시 시도'),'retry')
+  assert.ok(!u.text('.list').includes('지금은 공시를 확인할 수 없어요'),'HTTP 503 shown as a filing outage')
+})
+await test('R6 reject a different pair for the same event revision',async()=>{
+  const wrong=answer('NVDA')
+  wrong.evidence[1].part_id='risk-9'
+  wrong.evidence[1].document_version=2
+  const u=await watch(p=>p==='/ask'?response(wrong):null)
+  await u.submit('근거가 일치하나요?')
+  await until(()=>!u.one('.detail button[aria-label="보내기"]').disabled,'reply')
+  assert.ok(!u.text('.talk').includes('NVDA 응답'),'document version 1 in card but 2 in answer')
+})
+await test('R7 deselect while opening a company-only card',async()=>{
+  const u=await watch(undefined,['NVDA'])
+  await u.click('.side .pick')
+  await until(()=>u.text('.list').includes('일반 기사'),'home')
+  assert.ok(!u.one('main.on')&&!u.one('.detail'))
+})
+for(const t of tests) console.log(t.ok?'PASS':'FAIL',t.name,t.error??'')
+const failed=tests.filter(t=>!t.ok)
+console.log(JSON.stringify({total:tests.length,passed:tests.length-failed.length,failed:failed.length}))
+if(process.argv.includes('--traffic')) console.log(JSON.stringify(evidence))
+process.exitCode=failed.length?1:0
