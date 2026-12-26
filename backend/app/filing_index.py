@@ -9,7 +9,7 @@ from dataclasses import asdict
 from itertools import batched
 from pathlib import Path
 
-from .company_knowledge import Paragraph, load_version
+from .company_knowledge import Paragraph, load_version, versions_at
 from .db import Database, time_of
 from .vectors import default_folder
 
@@ -147,13 +147,7 @@ class FilingIndex:
 
     def _versions(self, company_id, at):
         with self.db.transaction() as c:
-            rows = c.execute(
-                "SELECT doc_id,document_version,published_at,content_hash,url FROM company_documents "
-                "WHERE company_id=? ORDER BY document_version",
-                (company_id,),
-            ).fetchall()
-        # Compare aware timestamps before top-k selection, including fractions of a second.
-        return {r["doc_id"]: r for r in rows if time_of(r["published_at"]) <= at}
+            return versions_at(c, company_id, at)
 
     def search(
         self, vector: Sequence[float], *, company_id: str, event_at: str, limit: int = 5

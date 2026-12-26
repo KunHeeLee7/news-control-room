@@ -39,7 +39,10 @@ def title_matcher(title):
 
 
 def place(event, now):
-    recent = now - datetime.fromisoformat(event["published_at"]) < timedelta(hours=24)
+    age = now - datetime.fromisoformat(event["published_at"])
+    if age < timedelta(0):
+        return "hidden", False
+    recent = age < timedelta(hours=24)
     slot = "hidden" if event["importance"] < 3 else ("new" if recent else "past")
     major = (
         event["importance"] >= 4 and event["reliability"] >= 0.5 and event["verification"] != "conflict"

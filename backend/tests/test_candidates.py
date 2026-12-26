@@ -200,7 +200,11 @@ def test_invalid_followup_only_adds_source(db, minutes, length):
     job = claim(db, "short-or-late", minutes=minutes, length=length)
     result = apply(db, job, db.find_candidates(TITLE), action="update", card=CARD)
     assert result == first | {"action": "attach"}
-    assert len(db.load_event("gdp", T)["updates"]) == 2
+    # A short release can be linked without changing the card, but not shown early.
+    if minutes > 0:
+        assert len(db.load_event("gdp", T)["updates"]) == 1
+    after = max(T, time_of(job["published_at"]))
+    assert len(db.load_event("gdp", after)["updates"]) == 2
 
 
 def test_specific_topic_outranks_newer_unknown_institution(db):

@@ -53,22 +53,49 @@
 
 ## 3. 사건과 기업을 연결하는 기준
 
-- [ ] **3.0 기업 판정 저장과 근거 확인** · F2~F4
-  - [ ] **3.1 판정 입력과 결과 검증** — 실제 모델을 붙일 자리에 먼저 고정 응답을 연결한다. **검증** 직접·간접·무관은 판정값으로, 근거 부족과 조회 실패는 처리 상태로 각각 구분한다. 미등록 ID와 모델이 만든 임의 링크는 노출하지 않는다.
-  - [ ] **3.2 두 출처 검증과 저장** — 카드 버전·기업별 판정과 근거 쌍을 함께 저장한다. **검증** 다른 사건의 기사, 다른 기업 공시, 미래 공시, 빠진 문단 중 하나라도 있으면 노출 0건이다. 정상 결과에는 원문 두 곳과 미확인 조건이 남는다.
-  - [ ] **3.3 재사용과 변경 처리** — 같은 사건·버전·기업의 결과를 공유한다. **검증** 두 사용자가 연속 조회해도 추가 모델 호출 0회다. 후속 카드 발행 시 이전 판정을 숨기고 늦게 도착한 예전 결과도 노출하지 않는다. 공시 정정은 해당 근거만 재검토한다.
+- [x] **3.0 기업 판정 저장과 근거 확인** · F2~F4
+  - [x] **3.1 판정 입력과 결과 검증** — 실제 모델을 붙일 자리에 먼저 고정 응답을 연결한다. **검증** 직접·간접·무관은 판정값으로, 근거 부족과 조회 실패는 처리 상태로 각각 구분한다. 미등록 ID와 모델이 만든 임의 링크는 노출하지 않는다.
+  - [x] **3.2 두 출처 검증과 저장** — 카드 버전·기업별 판정과 근거 쌍을 함께 저장한다. **검증** 다른 사건의 기사, 다른 기업 공시, 미래 공시, 빠진 문단 중 하나라도 있으면 노출 0건이다. 정상 결과에는 원문 두 곳과 미확인 조건이 남는다.
+  - [x] **3.3 재사용과 변경 처리** — 같은 사건·버전·기업의 결과를 공유한다. **검증** 두 사용자가 연속 조회해도 추가 모델 호출 0회다. 후속 카드 발행 시 이전 판정을 숨기고 늦게 도착한 예전 결과도 노출하지 않는다. 공시 정정은 해당 근거만 재검토한다.
 
 **시연** — 정상·무관·자료 부족·실패를 번갈아 넣고 검증된 결과만 남는지 확인한다. 이 단계의 고정 판정은 AI 정확도 평가에서 제외한다.
 
 ## 4. 관심 기업 화면과 질문 연결
 
+12/26 민호가 4.2와 4.3을 건희의 `feature/frontend` 작업으로 배정했다. `feature/minho`에서는 4.1과 4.4 서버만 진행한다. 화면의 대화 분리·늦은 응답 폐기는 프론트 인계본 FE3.2와 함께 확인한다.
+
 - [ ] **4.0 선택부터 이어 묻기까지 연결** · F1, F4, F5
-  - [ ] **4.1 맞춤 조회 API** — `GET /companies`와 `GET /briefings`를 연결한다. **검증** 빈 선택은 빈 목록, 중복 티커는 한 번, 미지원 티커는 422다. 두 기업이 같은 사건에 연결돼도 카드 한 장이다. 중요도 2점의 검증된 사례는 맞춤 목록에만 나타난다.
+  - [x] **4.1 맞춤 조회 API** — `GET /companies`와 `GET /briefings`를 연결한다. **검증** 빈 선택은 빈 목록, 중복 티커는 한 번, 미지원 티커는 422다. 두 기업이 같은 사건에 연결돼도 카드 한 장이다. 중요도 2점의 검증된 사례는 맞춤 목록에만 나타난다.
   - [ ] **4.2 실제 서버와 예시 모드 분리** — 시안용 시계와 서버 시각을 분리하고 서버의 판정을 사용한다. **검증** 상충 뉴스가 주요 목록에 없고 1분 조회에 서버 기준 시각을 쓴다. 연결 실패 시 예시 뉴스가 실제 뉴스처럼 나오지 않는다.
   - [ ] **4.3 기업 선택과 근거 보기** — 브라우저에 티커만 보관하고 선택한 기업의 이유와 두 출처를 보여준다. **검증** 선택·새로고침·해제 후 목록이 맞고 DB의 공용 결과는 유지된다. 빈 목록·처리 중·장애가 구분된다.
-  - [ ] **4.4 질문 경로 연결** — `POST /ask`에 사건 ID, 기업, 같은 대화의 최근 3회 이내 기록을 전달한다. **검증** 고정 응답으로 출처 2개, 근거 부족 시 보류, 모델 장애 503을 재현한다. 기업 전환 시 이전 대화가 섞이지 않고 실험용 답변은 표시한다.
+  - [x] **4.4 질문 경로 연결** — `POST /ask`에 사건 ID, 기업, 같은 대화의 최근 3회 이내 기록을 전달한다. **검증** 고정 응답으로 출처 2개, 근거 부족 시 보류, 모델 장애 503을 재현한다. 기업 전환 시 이전 대화가 섞이지 않고 실험용 답변은 표시한다.
 
 **시연** — 엔비디아를 고르고 카드를 연다. “수출이 중단됐어?”라는 후속 질문에 자료가 부족하면 단정하지 않는다.
+
+## 5단계 전 백엔드 독립 감사
+
+- [x] **5단계 전 백엔드 독립 감사** — 4.4 승인 커밋만 별도 환경에 꺼내 전체 검사와 독립 시나리오로 DB·복구·공시·호출량·판정·조회·질문을 대조한다. **검증** 재현 절차, 기대값과 실제값, 우선순위, 미측정 범위를 남긴다. 감사 중에는 서비스 코드를 수정하지 않고 5.1은 시작하지 않는다.
+
+[감사 결과와 재현 코드](백엔드-독립감사.md) · [실행 기록](개발기록.md#백엔드-독립-감사) · **승인 완료**. A·B·C·D·E 승인 완료. F 이후는 후속 제안이다.
+
+| 순서 | 후속 작업 제안 | 마칠 기준 |
+|---|---|---|
+| A | 미래 시각 기사 발행 보류 | 발표 전 목록·알림·질문 노출 0건, 발표 뒤 한 번만 발행 |
+| B | 대표 근거 선정 기준 합의 | 두 문단을 저장·재조회해도 핵심 제품 근거가 카드와 답변에 일치하거나 답변 보류 |
+| C·D | 예시 요약과 질문 범위 보완 | 통화·구두점 포함 기사 200, 주제 밖 질문은 보류, 공매도 설명과 매매 요청 구분 |
+| E·F·G | 복원과 시연 절차 준비 | 새 DB와 공시 폴더로 근거 2개 복구, 정정 실패 재시도, 기본 데모와 기업 시연 구분 |
+
+### 감사 후 보완
+
+- [x] **A 미래 기사 노출 방지** — 발표 시각과 원문을 보존하고 발표 전 선점·발행·노출을 막는다. **검증** 시간대 변환, 직전·정각·직후, 현재 기사와의 혼합, 재시도·재시작·동시 선점, 기존 카드의 일반 목록·알림·상세·맞춤·질문을 확인한다. 성공한 응답의 커서를 이어 쓰면 중복 알림이 없어야 한다.
+
+- [x] **B 대표 공시 근거 보존** — 판정자가 연결 설명을 단독으로 뒷받침할 문단을 첫 번째로 지정한다. 나머지 문단도 검증하며, 근거가 불충분하거나 기존 순위를 확인할 수 없으면 보류한다. **검증** 선택 순서·재시작·정정·복원·누락·기존 DB를 대조하고 카드와 실제 질문 입력, 출처 2개의 일치를 확인한다. 원본 DB와 공개 응답 구조는 유지한다.
+
+- [x] **C 경제 뉴스 통화·구두점 처리** — 발표 제목과 요약에 쓰인 콜론, 금액·단위, 등락 기호를 보존한다. **검증** 감사 당시 503 두 사례와 일반·개별·기업 질문, 고정 모델 응답, 출처 일치, 여러 기사 묶음, 전각 표기와 길이 제한을 확인한다. 링크·태그·임의 출처 ID 차단은 유지하고 D의 질문 분류는 바꾸지 않는다.
+
+- [x] **D 질문 범위와 공매도 오탐** — 시연 질문이 선택한 사건·기업과 맞을 때만 정해 둔 답을 제공한다. **검증** NVDA 수출 사건에서 여행업·다른 회사·근거 없는 추측을 거절하고 정상 질문과 후속 질문은 보존한다. 질문과 생성문 양쪽에서 공매도 제도 설명과 실제 거래 요청·가격 예측을 나누고, 거절 시 출처가 비는지 확인한다.
+
+- [x] **E 공시를 포함한 백업과 복원** — SQLite 단독 복사를 유지하고 등록된 모든 버전의 공시 파일을 한 폴더로 옮긴다. **검증** 새 경로에서 DB 이름과 공시 폴더를 맞추고 해시·버전·무결성을 검사한다. DB만 복원한 대조군과 비교해 맞춤 카드와 질문에서 같은 원문·공시 근거 2개가 열리는지 확인한다. 누락·손상·모드 불일치·기존 경로 충돌 시 원본과 기존 대상을 보존한다. Chroma 색인 재건과 정정 재시도는 범위 밖이다.
 
 ## 5. 검증과 월요일 인계
 
@@ -101,13 +128,23 @@
 | 1.3 | [후보 조회와 저장](../backend/app/db.py), [제목 비교](../backend/app/rules.py), [고정 판정 시험](../backend/tests/test_candidates.py), [사용법](../backend/README.md), [개발 기록](개발기록.md#작업-13-검증) | 승인 완료 |
 | 1.4 | [서버](../backend/app/main.py), [응답 모델](../backend/app/schemas.py), [DB 점검](../backend/app/db.py), [API 시험](../backend/tests/test_api.py), [의존성](../backend/pyproject.toml), [잠금 파일](../backend/uv.lock), [프로젝트 안내](../README.md), [실행법](../backend/README.md), [API 명세](API명세서.md), [개발 기록](개발기록.md#작업-14-검증) | 승인 완료 |
 | 1.5 | [서버](../backend/app/main.py), [응답 모델](../backend/app/schemas.py), [기준 시각 검증](../backend/app/db.py), [API 시험](../backend/tests/test_api.py), [프로젝트 안내](../README.md), [실행법](../backend/README.md), [API 명세](API명세서.md), [개발 기록](개발기록.md#작업-15-검증) | 승인 완료 |
-| 4.1, 4.4 | [서버](../backend/app/main.py), [응답 모델](../backend/app/schemas.py), [시험](../backend/tests/test_api.py) | 기업별 목록과 질문 경로 확장 |
+| 4.1 | [서버](../backend/app/main.py), [응답 모델](../backend/app/schemas.py), [맞춤 조회](../backend/app/briefings.py), [판정 조회](../backend/app/match_store.py), [판정](../backend/app/matches.py), [API 시험](../backend/tests/test_briefings.py), [명세](API명세서.md), [서버 안내](../backend/README.md), [전체 안내](../README.md), [개발 기록](개발기록.md#작업-41-검증) | 승인 완료 |
+| 4.2·4.3 | [프론트](../frontend/README.md) | 건희 담당 · 별도 브랜치 |
+| 4.4 | [서버](../backend/app/main.py), [응답 모델](../backend/app/schemas.py), [질문 처리](../backend/app/ask.py), [공개 근거](../backend/app/briefings.py), [일반 문장 검사](../backend/app/matches.py), [질문 시험](../backend/tests/test_ask.py), [명세](API명세서.md), [흐름](로직흐름도.md), [서버 안내](../backend/README.md), [전체 안내](../README.md), [개발 기록](개발기록.md#작업-44-검증) | 승인 완료 |
+| 감사 | [독립 감사와 재현 코드](백엔드-독립감사.md), [개발 기록](개발기록.md#백엔드-독립-감사). 4.4 승인 커밋의 백엔드를 별도 환경에서 검사했다. | 승인 완료 |
+| A | [작업 큐·목록](../backend/app/db.py), [표시](../backend/app/rules.py), [맞춤 목록](../backend/app/briefings.py), [질문](../backend/app/ask.py), [발표 시각 시험](../backend/tests/test_publication.py), [후속 링크 시험](../backend/tests/test_candidates.py), [서버 안내](../backend/README.md), [API 명세](API명세서.md), [개발 기록](개발기록.md#작업-a-검증) | 승인 완료 |
+| B | [판정](../backend/app/matches.py), [저장](../backend/app/match_store.py), [재검토](../backend/app/match_jobs.py), [브리핑](../backend/app/briefings.py), [질문](../backend/app/ask.py), [DB](../backend/app/db.py), [복사 검증](../backend/app/snapshots.py), [순위 SQL](../backend/migrations/003_evidence_order.sql), [근거 검증](../backend/tests/test_evidence_order.py), [브리핑 시험](../backend/tests/test_briefings.py), [버전 시험](../backend/tests/test_migration.py), [ERD](ERD.md), [명세](API명세서.md), [서버 안내](../backend/README.md), [개요](../README.md), [개발 기록](개발기록.md#작업-b-검증) | 승인 완료 |
+| C | [문장 검증](../backend/app/matches.py), [경제 문장 시험](../backend/tests/test_economic_text.py), [서버 안내](../backend/README.md), [API 명세](API명세서.md), [개발 기록](개발기록.md#작업-c-검증) | 승인 완료 |
+| D | [질문 처리](../backend/app/ask.py), [질문 범위 시험](../backend/tests/test_question_scope.py), [대화 이력 시험](../backend/tests/test_ask.py), [서버 안내](../backend/README.md), [API 명세](API명세서.md), [개발 기록](개발기록.md#작업-d-검증) | 승인 완료 |
+| E | [공시 포함 복사](../backend/app/filing_backup.py), [복원 시험](../backend/tests/test_filing_backup.py), [서버 안내](../backend/README.md), [커밋 제외](../.gitignore), [개발 기록](개발기록.md#작업-e-검증) | 승인 완료 |
 | 2.1 | [호출 모듈](../backend/app/rngd.py), [모의 시험](../backend/tests/test_rngd.py), [설정 예시](../backend/.env.example), [실행법](../backend/README.md#rngd-설정과-연결-점검), [키 교체 절차](../backend/README.md#수업에서-새-키를-받으면), [의존성](../backend/pyproject.toml), [잠금 파일](../backend/uv.lock), [개발 기록](개발기록.md#작업-21-검증) | 승인 완료 |
 | 2.2 | [호출 기록](../backend/app/db.py), [호출 모듈](../backend/app/rngd.py), [모의 시험](../backend/tests/test_rngd.py), [설정 예시](../backend/.env.example), [실행법](../backend/README.md#모델-호출량과-재시도), [개발 기록](개발기록.md#작업-22-검증) | 승인 완료 |
 | 2.3 | [공시 준비](../backend/app/company_knowledge.py), [문단 구분 정보](../backend/app/nvda_fy23.json), [검증](../backend/tests/test_knowledge.py), [실행법](../backend/README.md#엔비디아-공시-문단-준비), [공시 예시](API명세서.md), [개발 기록](개발기록.md#작업-23-검증) | 승인 완료 |
 | 2.4 | [공시 검색](../backend/app/filing_index.py), [문단 로드](../backend/app/company_knowledge.py), [검증](../backend/tests/test_knowledge.py), [실행법](../backend/README.md#공시-전용-검색), [전체 안내](../README.md), [ERD](ERD.md), [개발 기록](개발기록.md#작업-24-검증) | 승인 완료 |
-| 2.5 | [공시 검색](../backend/app/filing_index.py), [RNGD 호출](../backend/app/rngd.py), [공시 준비](../backend/app/company_knowledge.py), [검증](../backend/tests/test_knowledge.py) | 키 수령 전까지 보류 · 3.1 고정 응답 먼저 진행 |
-| 3 | [DB](../backend/app/db.py), [처리 흐름](로직흐름도.md) | `backend/app/matches.py`, `backend/tests/test_matches.py` |
+| 2.5 | [공시 검색](../backend/app/filing_index.py), [RNGD 호출](../backend/app/rngd.py), [공시 준비](../backend/app/company_knowledge.py), [검증](../backend/tests/test_knowledge.py) | 키 수령 전까지 보류 |
+| 3.1 | [입력·판정 검증](../backend/app/matches.py), [시연](../backend/app/demo_matches.py), [시험](../backend/tests/test_matches.py), [실행법](../backend/README.md#기업-관련성-판정-시연), [입출력](API명세서.md#c-기업-분석-결과와-두-근거), [전체 안내](../README.md), [개발 기록](개발기록.md#작업-31-검증) | 승인 완료 |
+| 3.2 | [저장·조회](../backend/app/match_store.py), [시험](../backend/tests/test_match_store.py), [판정](../backend/app/matches.py), [공시](../backend/app/company_knowledge.py), [검색](../backend/app/filing_index.py), [데이터 관계](ERD.md), [처리 흐름](로직흐름도.md), [명세](API명세서.md), [서버 안내](../backend/README.md), [전체 안내](../README.md), [개발 기록](개발기록.md#작업-32-검증) | 승인 완료 |
+| 3.3 | [공유·재검토](../backend/app/match_jobs.py), [저장](../backend/app/match_store.py), [변경 시험](../backend/tests/test_match_jobs.py), [공통 시험 자료](../backend/tests/match_cases.py), [저장 시험](../backend/tests/test_match_store.py), [처리 흐름](로직흐름도.md), [데이터 관계](ERD.md), [명세](API명세서.md), [서버 안내](../backend/README.md), [전체 안내](../README.md), [개발 기록](개발기록.md#작업-33-검증) | 승인 완료 |
 | 4 | [App.jsx](../frontend/src/App.jsx), [통신](../frontend/src/api/index.js), [점수](../frontend/src/lib/score.js), [채팅](../frontend/src/components/Chat.jsx) | `frontend/src/components/Watchlist.jsx`, `frontend/src/components/Evidence.jsx` |
 | 5 | [예시 DB](../backend/app/seed_demo.py), [화면 실행법](../frontend/README.md), [검증결과](검증결과.md) | `backend/tests/test_briefing_flow.py` |
 

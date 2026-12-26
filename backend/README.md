@@ -1,6 +1,6 @@
 # 경제 뉴스 관제실 DB 연동 안내
 
-> 이 문서는 **현재 코드**의 사용법이다. 아래 `chroma_chunks`와 `pending_index()`는 기존 기사·카드 실험용이며 [관심 기업 목표 설계](../docs/ERD.md)의 `company_knowledge`와 다르다. SQLite에 기업·공시·판정·근거 구조를 추가했다. 공시 전용 검색은 고정 벡터로 검증했다. 실제 모델 평가와 맞춤 API 연결은 남아 있다.
+> 이 문서는 **현재 코드**의 사용법이다. 아래 `chroma_chunks`와 `pending_index()`는 기존 기사·카드 실험용이며 [관심 기업 목표 설계](../docs/ERD.md)의 `company_knowledge`와 다르다. SQLite에 기업·공시·판정·근거 구조를 추가했다. 공시 전용 검색은 고정 벡터로 검증했다. [맞춤 API](#관심-기업-조회-api)는 저장된 결과를 조회한다. 실제 모델 평가와 React 연결은 남아 있다.
 
 기존 DB를 열지 않고 서버부터 확인하려면 아래 [임시 데모 서버](#처음-확인할-때는-임시-데모-서버)를 실행한다. 다음 초기화 명령은 저장소 최상위 폴더에서 시작하고 로컬 DB 파일을 생성하거나 갱신할 수 있다. Python 3.12 환경에서 검증했다. SQLite는 표준 라이브러리로 실행되고 Chroma와 테스트 도구는 uv.lock으로 설치한다.
 
@@ -13,7 +13,7 @@ uv run python -m app.db --demo
 uv run pytest -q
 ```
 
-실제 수집 DB는 data/news.sqlite3, 데모는 data/demo.sqlite3다. DB가 없으면 v2로 초기화한다. 기존 v1은 열어도 v1을 유지한다. 모르는 스키마나 다른 모드의 DB에 덮어쓰지 않는다. 이 브랜치 이전의 인수인계용 SQL로 만든 실험 파일은 별도 보관하고 새 경로를 쓴다. 데모는 frontend의 5건을 옮긴 시연용 스냅샷이다. 시각은 첫 실행에 맞추고 12시간 이후 시드 명령을 다시 실행하면 날짜를 옮긴다. 원문 전문과 실제 수집 결과가 없다.
+실제 수집 DB는 data/news.sqlite3, 데모는 data/demo.sqlite3다. 새 DB는 v3로 초기화한다. 기존 v1·v2는 열 때 자동으로 변경하지 않는다. 여러 공시 근거를 저장하려면 [복원본을 v3로 전환](#복원한-파일을-v3로-전환)한다. 모르는 스키마나 다른 모드의 DB에 덮어쓰지 않는다. 이 브랜치 이전의 인수인계용 SQL로 만든 실험 파일은 별도 보관하고 새 경로를 쓴다. 데모는 frontend의 5건을 옮긴 시연용 스냅샷이다. 시각은 첫 실행에 맞추고 12시간 이후 시드 명령을 다시 실행하면 날짜를 옮긴다. 원문 전문과 실제 수집 결과가 없다.
 
 ## 엔비디아 공시 문단 준비
 
@@ -32,6 +32,93 @@ uv run --frozen python -m app.company_knowledge --source .\data\nvda-20230129.tx
 - **저장**은 일반 뉴스 DB와 분리한다. `data/filings/nvda.sqlite3`의 `companies`와 `company_documents`에는 회사와 문서 버전 정보를 둔다. 문단은 옆의 `nvda.sqlite3.filings/`에 내용 해시별 JSON으로 보관한다. 두 항목은 Git에서 제외되므로 백업·이동할 때 함께 보관한다. 원문과 문단 파일을 커밋하지 않는다.
 - **시각**은 SEC에 표시된 접수 시각 2023-02-24 17:23:43 미국 동부 표준시를 UTC 22:23:43으로 변환해 `published_at`의 대체값으로 사용한다. 실제 배포 시각은 미확인이다. 시연의 기준 사건은 같은 해 10월 17일이다.
 - **재사용**은 `load_version(db, 1)`로 한다. `register_version`은 검토한 전체 문단 묶음만 받는다. 정정 시에는 새 원문 URL, 다음 버전, 더 늦은 공개 시각을 지정한다. 이전 버전은 그대로 남는다. 정정 일부를 자동 병합하지 않는다. 같은 버전의 다른 내용이나 손상된 문단 파일을 감지하면 중단한다.
+
+## 기업 관련성 판정 시연
+
+3.1은 한 사건 버전과 기업 한 곳을 대상으로 [입력과 결과](../docs/API명세서.md#c-기업-분석-결과와-두-근거)를 검사한다. 다음 명령은 `backend`에서 실행한다. 키, 외부 서버와 DB가 필요 없다.
+
+```powershell
+uv run --frozen python -m app.demo_matches
+uv run --frozen pytest -q tests/test_matches.py
+```
+
+[고정 응답 예시](app/demo_matches.py)에서는 미국 수출 통제 발표와 엔비디아 공시 요약을 넣는다. 정해 둔 응답에서 후보 1번을 고르면 `article_id=1`과 `nvda-fy23` 버전 1의 `risk-151`이 연결된다. 이 예시는 AI의 실제 예측이나 정확도 측정에 사용하지 않는다.
+
+- [judge](app/matches.py)는 서버가 가진 `MatchInput`, 검색 함수 `lookup`, 생성 함수 `generate`를 받는다. 기본 모델이나 자동 대체 응답은 없다. 실제 모델을 붙일 때도 시연용 응답이 섞이지 않게 호출자가 두 함수를 지정한다.
+- `lookup`에 `company_id`와 `event_at`을 전달한다. 공시 검색의 `index.search`에 질의 벡터를 먼저 묶으면 같은 형식으로 사용할 수 있다. 검색 결과가 비었거나 시각·기업·후보가 맞지 않으면 생성 요청을 보내지 않는다.
+- `generate`는 프롬프트 문자열을 받아 JSON 문자열을 돌려준다. 서버가 부여한 1부터 시작하는 후보 번호만 인용할 수 있다. 반환값은 `MatchResult.model_dump(mode="json")`으로 확인한다.
+- 위 시연은 입력과 후보 목록까지만 확인한다. 저장과 재조회는 아래 방법으로 따로 시험한다.
+
+## 두 출처 검증과 저장
+
+3.2의 [저장 모듈](app/match_store.py)은 SQLite v3와 등록한 공시 문단 파일을 사용한다. 아래 [시험](tests/test_match_store.py)은 임시 DB에서 실행되며 개인 키와 실제 공시 파일이 필요 없다.
+
+```powershell
+uv run --frozen pytest -q tests/test_match_store.py
+```
+
+서버에서 사용할 순서는 다음과 같다. `db`는 기사·카드·기업·공시를 등록한 v3 DB다. `lookup`과 `generate`는 위에서 설명한 두 함수다. 조회와 생성을 마친 뒤에만 쓰기 잠금을 건다.
+
+```python
+from app.match_store import load_match_input, store_match, visible_match
+from app.matches import judge
+
+key = (event_id, revision, company_id)
+event = load_match_input(db, *key)
+result = judge(event, lookup=lookup, generate=generate)
+match_id = store_match(db, result)
+checked = visible_match(db, *key)
+```
+
+- `store_match`는 키당 한 번만 추가한다. 같은 키가 있으면 SQLite 제약 오류가 나며 기존 판정을 유지한다. 유효하지 않은 근거, 문단 파일 누락, 저장 오류는 호출자에게 전달된다. 이번 저장 전체가 취소되며 일반 카드는 유지된다.
+- `visible_match`는 현재 카드의 직접·간접 결과와 모든 근거를 다시 대조한다. `checked.article`은 해당 버전의 기사, `checked.paragraphs`는 그 기사와 짝지은 공시 문단들이다. 연결 이유는 `checked.result.reason_ko`, 추가 확인할 점은 `checked.result.unknown_ko`에 있다. 문단 본문은 서버 내부 검증용이다.
+- 조회 결과 `None`은 표시 가능한 연결이 없다는 뜻이다. 보류·실패·무관은 DB에서 각각 구분하며 실제 SQLite 오류는 호출자가 처리한다. 일반 분석 작업에서는 아래 `ensure_match`를 사용한다. 목록 API는 4.1에 연결했다. 화면 연동은 후속 작업이다.
+
+## 대표 공시 근거
+
+대표 문단은 사건 원문과 함께 연결 이유를 설명하는 데 충분한 공시 문단이다. 예를 들어 검색 후보 1이 기업 소개, 2가 특정 제품의 수출 제한이라면 판정자는 `candidate_numbers=[2, 1]`로 2번을 우선 지정할 수 있다. 보조 근거는 그 뒤에 둔다. 두 문단을 합쳐야만 설명할 수 있으면 `relation=null`과 빈 배열로 보류한다.
+
+- **분석 담당** — 모델 프롬프트와 수동 판정 모두 같은 규칙을 쓴다. `evidence_pairs`를 집합으로 바꾸거나 문단 ID로 정렬하지 않는다. 서버는 번호·순위·개수와 각 원문을 검증한다. 문장의 의미가 근거와 맞는지는 별도 평가한다.
+- **서버 담당** — v3는 `event_companies.evidence_count`와 `match_evidence.evidence_rank`를 판정과 함께 저장한다. `checked.primary`를 카드와 기업 질문의 공통 공시 근거로 쓴다. 개수가 다르거나 순위가 1부터 연속되지 않으면 다른 문단으로 대체하지 않는다.
+- **화면 담당** — 출처는 기존과 같이 사건 원문과 대표 공시 한 쌍이다. 응답 필드 추가는 없다. 근거를 확정할 수 없을 때 해당 연결은 목록에서 빠지고 기업 질문은 `insufficient_evidence`로 응답한다. 공시 파일을 열 수 없는 장애는 기존 오류 처리를 유지한다.
+
+[근거 순위 검증](tests/test_evidence_order.py) · [DB 변경 SQL](migrations/003_evidence_order.sql) · [기존 데이터 전환](#복원한-파일을-v3로-전환)
+
+## 판정 공유와 정정 처리
+
+[3.3 분석 작업](app/match_jobs.py)은 `event_id`, `revision`, `company_id`가 같은 결과를 공유한다. 사용자 ID나 브라우저 선택 목록은 저장하지 않는다. 새 사건 버전을 발행한 뒤 분석 담당 코드가 아래 함수를 호출한다. 아직 수집기에 자동으로 연결하지 않았다.
+
+```python
+from app.match_jobs import correction_targets, ensure_match
+from app.match_store import visible_match
+
+# 분석 작업에서만 호출한다. lookup은 해당 사건의 질의 벡터를 준비한 검색 함수다.
+key = (event_id, revision, company_id)
+ensure_match(db, *key, lookup=lookup, generate=generate)
+
+# 화면에 전달할 때는 저장된 결과만 확인한다.
+checked = visible_match(db, *key)
+
+# 정정본 등록과 색인을 마친 뒤 해당 문서를 인용한 사건만 다시 판정한다.
+for target in correction_targets(db, company_id, document_id, document_version):
+    ensure_match(db, *target, lookup=lookup_for(target), generate=generate)
+```
+
+`lookup_for(target)`은 호출 측이 제공할 함수다. 사건마다 알맞은 검색 함수를 돌려주며, 호출 여부를 확인하기 전에 임베딩 비용이 들지 않도록 실제 벡터 계산은 `lookup`이 실행될 때 한다.
+
+| 상황 | 동작 |
+|---|---|
+| 새 키 또는 처리 대기 | 한 분석 프로세스 안에서 같은 키의 작업은 순서대로 처리한다. 결과가 생긴 뒤에는 추가 검색·생성 없이 다시 읽는다. |
+| 기사 링크만 추가 | 버전이 유지되어 기존 결과를 사용한다. 무관·보류·실패도 조회 때 다시 분석하지 않는다. |
+| 후속 카드 발행 | 이전 기록은 이력으로 보관하되 현재 카드에서는 제외한다. 뒤늦은 예전 결과도 저장하지 않는다. |
+| 정정본 등록 | 현재 카드 중 이 문서의 이전 판본을 인용하고 사건 당시 정정본이 유효했던 판정만 다시 검토한다. 여러 문단을 인용해도 한 번이다. 판정과 근거는 한 트랜잭션으로 교체한다. |
+| 보류·실패 후 재시도 | 자료가 보완되거나 장애가 해결되면 분석 담당자가 해당 키에 `retry_unresolved=True`를 지정한다. 무관은 그대로 유지한다. |
+
+생성 중 카드·유효 공시·기존 판정이 바뀌면 계산한 결과를 버리고 현재 표시 가능한 결과만 반환한다. 결과가 없는 최신 키는 다음 작업에서 다시 요청한다. 자동 예약·재시도는 제공하지 않는다. 여러 프로세스에서 동시에 시작한 모델 호출은 중복될 수 있다. SQLite 쓰기 직전 다시 확인해 먼저 확정된 판정을 보호한다.
+
+```powershell
+uv run --frozen pytest -q tests/test_match_jobs.py
+```
 
 ## 공시 전용 검색
 
@@ -131,7 +218,107 @@ uv run --frozen uvicorn app.main:create_demo_app --factory --host 127.0.0.1 --po
 - 브라우저에서 [서버 상태](http://127.0.0.1:8000/health), [GDP 카드](http://127.0.0.1:8000/events/gdp), [대화형 API 문서](http://127.0.0.1:8000/docs)를 연다. http://127.0.0.1:8000/events/missing 은 404가 정상이다.
 - 실행 시점 기준으로 예시 5건을 임시 SQLite에 준비한다. 재시작하면 예시 시각도 다시 맞춰진다. Ctrl+C로 정상 종료하면 임시 DB가 정리된다. `data/news.sqlite3`와 `data/demo.sqlite3`는 열지 않는다.
 - 상태 응답의 `mode`가 `demo`인지 확인한다. 이는 실제 HTTP 통신과 고정 뉴스 자료를 함께 쓰는 시연이다. 현재 기업 공시 연결은 `not_configured`다.
-- 프론트에서 호출할 때는 Vite 개발 주소 `http://localhost:5173` 또는 `http://127.0.0.1:5173`에서 GET을 사용한다. 포트가 바뀌면 팀과 먼저 맞춘다. 현재 React 시안은 예시 데이터로 동작한다.
+- 프론트에서 호출할 때는 Vite 개발 주소 `http://localhost:5173` 또는 `http://127.0.0.1:5173`에서 GET과 질문용 POST를 사용한다. 포트가 바뀌면 팀과 먼저 맞춘다. 현재 React 시안은 예시 데이터로 동작한다.
+
+### 관심 기업 조회 API
+
+[4.1 조회 코드](app/briefings.py) · [응답 규격](../docs/API명세서.md#d-맞춤-카드-조회) · [시험](tests/test_briefings.py)
+
+`GET /companies`는 SQLite v2·v3에 등록한 기업의 티커와 한글 이름을 배열로 돌려준다. `GET /briefings?tickers=NVDA,AAPL`은 선택한 기업만 묶어 최신 카드와 원문 두 곳을 돌려준다. 조회 자체는 모델, Chroma, 수집기를 호출하지 않는다. 일반 데모 5건에는 기업 판정이 없어 기업 목록이 비어 있다.
+
+**프론트 연결 시험** — `backend`에서 `uv sync --frozen`을 마친 뒤 아래 PowerShell 예시로 별도 서버를 실행한다. 임시 DB에 테스트용 기업 CHIP과 CARS, 중요도 2점짜리 사건 하나를 준비한다. 링크는 `example.org` 시험값이다. 실제 기업 분석으로 사용하지 않는다. Ctrl+C로 종료하면 임시 폴더도 정리된다.
+
+```powershell
+@"
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import uvicorn
+sys.path.insert(0, "tests")
+from match_cases import make_db, register
+from test_briefings import save_result
+from app.main import create_app
+
+with TemporaryDirectory() as folder:
+    db = make_db(Path(folder))
+    register(db, "cars", "auto")
+    save_result(db)
+    save_result(db, ("rule", 1, "cars"), "direct", "auto")
+    uvicorn.run(create_app(db), host="127.0.0.1", port=8011)
+"@ | uv run --frozen python -
+```
+
+| 요청 | 확인할 값 |
+|---|---|
+| [기업 목록](http://127.0.0.1:8011/companies) | CARS, CHIP 두 코드 |
+| [선택 해제](http://127.0.0.1:8011/briefings) | `ready`, 카드 0장 |
+| [두 기업과 중복 티커](http://127.0.0.1:8011/briefings?tickers=CHIP,CARS,CHIP) | 카드 1장, CHIP 간접·CARS 직접, 기업별 근거 2개 |
+| [일반 뉴스](http://127.0.0.1:8011/events) | 이 사건은 일반 목록에서 숨김 |
+| [미지원 티커](http://127.0.0.1:8011/briefings?tickers=INVALID) | HTTP 422 |
+
+일반 알림의 `checked_at`과 맞춤 목록의 시각은 따로 관리한다. `partial`은 확인된 카드만 유지하고 일부 확인 중으로 표시한다. `unavailable`은 다시 시도하도록 안내한다. `GET /companies`와 티커가 있는 `GET /briefings`에서 기업 테이블이 없는 v1 DB나 SQLite 오류는 503이다. 자동 마이그레이션은 하지 않는다.
+
+### 질문 API 확인
+
+[4.4 서버 코드](app/ask.py) · [HTTP 시험](tests/test_ask.py) · [기업 질문 규격](../docs/API명세서.md#e-같은-질문을-세-가지-상황에서-확인하기)
+
+`backend` 폴더에서 `uv run --frozen pytest -q tests/test_ask.py`로 질문 경로만 시험할 수 있다. [일반 5건 서버](#처음-확인할-때는-임시-데모-서버)는 8000번, [기업 2곳 서버](#관심-기업-조회-api)는 8011번이다. 아래 예시는 기업 서버를 켠 뒤 다른 PowerShell에서 실행한다. Node.js 22 이상을 사용한다.
+
+```powershell
+@"
+async function ask(question, history = []) {
+  const response = await fetch('http://127.0.0.1:8011/ask', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({event_id: 'rule', ticker: 'CHIP', question, history})
+  })
+  const data = await response.json()
+  if (!response.ok) throw new Error(JSON.stringify(data.detail))
+  console.log(data.answer_status, data.evidence.length, data.answer)
+  return data
+}
+const question = '이 발표가 이 기업과 어떤 관련이 있어?'
+const first = await ask(question)
+const history = [{question, answer: first.answer}]
+await ask('그럼 더 확인할 점은?', history)
+await ask('그럼 수출이 중단됐어?', history)
+"@ | node --input-type=module -
+```
+
+- 처음 두 질문은 `answered`와 근거 2개, 마지막은 `insufficient_evidence`와 빈 배열을 준다. 두 서버 모두 고정 답변에 `[예시]`를 붙인다. 모델 응답 실패는 503이다. 실사용 DB에서는 모델을 연결하기 전까지 생성이 필요한 경우 503을 반환하며 예시 답변으로 대체하지 않는다.
+- 일반 5건 서버에 `event_id`와 `ticker` 없이 “물가와 성장률 소식은?”을 보내면 전체 채팅 형식으로 두 사건 ID가 나온다. `event_id`에 `pce`만 지정하면 물가 발표 원문 한 건을 반환한다. 전체 검색은 제목·요약·지표·사건 ID의 단어 일치와 최근 변경순으로 최대 3건을 사용한다.
+- 화면은 전체, 개별 사건, 사건·버전·티커별로 대화를 나눈다. 같은 대화의 최근 성공 3쌍을 시간순으로 보내고, 질문이나 답변을 편집하지 않는다. 선택이 바뀌면 이전 요청의 응답을 버린다. 판단 보류나 503은 이력에 추가하지 않는다.
+- `create_app(db, answerer=...)`에 동기 함수를 주입할 수 있다. 입력 `AnswerInput`은 질문, 확인된 대화, 현재 원문에 연결된 카드 제목·요약을 담는다. 기업 질문에는 티커, 등록된 한글·영문 기업명, 해당 공시 문단, 연결 이유와 미확인 조건을 추가한다. 함수는 `Draft(answer=..., citations=(1, 2))` 형식으로 한국어 문장과 후보 번호를 돌려준다. 기업 답변은 두 번호가 모두 필요하다. 일반 질문의 번호는 후보 사건 순서다. 자료 부족은 `None`, 생성 장애는 예외로 구분한다. 실제 RNGD 호출과 품질 검증은 보류 상태다.
+
+### 기업 질문 시연 범위
+
+[질문 처리](app/ask.py)는 선택한 사건과 공시를 먼저 확인한다. 아래는 NVDA 수출 통제 카드에서 확인할 수 있는 예다.
+
+| 질문 | 시연 결과 |
+|---|---|
+| 이 발표가 엔비디아와 어떤 관련이 있어? | 연결 이유와 미확인 조건을 설명하고 카드와 같은 출처 두 개를 보여 준다. |
+| 그럼 더 확인할 점은? | 같은 범위에서 성공한 문답을 함께 보내면 미확인 조건을 돌려준다. |
+| 이 발표와 여행업은 어떤 관련이 있어? | 근거 부족으로 보류한다. 반도체 설명을 반복하지 않는다. |
+| 공매도 제도와 어떤 관련이 있어? | 이 카드의 시연 범위를 벗어나 보류한다. 별도 공매도 제도 기사의 요약은 가능하다. |
+| 공매도할까? 또는 주가 전망 알려줘 | 매매 추천과 주가 예측을 제공하지 않는다고 안내한다. |
+
+기업 시연은 질문 전체가 정해진 문형과 맞아야 한다. 회사는 선택한 티커·등록명 또는 ‘이 기업’ 같은 표현으로 지칭할 수 있다. ‘성장률 발표’처럼 주제를 붙인 경우 제목에 같은 단어가 있어야 한다. 표현이 낯설면 관련 질문도 보류할 수 있다. 일반 뉴스 검색과 개별 기사 요약 방식은 유지한다.
+
+별도로 연결한 생성기는 시연 문형에 묶이지 않는다. 일반·개별·기업 질문 모두 요청 전과 생성 후에 같은 매매 표현 검사를 거친다. ‘공매도 제도’ 같은 중립 표현을 제외한 뒤 나머지 문장에서 매매 요청을 다시 찾는다. 제한된 생성문은 출처 없이 근거 부족으로 처리한다. [회귀 시험](tests/test_question_scope.py)은 대표 표현을 검증한다. 규칙으로 모든 표현의 의미나 생성문과 출처의 일치까지 판별할 수는 없다.
+
+### 경제 기사 제목과 답변 표기
+
+일반·사건·기업 질문의 답변과 기업 관련성 판정 문장은 [같은 문장 검사](app/matches.py)를 사용한다. 예시 답변에 제목과 요약을 붙여도 `미국 금리: 동결`, `투자액은 $100입니다.`, `달러/원 : 1,420원`을 표시할 수 있다. 저장한 기사 원문과 출처 URL은 수정하지 않는다.
+
+| 표기 | 허용 예시와 범위 |
+|---|---|
+| 금액 | 숫자 앞의 `$`, `€`, `£`, `¥`, `₩`. `-$1,234.50`, `€ 20.09`처럼 부호와 소수점을 유지한다. |
+| 등락과 시각 | `+0.2%`, `−0.1%p`, `08:30`. 한국어 제목·닫는 괄호·퍼센트·숫자 뒤와 CPI, PPI, PCE, GDP, EPS, FOMC, PMI, ETF, USD, KRW 표제에 콜론을 쓸 수 있다. |
+| 지수와 환율 | `S&P 500`, `원/달러`, `달러/원`, `USD/KRW`. 임의의 경로나 기호 조합은 허용하지 않는다. |
+
+문자 폭 등은 기존 NFKC 규칙으로 정규화한다. 예를 들어 `＄３００`은 `$300`으로 표시된다. 기호를 검사할 때만 허용 문맥을 표시하고 원래 숫자와 단위를 그대로 반환한다. 환산이나 수치 검산은 수행하지 않는다. 링크·태그·출처 식별자는 본문에 직접 넣지 않는다. 출처는 서버가 만든 별도 필드로 전달한다.
+
+[경제 문장 시험](tests/test_economic_text.py)은 `backend`에서 `python -m pytest -q tests/test_economic_text.py`로 실행할 수 있다. 실제 NPU 호출이 필요 없다.
 
 ### 목록과 새 소식 확인
 
@@ -159,7 +346,7 @@ console.log(feed.checked_at, changes.checked_at)
 
 ### 실사용 DB로 실행할 때
 
-데모 서버를 먼저 종료하고 아래 명령을 사용한다. 서버 시작 시 `data/news.sqlite3`가 없으면 빈 v2를 만들고, 기존 v1은 자동 전환하지 않는다. 초기 데이터가 없으면 상태 확인은 200이고 사건 조회는 404다. 다른 모드나 알 수 없는 스키마는 시작 시 거절한다.
+데모 서버를 먼저 종료하고 아래 명령을 사용한다. 서버 시작 시 `data/news.sqlite3`가 없으면 빈 v3를 만들고, 기존 v1·v2는 자동 전환하지 않는다. 초기 데이터가 없으면 상태 확인은 200이고 사건 조회는 404다. 다른 모드나 알 수 없는 스키마는 시작 시 거절한다.
 
 ```powershell
 uv run --frozen uvicorn app.main:app --host 127.0.0.1 --port 8000
@@ -184,8 +371,14 @@ uv run python -c "from app.db import Database,DEMO; d=Database(DEMO,demo=True); 
 ## 수집 담당 → AI 담당 → 화면 담당
 
 1. 수집 담당은 출처 이용 조건과 AI 허용 여부를 먼저 확인한다. source(name, kind, feed_url, interval_min)으로 출처를 등록한다. 같은 URL의 이름이나 종류를 바꾸면 오류가 난다. save_batch(source_id, items, cursor)는 새 글과 마지막 처리 위치를 함께 저장한다. 제목이나 시각이 없거나 주소가 잘못된 글이 하나라도 있으면 묶음 전체를 저장하지 않으므로 먼저 걸러낸다. 실패하면 source_error(source_id, code)로 오류를 남긴다. 수집기가 사용할 커서는 sources.cursor_value다. 같은 URL의 제목·본문 해시가 달라졌으면 반환값 changed에 담기므로 수집기가 별도 기록한다. 자동 정정과 원문 덮어쓰기는 하지 않는다.
-2. AI 담당은 claim_next()로 오래된 글부터 한 건을 선점한다. 비어 있으면 None이다. 기본 300초 안에 처리하고 모델 호출 중 DB 잠금을 유지하지 않는다. 신규·중복·후속 판정, 수치·내용 검증은 AI 파이프라인에서 먼저 수행한다. 아래 예시는 네트워크나 모델을 부르지 않는다.
-3. 서버는 GET /events에 load_lists(), GET /events/new에 changes_since(since), GET /events/{id}에 load_event(id)를 연결했다. 조회 결과는 일반 dict다. 단건 None은 404로 변환한다. POST /ask의 근거는 resolve_evidence(article_id,event_id)로 확인한다. 시간은 시간대가 필요하며 내부 UTC, 응답 한국 시간이다. since는 서버가 준 checked_at을 그대로 URL 인코딩한다. 새 알림은 changed_at 기준이며 24시간이 지난 카드는 알림에서 빠진다.
+2. AI 담당은 `claim_next()`로 발표 시각이 지난 글과 정각에 도달한 글 중 처리 가능한 한 건을 오래된 순으로 선점한다. 지금 처리할 글이 없으면 `None`이다. 기본 300초 안에 처리하고 모델 호출 중 DB 잠금을 유지하지 않는다. 신규·중복·후속 판정, 수치·내용 검증은 AI 파이프라인에서 먼저 수행한다. 아래 예시는 네트워크나 모델을 부르지 않는다.
+3. 서버는 GET /events에 load_lists(), GET /events/new에 changes_since(since), GET /events/{id}에 load_event(id)를 연결했다. 조회 결과는 일반 dict다. 단건 None은 404로 변환한다. POST /ask는 카드 버전의 기사와 원문을 대조한다. 기업 질문은 read_verified_match로 공시까지 검사한다. 시간은 시간대가 필요하며 내부 UTC, 응답 한국 시간이다. since는 서버가 준 checked_at을 그대로 URL 인코딩한다. 새 알림은 카드가 공개된 시점을 기준으로 하며 24시간이 지난 카드는 알림에서 빠진다.
+
+### 발표 시각과 작업 대기
+
+- 예를 들어 09시 발표 자료를 08시 58분에 받으면 원문과 발표 시각을 저장한다. 발표 전에는 `pending`으로 남고 시도 횟수는 0이다. 다른 기사는 계속 처리할 수 있다.
+- 09시부터 작업자가 가져갈 수 있다. 서버를 켜 두기만 하면 자동으로 카드가 생기는 구조는 아니다. 작업자가 `claim_next()`를 다시 호출하고 분석 결과를 `apply_result()`로 저장해야 한다. 늦게 끝나도 발표 후 24시간 이내라면 카드 발행 시점에 알림 대상이 된다.
+- 이전 버전으로 미리 만든 카드도 발표 전에는 일반·기업 목록과 질문에서 제외한다. 이전에 발행한 카드의 후속 자료는 해당 자료가 발표될 때까지 링크를 숨긴다. [알림 기준](../docs/API명세서.md#기준-시각과-재시도)과 [검증 사례](tests/test_publication.py)를 함께 확인한다.
 
 ### 실행 가능한 예시
 
@@ -220,7 +413,7 @@ with TemporaryDirectory() as folder:
 
 - 글의 body는 허용된 공식 전문만 받는다. 언론 기사 본문은 반드시 None으로 둔다. title_ko, origin_key(인용 계통), title_key(제목 묶음), priority(관련 뉴스 정렬 우선순위)는 수집·분석 담당이 제공할 수 있다. 제목 유사도는 후보 정렬에만 쓴다. 취재 독립성은 별도로 확인한다.
 - create는 새 ID를 발급한다. 나머지 작업은 target_event_id가 필요하다. attach는 중복 또는 짧은 공식 후속의 링크만 붙여 카드와 알림 시각을 보존한다. update는 공식 후속 전용이며 본문이 600자 미만이거나 지금 카드보다 먼저 나온 발표면 attach로 바뀐다. 언론 기사로만 만든 카드면 길이와 시각에 상관없이 promote로 바뀌므로 card를 항상 함께 준다. promote는 언론 기사로 만든 카드를 최초 공식 자료로 다시 쓰는 경우에만 쓴다. 공식 원문 안내는 change_ko(예: 3차 발표, 없으면 발표), 번역 기사 제목은 decision의 title_ko, 카드 비교표는 card.compare에 전달한다.
-- 정상 저장은 같은 트랜잭션에서 원문 연결, 점수, 카드와 이력을 반영한다. 입력 검증이 실패하면 저장을 롤백하고 해당 글은 작업자가 계속 소유한다. 작업자는 mark_failure(article_id, tries, error_code, retry_at)로 재시도 시각을 지정한다. 생략하거나 세 번째 선점이면 failed로 끝난다. StaleWork는 다른 작업자가 이어받았거나 기한이 지났다는 뜻이다. 기존 결과를 버린다.
+- 정상 저장은 같은 트랜잭션에서 원문 연결, 점수, 카드와 이력을 반영한다. 입력 검증이 실패하면 저장을 롤백하고 해당 글은 작업자가 계속 소유한다. 작업자는 mark_failure(article_id, tries, error_code, retry_at)로 재시도 시각을 지정한다. 생략하거나 세 번째 선점이면 failed로 끝난다. 다른 작업자가 이어받았거나 기한이 지났을 때, 또는 저장 시점이 발표 전으로 돌아갔을 때 `StaleWork`가 발생한다. 기존 결과를 버린다. 선점 기한이 남아 있으면 만료 후에 다시 가져갈 수 있다.
 - rules.py는 PRD의 초기값을 사용한다. 공식 링크 존재와 기사 수는 사실 여부를 보증하지 않는다. 확인한 상충 사례는 review(event_id,"conflict",reason,0.2)로 표시한다. clear_review로 명시적으로 해제한다. 주기적으로 refresh_scores()를 호출해 시간 경과에 따른 화제성을 갱신한다. 시연 DB에서는 점수를 바꾸지 않는다. 대표 점수·충돌 상태의 상세 이유는 내부 전용이다.
 - reserve_call(scope,start,end,limit,request)는 공통 키의 한도 구간 [start,end)에서 전송 전에 슬롯을 확보한다. request에 model, task, 선택 article_id를 준다. 반환값이 None이면 호출 보류, 그 외에는 finish_call(request_id,"ok",elapsed_ms) 등으로 마친다. 실패와 재시도도 한도에 포함한다. 서로 다른 DB나 별도 도구의 호출까지 집계하지 않는다.
 
@@ -271,6 +464,45 @@ with TemporaryDirectory() as folder:
 
 수집과 카드 작성은 아직 연결하지 않았다.
 
+## 공시 포함 백업과 복원
+
+관심 기업 카드를 옮길 때는 [공시 포함 복사](app/filing_backup.py)를 쓴다. DB에는 문단 파일의 해시와 근거 위치가 있고, 실제 문단은 DB 옆의 `<DB 이름>.filings` 폴더에 있다. SQLite 단독 복원 후 `/health`가 정상이어도 공시가 없으면 맞춤 목록과 기업 질문이 실패할 수 있다.
+
+**준비** — 쓰기 작업과 공시 파일 정리를 멈춘다. 입력은 기존 v2·v3 DB 파일, 출력은 아직 존재하지 않는 폴더다. 출력 폴더의 부모는 미리 만든다. 새 폴더가 이미 있으면 빈 폴더라도 중단한다. DB와 공시를 별도 매체로 옮길 때는 백업 폴더 전체를 가져간다. 원문이 포함되므로 Git에 추가하지 않는다.
+
+### 실습용 복원 확인
+
+`backend`에서 아래 PowerShell을 실행한다. 합성 자료로 만든 CHIP 카드 한 건과 공시 문단 두 개를 사용한다. `data/demo.sqlite3`의 일반 뉴스 5건과 별개다. 원래 서버의 경로는 바뀌지 않는다.
+
+```powershell
+$root = Join-Path "data" ("restore-check-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $root | Out-Null
+@"
+import sys
+from pathlib import Path
+sys.path.insert(0, "tests")
+from match_cases import make_db
+from test_briefings import save_result
+db = make_db(Path(sys.argv[1]))
+save_result(db, parts=("risk-01", "business-01"))
+"@ | uv run --frozen python - "$root"
+if ($LASTEXITCODE -ne 0) { throw "시연 DB 생성 실패" }
+uv run --frozen python -m app.filing_backup backup "$root/matches.sqlite3" "$root/backup" --demo --check rule CHIP
+if ($LASTEXITCODE -ne 0) { throw "백업 실패" }
+uv run --frozen python -m app.filing_backup restore "$root/backup/backup.sqlite3" "$root/recovered" --demo --check rule CHIP
+if ($LASTEXITCODE -ne 0) { throw "복원 실패" }
+Get-ChildItem -LiteralPath "$root/recovered"
+```
+
+- 두 명령에서 `evidence=2`를 확인한다. 검증된 결과는 `recovered/restored.sqlite3`와 `recovered/restored.sqlite3.filings`다. 백업 안에서는 각각 `backup.sqlite3`와 `backup.sqlite3.filings`다.
+- 파일 검사는 SQLite 복사본에 등록된 **모든 문서 버전**을 기준으로 한다. 같은 해시의 파일은 한 번만 복사하고 미등록 파일은 제외한다. DB 무결성·외래 키, 문서 해시, 문단 형식을 검사한다. 문서가 없는 DB는 공시 폴더가 없어도 파일 검사가 가능하다.
+- 선택 옵션 `--check 사건ID 티커`는 데모에서만 쓸 수 있다. 내부 HTTP 요청으로 `/briefings`와 `/ask`의 해당 사건·버전·기업, 답변 성공 및 두 출처의 순서와 내용을 대조한다. 다른 사건의 상태까지 보장하지 않는다. 카드가 없거나 출처가 다르면 실패한다. `--check`를 생략하면 `evidence=not_checked`가 표시된다.
+- 실패하면 원본 DB와 같은 시점의 공시 폴더를 확인하고 손상되지 않은 세트로 다시 시도한다. 파일 검사와 요청한 질문 검사가 끝나야 결과 폴더가 나타난다. 기존 운영 DB에 덮어쓰지 않는다.
+
+**실사용** — 위 명령의 경로를 실제 입력과 새 출력으로 바꾸고 `--demo`와 `--check rule CHIP`을 모두 뺀다. 복원본을 격리된 서버에 연결한 뒤 기존에 확인한 사건과 티커로 맞춤 카드와 질문을 다시 조회한다. 원본과 사건 버전, 기사 링크, 공시 버전·문단 ID가 일치하는지 확인하고 서버 전환 여부를 결정한다. 실사용 답변은 모델 연결이 필요하다. 이 도구는 Chroma 색인과 API 키를 복사하지 않는다. 저장된 근거 조회와 새 검색은 별도다. 새 검색에는 원래 임베딩 모델과 차원으로 색인을 재구성하고 검색 결과를 따로 점검한다.
+
+[복원 시험](tests/test_filing_backup.py) · [실패·재검증 기록](../docs/개발기록.md#작업-e-검증)
+
 ## v1 업그레이드 전 백업과 복원
 
 [작업 1.1](../docs/tasks-prd-관심기업브리핑.md) · [구현](app/snapshots.py) · [검증 기록](../docs/개발기록.md#작업-11-검증)
@@ -286,14 +518,16 @@ uv run python -m app.snapshots restore "$folder/before.sqlite3" "$folder/restore
 if ($LASTEXITCODE -ne 0) { throw "복원 실패" }
 ```
 
-1. 두 명령에서 `verified`, 모드, 테이블별 행 수(v1은 7개, v2는 11개)를 확인한다. 입력 파일이 없으면 새 DB를 만들지 않고 실패한다. 대상 폴더는 미리 준비한다.
+1. 두 명령에서 `verified`, 모드, 테이블별 행 수(v1은 7개, v2·v3는 11개)를 확인한다. 입력 파일이 없으면 새 DB를 만들지 않고 실패한다. 대상 폴더는 미리 준비한다.
 2. 한 시점의 확정된 내용만 SQLite 백업 API로 읽는다. 임시 복사본의 무결성·외래 키, 행 수, 현재 카드와 이력의 ID·버전이 일치해야 최종 파일을 만든다. WAL 파일을 수동으로 따로 복사할 필요가 없다.
 3. 기존 대상이나 같은 이름의 `-wal`, `-shm`, `-journal`이 있으면 멈춘다. 실패 시 입력을 보존하고 원인을 확인한 뒤 다른 새 경로에서 다시 시도한다. 운영 중인 파일에 덮어쓰지 않는다.
 4. 후속 업그레이드 시험은 `restored.sqlite3` 복원본만 대상으로 한다. 실패하면 원래 백업에서 다시 새 복원본을 만든다. 서버의 DB 연결 경로는 자동 전환되지 않는다.
 
 Python에서는 `db.backup(새_경로)`가 테이블별 행 수를 반환하고 `Database.restore(백업_경로, 새_경로, demo=True)`가 검증된 새 DB를 반환한다. 비어 있지 않은 기존 DB는 앱 ID, 버전, 해당 버전의 테이블·뷰·트리거 정의와 모드를 확인한다. 수동으로 스키마를 변경한 파일은 거절될 수 있다. 백업과 복원은 입력의 SQLite 버전을 유지한다. Chroma 데이터는 포함하지 않는다.
 
-## 복원한 파일을 v2로 전환
+## 복원한 파일을 v3로 전환
+
+v2에서 문단 하나를 인용한 판정은 그대로 읽을 수 있다. 복수 근거는 순위를 알 수 없어 보류한다. v2에 새 복수 근거를 쓰려 하면 저장 전체를 취소한다. 새 판정 작업 전 복원본을 전환한다. **공시가 있다면** [공시 포함 백업과 복원](#공시-포함-백업과-복원)을 사용한다. 위 SQLite 단독 명령은 공시 폴더를 옮기지 않는다. 공시 포함 명령을 썼다면 아래 `$copy`를 실제 `restored.sqlite3` 경로로 지정한다.
 
 [작업 1.2](../docs/개발기록.md#작업-12-검증) · [추가 SQL](migrations/002_companies.sql) · [관계와 제약](../docs/ERD.md)
 
@@ -306,7 +540,18 @@ uv run python -c "import sys; from app.db import Database; db=Database(sys.argv[
 if ($LASTEXITCODE -ne 0) { throw "전환 실패" }
 ```
 
-- v1이면 네 테이블과 버전 변경을 한 트랜잭션으로 처리한다. 무결성 검사와 외래 키 검사가 통과하면 `upgraded True`가 나온다. v2에서 다시 실행하면 `upgraded False`로 변경 없이 끝난다.
+- v1은 기업 관련 네 테이블을 추가한 뒤 v3로 전환한다. v2는 근거 순위와 개수를 추가한다. 모든 변경과 검증은 한 트랜잭션에서 진행한다. 무결성 검사와 외래 키 검사가 통과하면 `upgraded True`, v3 재실행은 `upgraded False`다.
+- 기존 단일 근거는 1순위로 옮긴다. 여러 근거를 가진 기존 판정은 순위를 추측하지 않는다. 아래 조회로 현재 버전의 미확정 키를 확인하고 공시 파일과 검색 준비를 마친 뒤 [판정 작업](#판정-공유와-정정-처리)의 `ensure_match(db, event_id, revision, company_id, lookup=lookup, generate=generate, retry_unresolved=True)`를 각 키에 명시적으로 실행한다. 새 순위가 저장되면 같은 요청에서 모델을 다시 부르지 않는다.
+
+```sql
+SELECT DISTINCT m.event_id, m.revision, m.company_id
+FROM event_companies m
+JOIN events e ON e.id = m.event_id AND e.revision = m.revision
+JOIN match_evidence r ON r.match_id = m.match_id
+WHERE m.state = 'done' AND r.evidence_rank IS NULL
+ORDER BY m.event_id, m.company_id
+```
+
 - 마이그레이션 도중 실패하면 변경을 취소한다. 원인을 확인하고 새 복원본에서 다시 실행한다. 앱 연결 경로와 백업은 자동으로 바뀌지 않는다. SQL 파일만 따로 실행하면 트랜잭션과 검증을 건너뛰게 된다.
 
 ## Chroma 연결

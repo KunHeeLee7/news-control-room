@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class Error(BaseModel):
@@ -72,3 +72,85 @@ class EventLists(BaseModel):
 class EventChanges(BaseModel):
     checked_at: str
     events: list[Event]
+
+
+class Company(BaseModel):
+    ticker: str
+    name_ko: str
+
+
+class SourceEvidence(BaseModel):
+    published_on: str
+    section: str
+    label: str
+    url: str
+
+
+class EventEvidence(SourceEvidence):
+    kind: Literal["event"] = "event"
+    article_id: int
+
+
+class FilingEvidence(SourceEvidence):
+    kind: Literal["filing"] = "filing"
+    document_id: str
+    document_version: int
+    part_id: str
+
+
+class BriefingMatch(BaseModel):
+    ticker: str
+    relation: Literal["direct", "indirect"]
+    reason_ko: str
+    unknown_ko: str
+    evidence: tuple[EventEvidence, FilingEvidence]
+
+
+class BriefingCard(BaseModel):
+    event_id: str
+    revision: int
+    title_ko: str
+    matches: list[BriefingMatch] = Field(min_length=1)
+
+
+class Briefings(BaseModel):
+    checked_at: str
+    analysis_status: Literal["ready", "partial", "unavailable"]
+    items: list[BriefingCard]
+
+
+class _QuestionFields(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, str_strip_whitespace=True)
+
+    question: str = Field(min_length=1, max_length=500)
+
+
+class Turn(_QuestionFields):
+    answer: str = Field(min_length=1)
+
+
+class AskRequest(_QuestionFields):
+    event_id: str | None = Field(default=None, min_length=1)
+    ticker: str | None = Field(default=None, min_length=1)
+    history: list[Turn] = Field(default_factory=list, max_length=3)
+
+    @model_validator(mode="after")
+    def check_scope(self):
+        if self.ticker is not None and (not self.event_id or not self.ticker.isascii()):
+            raise ValueError("Expected one ticker and event ID")
+        return self
+
+
+class NewsAnswer(BaseModel):
+    answer: str
+    source: Update | None
+    event_ids: list[str] = Field(max_length=3)
+
+
+class CompanyAnswer(BaseModel):
+    event_id: str
+    revision: int
+    ticker: str
+    answer_status: Literal["answered", "insufficient_evidence"]
+    answer: str
+    evidence: tuple[EventEvidence, FilingEvidence] | tuple[()]

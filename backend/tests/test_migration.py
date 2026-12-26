@@ -1,4 +1,4 @@
-"""v1 and v2 upgrade rehearsal. Every database below lives under pytest's tmp_path."""
+"""v1 through v3 upgrade rehearsal. Every database below lives under pytest's tmp_path."""
 
 import sqlite3
 from contextlib import closing
@@ -177,9 +177,11 @@ def test_destination_created_during_verification(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("demo", [False, True])
-def test_fresh_v2_reopen(tmp_path, demo):
+def test_fresh_v3_reopen(tmp_path, demo):
     db = Database(tmp_path / "new.db", demo=demo)
     original = contents(db)
+    with db.transaction() as c:
+        assert snapshots.validate(c, demo=demo) == 3
     assert len(original) == 11
     assert set(original) - set(snapshots.V1_TABLES) == {
         "companies",
