@@ -3,6 +3,9 @@ import { useScrollToNewTalk } from '../lib/hooks'
 import { clockText, greeting } from '../lib/time'
 import { AskBox, Talk } from './Chat'
 import NewsCard from './NewsCard'
+import Notice from './Notice'
+import Watchlist from './Watchlist'
+import WatchPane from './WatchPane'
 
 const EXAMPLES = [
   '무연탄 관세 뉴스가 있었던 것 같은데 찾아줘',
@@ -11,13 +14,28 @@ const EXAMPLES = [
   '다음 달 엔비디아 주가는 얼마가 될까?',
 ]
 
-// 왼쪽 칸: 오늘의 브리핑, 주요 소식, 전체 채팅
-export default function ListPane({ view, now, events, fresh, major, selectedId, isUnread, talk, onOpen, onAsk }) {
+// 왼쪽 칸: 관심 기업, 전체 뉴스, 주요 소식, 전체 채팅
+export default function ListPane({
+  view,
+  feed,
+  failed,
+  events,
+  watch,
+  selectedId,
+  isUnread,
+  talk,
+  onReload,
+  onView,
+  onPick,
+  onOpen,
+  onAsk,
+}) {
+  const { now, fresh, past, major } = feed
   const pane = useRef(null)
   useEffect(() => {
     pane.current.scrollTop = 0
   }, [view])
-  useScrollToNewTalk(pane, talk)
+  useScrollToNewTalk(pane, view === 'chat' ? talk : undefined, view)
 
   const card = (event, top) => (
     <NewsCard
@@ -34,7 +52,8 @@ export default function ListPane({ view, now, events, fresh, major, selectedId, 
     const event = events.find((e) => e.id === id)
     return event && card(event)
   }
-  const hello = greeting(now, fresh)
+  const hello = view === 'home' && greeting(now, fresh, past)
+  const late = feed.sources.filter((s) => !s.ok).map((s) => s.name)
 
   const group = (title, list, highlight) =>
     list.length > 0 && (
@@ -44,10 +63,28 @@ export default function ListPane({ view, now, events, fresh, major, selectedId, 
       </>
     )
 
+  // 고른 기업이 없을 때만 보여주는 안내와 선택 버튼
+  const picker = !watch.tickers && watch.companies.length > 0 && (
+    <div className="picker">
+      <p>관심 기업을 고르면 관련 소식만 모아드려요.</p>
+      <Watchlist companies={watch.companies} picked={watch.picked} onPick={onPick} />
+    </div>
+  )
+
   return (
     <section className="pane list" aria-label="소식과 채팅" ref={pane}>
+      {view === 'watch' && (
+        <WatchPane
+          watch={watch}
+          picker={picker}
+          selectedId={selectedId}
+          onHome={() => onView('home')}
+          onOpen={onOpen}
+        />
+      )}
       {view === 'home' && (
         <div className="in">
+          {picker}
           <h1>
             {hello.hello}
             <br />
@@ -56,7 +93,10 @@ export default function ListPane({ view, now, events, fresh, major, selectedId, 
           <p className="sm" style={{ marginTop: 8 }}>
             {clockText(now)} 기준 · {hello.note}
           </p>
+          {late.length > 0 && <p className="sm">일부 출처의 소식이 늦어지고 있어요: {late.join(', ')}</p>}
+          {failed && <Notice actions={{ '다시 시도': onReload }}>새 소식을 불러오지 못했어요.</Notice>}
           {group('새 소식', fresh, true)}
+          {group('지난 소식', past)}
         </div>
       )}
       {view === 'major' && (
@@ -76,12 +116,13 @@ export default function ListPane({ view, now, events, fresh, major, selectedId, 
           <div className="in">
             <h1>무엇을 찾아드릴까요?</h1>
             <p style={{ marginTop: 6 }}>기억나는 내용만 적어도 모아둔 뉴스에서 찾아드려요.</p>
-            <Talk talk={talk} renderEvent={found} />
+            <Talk talk={talk} renderEvent={found} onRetry={(m) => onAsk(m.question, m)} />
           </div>
           <AskBox
             placeholder="이런 뉴스가 있었던 것 같은데 찾아줘"
             examples={EXAMPLES.filter((q) => !talk.some((m) => m.question === q))}
-            onAsk={onAsk}
+            busy={talk.some((m) => m.waiting)}
+            onAsk={(q) => onAsk(q)}
           />
         </>
       )}

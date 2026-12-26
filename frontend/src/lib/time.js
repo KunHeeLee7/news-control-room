@@ -27,8 +27,8 @@ const GREETINGS = [
   { until: 24, hello: '오늘 밤 소식이에요.', when: '밤에', from: 22 },
 ]
 
-// fresh는 새 소식(24시간 이내) 목록
-export function greeting(now, fresh) {
+// fresh는 새 소식(24시간 이내), past는 지난 소식 목록
+export function greeting(now, fresh, past) {
   const d = korea(now)
   const h = d.getUTCHours()
   const { hello, when, from } = GREETINGS.find((x) => h < x.until)
@@ -38,5 +38,5 @@ export function greeting(now, fresh) {
 
   if (justIn) return { hello, headline: `${when} 새 소식이 ${justIn}개 들어왔어요.`, note: alarm }
   if (fresh.length) return { hello, headline: `지금 볼 새 소식은 ${fresh.length}개예요.`, note: alarm }
-  return { hello, headline: '새로 들어온 소식은 없어요.', note: `${alarm} 지난 소식은 왼쪽에서 볼 수 있어요.` }
+  return { hello, headline: '새로 들어온 소식은 없어요.', note: past.length ? `${alarm} 지난 소식은 아래에서 볼 수 있어요.` : alarm }
 }

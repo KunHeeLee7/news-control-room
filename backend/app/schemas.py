@@ -55,6 +55,10 @@ class Event(BaseModel):
     example_question: str | None
 
 
+class VersionedEvent(Event):
+    revision: int = Field(ge=1)
+
+
 class SourceStatus(BaseModel):
     name: str
     ok: bool

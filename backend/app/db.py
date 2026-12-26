@@ -708,13 +708,19 @@ class Database:
             if c.execute("SELECT watermark FROM service_state WHERE id=1").fetchone() is None:
                 raise sqlite3.DatabaseError("Missing feed state")
 
-    def load_event(self, event_id, now=None):
+    def load_event(self, event_id, now=None, *, include_revision=False):
         with self.transaction() as c:
             at = stamp(now)
             row = c.execute(
                 "SELECT * FROM events WHERE id=? AND published_at<=?", (event_id, at)
             ).fetchone()
-            return self._view(c, row, at) if row else None
+            if row is None:
+                return None
+            data = self._view(c, row, at)
+            if include_revision:
+                # Read the revision from the very same row as the displayed body.
+                data["revision"] = row["revision"]
+            return data
 
     def load_lists(self, now=None):
         with self.transaction(True) as c:

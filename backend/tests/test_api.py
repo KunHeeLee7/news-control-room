@@ -76,6 +76,23 @@ def test_public_events_equal_db_without_changing_cursor(db):
     assert state(db) == before
 
 
+def test_versioned_detail_is_opt_in_and_matches_the_current_body(db):
+    with TestClient(create_app(db)) as client:
+        path = "/events/gdp"
+        original = client.get(path).json()
+        assert "revision" not in original
+        assert client.get(path + "?include_revision=false").json() == original
+        with db.transaction() as c:
+            rev = c.execute("SELECT revision FROM events WHERE id='gdp'").fetchone()[0]
+        current = path + "?include_revision=true"
+        assert client.get(current).json() == {**original, "revision": rev}
+        with db.transaction(write=True) as c:
+            c.execute("UPDATE events SET revision=revision+1, summary_ko='새 설명' WHERE id='gdp'")
+        assert client.get(current).json() == {**original, "revision": rev + 1, "summary_ko": "새 설명"}
+        assert client.get("/events/missing?include_revision=true").status_code == 404
+        assert client.get(path + "?include_revision=bad").status_code == 422
+
+
 def test_hidden_event_still_accessible_by_id(db):
     with db.transaction(write=True) as c:
         c.execute("UPDATE events SET importance=2 WHERE id='gdp'")

@@ -1,0 +1,64 @@
+import { isWebUrl } from './url.js'
+
+// 고른 기업의 티커만 브라우저에 저장한다. 저장이 막혔거나 값이 깨졌어도 화면은 계속 쓸 수 있다.
+const KEY = 'watch-tickers'
+
+export function loadPicked() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEY))
+    return Array.isArray(saved) ? [...new Set(saved.filter((t) => typeof t === 'string'))] : []
+  } catch {
+    return []
+  }
+}
+
+export function savePicked(tickers) {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(tickers))
+  } catch {
+    // 저장하지 못하면 이 탭을 닫을 때까지만 선택이 유지된다.
+  }
+}
+
+export const RELATIONS = { direct: '직접 관련', indirect: '간접 관련' }
+
+// '2023-10-17' → '2023.10.17'
+export const dotDate = (day) => day.replaceAll('-', '.')
+
+export const nameOf = (companies, ticker) => companies.find((c) => c.ticker === ticker)?.name_ko ?? ticker
+
+// '엔비디아' → '엔비디아와', '애플' → '애플과'. 영문과 숫자는 읽는 소리로 받침을 본다. (ASML → 엘 → '과')
+export function withAnd(name) {
+  const last = name.at(-1)
+  const code = last.charCodeAt(0) - 0xac00
+  const hasFinal = code >= 0 && code < 11172 ? code % 28 > 0 : /[lmnr013678]/i.test(last)
+  return name + (hasFinal ? '과' : '와')
+}
+
+const positive = (id) => Number.isSafeInteger(id) && id > 0
+const present = (id) => typeof id === 'string' && id.trim().length > 0
+
+// 사건이 그대로여도 공시를 다시 판정하면 근거가 바뀔 수 있다.
+export function evidenceKey(evidence) {
+  if (!Array.isArray(evidence) || evidence.length !== 2) return null
+  const [event, filing] = evidence
+  if (event?.kind !== 'event' || filing?.kind !== 'filing') return null
+  if (!positive(event.article_id) || !positive(filing.document_version)) return null
+  if (!present(filing.document_id) || !present(filing.part_id)) return null
+  if (!isWebUrl(event.url) || !isWebUrl(filing.url)) return null
+  return JSON.stringify([
+    event.article_id, event.url, filing.document_id, filing.document_version, filing.part_id, filing.url,
+  ])
+}
+
+export const isConfirmed = ({ evidence }) => evidenceKey(evidence) !== null
+
+// 확인되지 않은 연결은 빼고, 뺀 것이 있으면 '일부 확인 중'(partial)으로 바꾼다.
+export function confirmed(result) {
+  const items = result.items
+    .map((card) => ({ ...card, matches: card.matches.filter(isConfirmed) }))
+    .filter((card) => card.matches.length)
+  const dropped = result.items.some((card) => !card.matches.every(isConfirmed))
+  const analysis_status = dropped && result.analysis_status === 'ready' ? 'partial' : result.analysis_status
+  return { ...result, items, analysis_status }
+}

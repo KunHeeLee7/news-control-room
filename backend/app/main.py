@@ -28,6 +28,7 @@ from .schemas import (
     EventLists,
     Health,
     NewsAnswer,
+    VersionedEvent,
 )
 
 # Match the server cursor without silently dropping precision or accepting a naive time.
@@ -167,11 +168,12 @@ def create_app(
         return EventChanges.model_validate(data)
 
     @server.get("/events/{id}", responses={404: {"model": Error}, **errors})
-    def get_event(id: str, request: Request) -> Event:
-        data = request.app.state.db.load_event(id)
+    def get_event(id: str, request: Request, include_revision: bool = False) -> VersionedEvent | Event:
+        db = request.app.state.db
+        data = db.load_event(id, include_revision=True) if include_revision else db.load_event(id)
         if data is None:
             raise HTTPException(status_code=404, detail=NOT_FOUND)
-        return Event.model_validate(data)
+        return (VersionedEvent if include_revision else Event).model_validate(data)
 
     return server
 

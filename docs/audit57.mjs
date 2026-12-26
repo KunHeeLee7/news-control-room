@@ -1,4 +1,4 @@
-// Run on trusted Vite builds only. See 프론트감사-5.7-A.md. All HTTP is simulated.
+// Run on trusted Vite builds only. See 프론트감사-5.7-A.md. Simulated unless --local explicitly selects a demo server.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -7,12 +7,14 @@ import { Script } from 'node:vm'
 import { JSDOM } from 'jsdom'
 
 const [demoDir, apiDir] = process.argv.slice(2)
-const origin = 'http://127.0.0.1:8011'
+const localPort = process.argv[4]==='--local' ? process.argv[5] : null
+if(process.argv.includes('--local')) assert.ok(['8011','8012'].includes(localPort))
+const origin = 'http://127.0.0.1:'+(localPort??'8011')
 const at = '2026-12-26T20:00:00.123456+09:00'
 const later = '2026-12-26T20:01:00.123456+09:00'
 const companies = [{ticker:'NVDA', name_ko:'엔비디아'}, {ticker:'AAPL', name_ko:'애플'}]
 const event = {
-  id:'rule', title_ko:'규정 1판', summary_ko:'본문 1판', published_at:at,
+  id:'rule', revision:1, title_ko:'규정 1판', summary_ko:'본문 1판', published_at:at,
   importance:5, reliability:1, buzz:0.7, place:'hidden', major:false, status:'신규',
   key_label:'요건', key_value:'대상', compare_title:'', compare:[], why_ko:'이유',
   good_ko:'기회', worry_ko:'주의', updates:[], related:[], example_question:null,
@@ -55,7 +57,7 @@ async function test(name,run) {
   }
 }
 async function until(fn, label) {
-  for(let i=0;i<100;i++) {
+  for(let i=0;i<(localPort?400:100);i++) {
     if(fn()) return
     await delay(15)
   }
@@ -92,7 +94,9 @@ function open({demo=false,picks=[],hash='',mock=()=>null}={}) {
     requests.push(row)
     assert.equal(url.origin,origin)
     const tickers=url.searchParams.get('tickers')?.split(',')??[]
-    let result = await mock(path,body,tickers)
+    let result = localPort
+      ? await fetch(input,{...opts,signal:AbortSignal.timeout(6000),redirect:'error'})
+      : await mock(path,body,tickers)
     if (!result) {
       if(path==='/events') result=response(feed)
       if(path==='/events/rule') result=response(event)
@@ -138,10 +142,55 @@ async function watch(mock,picks=['NVDA','AAPL']) {
   const u=open({picks,mock})
   await until(()=>u.one('.list .news'), 'watch')
   await u.click('.list .news h3 button')
-  await until(()=>u.text('.detail').includes('본문'), 'detail')
+  await until(()=>/본문|소식 버전을 확인/.test(u.text('.detail')), 'detail')
   return u
 }
 const tab = n=>'.tabs button:nth-child('+n+')'
+if (localPort) {
+  const port=Number(localPort)
+  const health=await fetch(origin+'/health',{redirect:'error',signal:AbortSignal.timeout(6000)})
+  const state=await health.json()
+  assert.ok(health.ok && state.mode==='demo','Only start a separate demo server')
+  if(port===8012) assert.equal(state.filing_search,'ready')
+  const picks=port===8011?['CHIP','CARS']:['NVDA']
+  const u=open({picks})
+  try {
+   await until(()=>u.one('.list .news'),'card')
+   await u.click('.list .news h3 button')
+   await until(()=>u.one('.detail textarea'),'detail')
+   await u.tick()
+   await until(()=>evidence.some(r=>r.path==='/companies')&&evidence.some(r=>r.path==='/briefings'),'local fixtures')
+   assert.deepEqual(evidence.find(r=>r.path==='/companies').result.map(c=>c.ticker).sort(),[...picks].sort())
+   await u.submit('이 발표가 이 회사와 어떤 관련이 있어?')
+   await until(()=>evidence.some(r=>r.path==='/ask'),'reply')
+   await until(()=>!u.one('.detail button[aria-label="보내기"]').disabled,'rendered')
+   console.log(port,evidence.map(r=>[r.method,r.path,r.status].join(' ')).join(', '))
+   const get=p=>evidence.find(r=>r.path===p)?.result
+   const cards=get('/briefings').items
+   assert.equal(cards.length,1)
+   const c=cards[0], a=get('/ask')
+   assert.deepEqual(c.matches.map(m=>m.ticker).sort(),[...picks].sort())
+   const detail=get('/events/'+c.event_id)
+   assert.equal(detail.id,c.event_id)
+   assert.equal(detail.revision,c.revision)
+   assert.ok(u.text('.detail').includes(detail.summary_ko))
+   assert.ok(!u.text('.detail').includes('소식 버전을 확인'))
+   assert.ok(get('/events/new').checked_at)
+   assert.equal(evidence.find(r=>r.path==='/events/new').query,'?since='+encodeURIComponent(get('/events').checked_at))
+   assert.equal(get('/companies').length,picks.length)
+   assert.ok(evidence.every(r=>r.status===200))
+   assert.ok(c.matches.every(m=>m.evidence.length===2))
+   assert.ok(a.event_id===c.event_id && a.revision===c.revision && a.answer_status==='answered')
+   assert.equal(a.ticker,c.matches[0].ticker)
+   assert.deepEqual(a.evidence,c.matches[0].evidence)
+   assert.ok(u.text('.talk').includes(a.answer))
+   assert.ok(u.all('.detail .links a').length>=2)
+   console.log(c.event_id,c.revision,a.ticker,a.evidence[1].part_id,'matched, no sample banner')
+   assert.ok(!u.text('.brand').includes('예시'))
+  } finally { u.close() }
+  process.exit(0)
+}
+
 await test('T03 demo marker, zero API requests',async()=>{
   const u=open({demo:true})
   await until(()=>u.one('.list .news'),'demo')
@@ -274,9 +323,11 @@ await test('T12 reject stale version reply',async()=>{
 })
 await test('R1 old and new versions must not appear together',async()=>{
   const u=await watch(p=>p==='/events/rule'?
-    response({...event, title_ko:'규정 2판',summary_ko:'본문 2판',status:'후속'}):null)
+    response({...event, revision:2, title_ko:'규정 2판',summary_ko:'본문 2판',status:'후속'}):null)
   assert.ok(!(u.text('.detail').includes('NVDA 이유 1')&&u.text('.detail').includes('본문 2판')),
     'mixed: old evidence/heading and newer body')
+  assert.ok(u.text('.detail').includes('소식 버전을 확인'))
+  assert.equal(u.requests.find(r=>r.path==='/events/rule').query,'?include_revision=true')
 })
 await test('R2 discard delayed answer after changing company and returning',async()=>{
   const slow=deferred()
@@ -313,6 +364,9 @@ await test('R4 pending watchlist can recover in place',async()=>{
   await u.tick()
   const retry=u.all('.list button').find(b=>b.textContent==='다시 시도')
   assert.ok(u.count('/briefings')>1||retry,'after 2 polls: briefings='+u.count('/briefings')+', retry='+!!retry)
+  if(retry) retry.click()
+  await until(()=>u.text('.list').includes('NVDA 이유'),'pending recovered')
+  assert.equal(u.count('/briefings'),2)
 })
 await test('R5 distinguish HTTP/network failure from filing outage',async()=>{
   const u=open({picks:['NVDA'],mock:p=>p==='/briefings'?response({detail:'서버 오류'},503):null})
@@ -334,6 +388,120 @@ await test('R7 deselect while opening a company-only card',async()=>{
   await until(()=>u.text('.list').includes('일반 기사'),'home')
   assert.ok(!u.one('main.on')&&!u.one('.detail'))
 })
+await test('C2 delayed reply even after returning to NVDA',async()=>{
+  const slow=deferred()
+  const u=await watch((p,b)=>p==='/ask'&&b.question==='이전'?slow.promise:null)
+  await u.submit('이전')
+  await u.click(tab(2));await u.click(tab(1))
+  await u.submit('현재')
+  await until(()=>u.text('.talk').includes('NVDA 응답'),'current')
+  slow.resolve(response({...answer('NVDA'),answer:'늦은 답'}))
+  await delay(60)
+  assert.ok(!u.text('.talk').includes('늦은 답'))
+  await u.submit('이어서')
+  assert.deepEqual(u.asks().at(-1).history,[{question:'현재',answer:'NVDA 응답'}])
+})
+await test('C2 different event and back, no history or draft',async()=>{
+  const u=await watch()
+  await u.submit('이전')
+  await until(()=>u.text('.talk').includes('NVDA 응답'),'answered')
+  await u.type('쓰던 질문')
+  u.w.location.hash='home/feed'
+  await until(()=>u.text('.detail').includes('일반 기사'),'other event')
+  u.w.location.hash='watch/rule'
+  await until(()=>u.text('.detail').includes('NVDA 이유'),'return')
+  assert.equal(u.one('.detail textarea').value,'')
+  assert.ok(!u.text('.talk').includes('NVDA 응답'))
+})
+await test('C2 revision refresh clears draft and old turn',async()=>{
+  let rev=1
+  const u=await watch((p,b,ts)=>{
+    if(p==='/briefings') return response(cards(ts,rev))
+    if(p==='/events/rule') return response({...event,revision:rev,title_ko:'규정 '+rev+'판'})
+    if(p==='/ask') return response(answer('NVDA',rev))
+  })
+  await u.submit('첫 질문')
+  await until(()=>u.text('.talk').includes('NVDA 응답'),'first')
+  rev=2
+  await u.submit('버전 변경')
+  await until(()=>u.text('.talk').includes('소식 새로 불러오기'),'stale')
+  await u.type('이전 초안')
+  await u.click('.talk button')
+  await until(()=>u.text('.detail').includes('NVDA 이유 2'),'new revision')
+  assert.equal(u.one('.detail textarea').value,'')
+  await u.submit('새 질문')
+  assert.deepEqual(u.asks().at(-1).history,[])
+})
+await test('C3 server, offline, filing and recovery without leaving watch',async()=>{
+  let attempt=0
+  const u=open({picks:['NVDA'],mock:p=>{
+    if(p!=='/briefings') return
+    if(++attempt===1) return response({detail:'장애'},503)
+    if(attempt===2) throw Error('offline')
+    if(attempt===3) return response({checked_at:at,analysis_status:'unavailable',items:[]})
+  }})
+  for(const msg of ['서버에서','네트워크','공시를 확인할 수 없어요']){
+    await until(()=>u.text('.list').includes(msg),msg)
+    u.all('.list button').find(b=>b.textContent==='다시 시도').click()
+  }
+  await until(()=>u.text('.list').includes('NVDA 이유'),'recovery')
+  assert.equal(u.count('/briefings'),4)
+  assert.equal(u.count('/events'),1)
+  u.w.location.hash='home'
+  await until(()=>u.text('.list').includes('일반 기사'),'general feed preserved')
+})
+await test('C4 older, missing or wrong identity held, matching detail recovers',async()=>{
+  let attempt=0
+  const u=await watch((p,_,ts)=>{
+    if(p==='/briefings') return response(cards(ts,2))
+    if(p==='/events/rule') {
+      attempt++
+      return response({...event,revision:[1,undefined,2,2][attempt-1],
+        id:attempt===3?'other':'rule',summary_ko:attempt===4?'일치한 본문':'숨길 본문'})
+    }
+  })
+  for(let i=1;i<=3;i++){
+    await until(()=>attempt===i&&u.text('.detail').includes('소식 버전을 확인'),'unverified')
+    assert.ok(!u.text('.detail').includes('숨길 본문'))
+    u.all('.detail button').find(b=>b.textContent==='소식 새로 불러오기').click()
+    await delay(60)
+  }
+  await until(()=>u.text('.detail').includes('일치한 본문'),'recovered')
+})
+await test('C5 source change: suppress result, reload pair, start clean',async()=>{
+  let changed=false
+  const u=await watch((path,b,ts)=>{
+    if(path==='/briefings' && changed) {
+      const fresh=cards(ts)
+      fresh.items[0].matches[0].evidence[1].part_id='risk-9'
+      fresh.items[0].matches[0].reason_ko='새 근거'
+      return response(fresh)
+    }
+    if(path==='/ask' && changed){
+      const next=answer('NVDA')
+      next.answer='새 문단 답변'
+      next.evidence[1].part_id='risk-9'
+      return response(next)
+    }
+  })
+  await u.submit('이전 근거')
+  await until(()=>u.text('.talk').includes('NVDA 응답'),'first')
+  changed=true
+  await u.submit('근거 변경')
+  await until(()=>u.text('.talk').includes('근거가 달라요'),'hold')
+  assert.ok(!u.text('.talk').includes('새 문단 답변'))
+  await u.type('지난 근거의 초안')
+  await u.click('.talk button')
+  await until(()=>u.text('.detail').includes('새 근거'),'updated card')
+  assert.equal(u.one('.detail textarea').value,'')
+  assert.ok(!u.text('.talk').includes('NVDA 응답'))
+  await u.submit('재확인')
+  await until(()=>u.text('.talk').includes('새 문단 답변'),'new answer')
+  assert.deepEqual(u.asks().at(-1).history,[])
+})
+const baseline=tests.filter(t=>/^[TR]/.test(t.name))
+assert.equal(baseline.length,20)
+console.log('Baseline',baseline.filter(t=>t.ok).length,'/ 20')
 for(const t of tests) console.log(t.ok?'PASS':'FAIL',t.name,t.error??'')
 const failed=tests.filter(t=>!t.ok)
 console.log(JSON.stringify({total:tests.length,passed:tests.length-failed.length,failed:failed.length}))
