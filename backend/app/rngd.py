@@ -120,7 +120,13 @@ class RngdClient:
         *,
         db: storage.Database | None = None,
         transport: httpx.BaseTransport | None = None,
+        recovery_match_id: int | None = None,
     ):
+        if recovery_match_id is not None and (
+            type(recovery_match_id) is not int or recovery_match_id < 1 or settings.max_retries
+        ):
+            raise ValueError("Recovery requires a match ID and disabled HTTP retries")
+        self._recovery_match_id = recovery_match_id
         self._db = db
         self.settings = settings
         self._transport = transport
@@ -157,11 +163,19 @@ class RngdClient:
     def _reserve(self, task: str, model: str, attempt: int) -> str:
         cfg = self.settings
         request = {"model": model, "task": task if attempt == 0 else f"{task}.retry{attempt}"}
+        limits = {}
+        if self._recovery_match_id is not None:
+            request["task"] = f"{task}.recovery.{self._recovery_match_id}"
+            if task == "embed":
+                # One query starts one recovery. Leave room for generation, which reserves separately.
+                limits = {"minimum_remaining": 2, "task_limit": 2}
         # DB가 쓰기 잠금을 얻은 시각에도 같은 구간인지 검사한다.
         for _ in range(2):
             start, end = cfg.window(storage.time_of())
             try:
-                request_id = self._db.reserve_call(cfg.quota_scope, start, end, cfg.daily_limit, request)
+                request_id = self._db.reserve_call(
+                    cfg.quota_scope, start, end, cfg.daily_limit, request, **limits
+                )
             except ValueError:
                 # 초기화 경계를 넘긴 경우에만 구간을 다시 계산한다.
                 if cfg.window(storage.time_of()) == (start, end):

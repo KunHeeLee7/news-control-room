@@ -633,7 +633,9 @@ class Database:
                 source, label = row["publisher"], row["title"]
             return {"source": source, "label": label, "url": row["url"]}
 
-    def reserve_call(self, scope, start, end, limit, request, *, now=None):
+    def reserve_call(
+        self, scope, start, end, limit, request, *, now=None, minimum_remaining=1, task_limit=None
+    ):
         """One shared database per actual quota scope. Reserve before calling the model."""
         with self.transaction(True) as c:
             at = stamp(now)
@@ -644,8 +646,21 @@ class Database:
                               AND started_at>=? AND started_at<?""",
                 (scope, stamp(start), stamp(end)),
             ).fetchone()[0]
-            if used >= limit:
+            if type(minimum_remaining) is not int or minimum_remaining < 1:
+                raise ValueError("Invalid minimum remaining calls")
+            if limit - used < minimum_remaining:
                 return None
+            # Check and reserve under the same write lock. Even unfinished sends count.
+            if task_limit is not None:
+                if type(task_limit) is not int or task_limit < 1:
+                    raise ValueError("Invalid task limit")
+                prior = c.execute(
+                    """SELECT count(*) FROM model_calls WHERE quota_scope=? AND task=?
+                       AND started_at>=? AND started_at<?""",
+                    (scope, request["task"], stamp(start), stamp(end)),
+                ).fetchone()[0]
+                if prior >= task_limit:
+                    return None
             request_id = uuid4().hex
             c.execute(
                 """INSERT INTO model_calls(request_id,quota_scope,article_id,model,task,started_at)

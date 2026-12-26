@@ -30,7 +30,9 @@ class _Plan:
     judged_at: str | None
 
 
-def _plan(c, key: Key, retry_unresolved: bool) -> _Plan | None:
+def _plan(
+    c, key: Key, retry_unresolved: bool, *, failed_at: tuple[int, str | None] | None = None
+) -> _Plan | None:
     if not c.execute("SELECT 1 FROM events WHERE id=? AND revision=?", key[:2]).fetchone():
         return None
     prior = c.execute(
@@ -38,6 +40,10 @@ def _plan(c, key: Key, retry_unresolved: bool) -> _Plan | None:
            WHERE event_id=? AND revision=? AND company_id=?""",
         key,
     ).fetchone()
+    if failed_at is not None and (
+        not prior or prior["state"] != "failed" or (prior["match_id"], prior["judged_at"]) != failed_at
+    ):
+        return None
     if prior and prior["state"] in ("held", "failed") and not retry_unresolved:
         return None
     if prior and prior["relation"] == "unrelated":

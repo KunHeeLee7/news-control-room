@@ -112,12 +112,51 @@ for target in correction_targets(db, company_id, document_id, document_version):
 | 기사 링크만 추가 | 버전이 유지되어 기존 결과를 사용한다. 무관·보류·실패도 조회 때 다시 분석하지 않는다. |
 | 후속 카드 발행 | 이전 기록은 이력으로 보관하되 현재 카드에서는 제외한다. 뒤늦은 예전 결과도 저장하지 않는다. |
 | 정정본 등록 | 현재 카드 중 이 문서의 이전 판본을 인용하고 사건 당시 정정본이 유효했던 판정만 다시 검토한다. 여러 문단을 인용해도 한 번이다. 판정과 근거는 한 트랜잭션으로 교체한다. |
-| 보류·실패 후 재시도 | 자료가 보완되거나 장애가 해결되면 분석 담당자가 해당 키에 `retry_unresolved=True`를 지정한다. 무관은 그대로 유지한다. |
+| 보류·실패 후 재시도 | 자료 보완 후 보류 건은 기존 `retry_unresolved=True`로 처리한다. 실패 건은 아래에서 최신 실패 목록을 조회한 뒤 한 건씩 선택한다. 무관은 그대로 유지한다. |
 
 생성 중 카드·유효 공시·기존 판정이 바뀌면 계산한 결과를 버리고 현재 표시 가능한 결과만 반환한다. 결과가 없는 최신 키는 다음 작업에서 다시 요청한다. 자동 예약·재시도는 제공하지 않는다. 여러 프로세스에서 동시에 시작한 모델 호출은 중복될 수 있다. SQLite 쓰기 직전 다시 확인해 먼저 확정된 판정을 보호한다.
 
 ```powershell
 uv run --frozen pytest -q tests/test_match_jobs.py
+```
+
+### 실패한 기업 판정 복구
+
+예를 들어 공시 v2를 반영하다가 모델 호출이 실패하면, v1의 근거는 숨겨지고 판정에 `failed`가 남는다. `correction_targets`는 이전 근거를 인용한 판정을 찾기 때문에 이미 실패한 건은 여기서 빠진다. [복구 작업](app/match_recovery.py)은 현재 사건 버전의 실패 판정에서 직접 찾는다. [재현 시험](tests/test_match_recovery.py)과 [감사 기록](../docs/개발기록.md#작업-f-검증)을 참고한다.
+
+**1. 조회** — 기존 분석 작업자의 `db`에서 호출한다. 이 단계는 모델을 부르거나 Chroma를 열지 않는다. 첫 분석 실패도 포함되므로 정정 실패 여부는 담당자가 작업 기록과 대조한다.
+
+```python
+from app.match_recovery import failed_targets, retry_failed
+
+rows = failed_targets(db, company_id="nvda", limit=50)
+for row in rows:
+    print(row.match_id, row.key, row.judged_at)
+# 다음 페이지를 보려면 마지막 match_id를 after_id로 지정한다.
+```
+
+**2. 한 건 복구** — 장애가 해소되고 사건 시점에 유효한 정정본의 색인이 준비된 뒤 실행한다. `index`는 같은 DB의 공시 전용 `FilingIndex`, `settings`는 해당 임베딩 모델과 차원에 맞는 `RngdSettings`다. 아래 호출은 실제 설정을 쓰면 외부 요청이 발생한다. 목록의 `selected_id`를 담당자가 직접 고른다.
+
+```python
+def recover_selected(db, rows, selected_id, index, settings):
+    target = next(row for row in rows if row.match_id == selected_id)
+    return retry_failed(db, target, index=index, settings=settings)
+```
+
+| 반환 상태 | 의미와 다음 확인 |
+|---|---|
+| `done` | `relation`이 직접·간접이면 최신 검증 근거를 저장한다. 무관이면 근거를 남기지 않는다. |
+| `held` | 근거 부족으로 보류한다. 실패 목록에서는 제외한다. |
+| `stale` | 선택한 실패가 이미 변경됐거나 실행 도중 사건·공시가 바뀌었다. 이전 결과를 덮어쓰지 않는다. 다시 조회한다. |
+| `limited` | 공유 호출 한도나 이 판정의 재시도 제한에 걸렸다. 이미 전송한 요청은 사용량에 남는다. |
+| `failed` | 공시 미준비, 조회 실패, 모델 장애 또는 응답 검증 실패다. 이전 근거를 노출하지 않는다. 재실행 전에 원인을 확인한다. |
+
+**한도와 운영 범위** — 이 복구 함수는 한 번에 한 건을 처리한다. 질의 임베딩 1회와 생성 1회까지 허용하고 HTTP 자동 재시도는 끈다. `model_calls`에 `embed.recovery.<match_id>`, `generate.recovery.<match_id>`로 실제 시도를 기록한다. 같은 DB·한도 그룹·한도 구간에서 동일 판정은 임베딩 예약 최대 2건이다. 실패·전송 결과 미확인도 포함한다. 잔여 2회 미만이면 시작하지 않는다. 두 자리를 미리 차감하지 않으므로 도중에 다른 호출이 남은 한도를 쓰면 생성 전에 중단할 수 있다.
+
+기존 `ensure_match(..., retry_unresolved=True)`는 개발용 재판정 경로이며 F의 횟수 제한을 적용하지 않는다. 실패 복구 자동 반복에 쓰지 않는다. 시연은 기존처럼 분석 프로세스 하나를 사용한다. 같은 프로세스에서 동시에 고른 동일 실패는 키 잠금과 판정 시각으로 다시 확인한다. 별도 프로세스끼리는 중복 전송될 수 있지만 한도는 같은 DB 안에서 함께 계산한다. 운영자용 Python 함수만 제공하며 HTTP 복구 경로나 주기 실행은 추가하지 않는다.
+
+```powershell
+uv run --frozen pytest -q tests/test_match_recovery.py
 ```
 
 ## 공시 전용 검색
