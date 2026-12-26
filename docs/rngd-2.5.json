@@ -1,0 +1,847 @@
+{
+  "stage": "2.5",
+  "baseline": "7b7ed38",
+  "status": "suite_passed_approved",
+  "observation": "2026-12-26 KST",
+  "endpoint": "RNGD",
+  "requested_models": [
+    "furiosa-ai/Qwen3-Embedding-8B",
+    "furiosa-ai/gemma-4-31B-it-FP8-block"
+  ],
+  "corpus": {
+    "id": "nvda-fy23",
+    "version": 1,
+    "paragraphs": 289,
+    "sha256": "50948a83054db396f59339e6d3ed44b447ecc98805122801def34d64382cff32"
+  },
+  "dimension": 4096,
+  "batch_size": 16,
+  "query": "미국, 첨단 반도체 수출 통제 기준 변경 미국이 중국 등으로 수출하는 첨단 반도체의 통제 기준을 변경한다고 발표했다.",
+  "event_at": "2023-10-17T14:00:00Z",
+  "expected_top5_member": "risk-151",
+  "expected_relation": "indirect",
+  "top5": [
+    "risk-151",
+    "business-65",
+    "risk-150",
+    "risk-153",
+    "risk-93"
+  ],
+  "target_rank": 1,
+  "judgment": {
+    "event_id": "export-rule-20231017",
+    "revision": 1,
+    "company_id": "nvda",
+    "state": "done",
+    "relation": "indirect",
+    "reason_ko": "미국의 첨단 반도체 수출 통제 기준 변경 사건에 대해 공시에서 A100, H100 등 구체적인 제품군과 중국 대상 수출 제한 및 라이선스 요구 사항이 명시되어 연결됩니다.",
+    "unknown_ko": "이번 기준 변경이 기존에 출시된 A800 등 대체 제품에도 영향을 주는지 알 수 없습니다.",
+    "evidence_pairs": [
+      {
+        "article_id": 1,
+        "document_id": "nvda-fy23",
+        "document_version": 1,
+        "part_id": "risk-151"
+      },
+      {
+        "article_id": 1,
+        "document_id": "nvda-fy23",
+        "document_version": 1,
+        "part_id": "business-65"
+      },
+      {
+        "article_id": 1,
+        "document_id": "nvda-fy23",
+        "document_version": 1,
+        "part_id": "risk-153"
+      }
+    ]
+  },
+  "initial_attempt": {
+    "requests": [
+      {
+        "started_at_utc": "2026-12-26T11:53:54.297176Z",
+        "task": "generate",
+        "model": "furiosa-ai/gemma-4-31B-it-FP8-block",
+        "elapsed_ms": 7750,
+        "outcome": "ok",
+        "error_code": null,
+        "phase": "smoke_generation"
+      },
+      {
+        "started_at_utc": "2026-12-26T11:54:02.360075Z",
+        "task": "embed",
+        "model": "furiosa-ai/Qwen3-Embedding-8B",
+        "elapsed_ms": 3750,
+        "outcome": "ok",
+        "error_code": null,
+        "phase": "smoke_embedding"
+      },
+      {
+        "started_at_utc": "2026-12-26T12:03:44.213261Z",
+        "task": "embed",
+        "model": "furiosa-ai/Qwen3-Embedding-8B",
+        "elapsed_ms": 7500,
+        "outcome": "ok",
+        "error_code": null,
+        "phase": "index_01"
+      },
+      {
+        "started_at_utc": "2026-12-26T12:03:52.303616Z",
+        "task": "embed",
+        "model": "furiosa-ai/Qwen3-Embedding-8B",
+        "elapsed_ms": null,
+        "outcome": "started",
+        "error_code": null,
+        "phase": "index_02"
+      }
+    ],
+    "interruption": "network_policy_blocked; second batch delivery unconfirmed",
+    "stored": {
+      "verified": 16,
+      "remaining": 273,
+      "next": "business-17",
+      "min_norm": 0.9999999964752574,
+      "max_norm": 1.0000000556572608
+    }
+  },
+  "stored": {
+    "verified": 289,
+    "remaining": 0,
+    "next": null,
+    "min_norm": 0.999999993969305,
+    "max_norm": 1.0000000614043363
+  },
+  "resume": {
+    "utc": "2026-12-26T12:13:26.720601+00:00",
+    "mode": "live",
+    "before": {
+      "verified": 16,
+      "remaining": 273,
+      "next": "business-17",
+      "min_norm": 0.9999999964752574,
+      "max_norm": 1.0000000556572608
+    },
+    "added": 273,
+    "requests": [
+      {
+        "task": "paragraphs",
+        "inputs": 16,
+        "status": "ok",
+        "ms": 906
+      },
+      {
+        "task": "paragraphs",
+        "inputs": 16,
+        "status": "ok",
+        "ms": 734
+      },
+      {
+        "task": "paragraphs",
+        "inputs": 16,
+        "status": "ok",
+        "ms": 703
+      },
+      {
+        "task": "paragraphs",
+        "inputs": 16,
+        "status": "ok",
+        "ms": 734
+      },
+      {
+        "task": "paragraphs",
+        "inputs": 16,
+        "status": "ok",
+        "ms": 625
+      },
+      {
+        "task": "paragraphs",
+        "inputs": 16,
+        "status": "ok",
+        "ms": 734
+      },
+      {
+        "task": "paragraphs",
+        "inputs": 16,
+        "status": "ok",
+        "ms": 641
+      },
+      {
+        "task": "paragraphs",
+        "inputs": 16,
+        "status": "ok",
+        "ms": 719
+      },
+      {
+        "task": "paragraphs",
+        "inputs": 16,
+        "status": "ok",
+        "ms": 766
+      },
+      {
+        "task": "paragraphs",
+        "inputs": 16,
+        "status": "ok",
+        "ms": 703
+      },
+      {
+        "task": "paragraphs",
+        "inputs": 16,
+        "status": "ok",
+        "ms": 687
+      },
+      {
+        "task": "paragraphs",
+        "inputs": 16,
+        "status": "ok",
+        "ms": 703
+      },
+      {
+        "task": "paragraphs",
+        "inputs": 16,
+        "status": "ok",
+        "ms": 750
+      },
+      {
+        "task": "paragraphs",
+        "inputs": 16,
+        "status": "ok",
+        "ms": 703
+      },
+      {
+        "task": "paragraphs",
+        "inputs": 16,
+        "status": "ok",
+        "ms": 782
+      },
+      {
+        "task": "paragraphs",
+        "inputs": 16,
+        "status": "ok",
+        "ms": 718
+      },
+      {
+        "task": "paragraphs",
+        "inputs": 16,
+        "status": "ok",
+        "ms": 812
+      },
+      {
+        "task": "paragraphs",
+        "inputs": 1,
+        "status": "ok",
+        "ms": 375
+      },
+      {
+        "task": "query",
+        "inputs": 1,
+        "status": "ok",
+        "ms": 359
+      },
+      {
+        "task": "generate",
+        "inputs": 1,
+        "status": "ok",
+        "ms": 3516
+      }
+    ],
+    "search_ms": 47.0,
+    "after_search": 289,
+    "review_required": true,
+    "target_cited": false,
+    "report_sha256": "9732ac90d411aa0f769c4c56bb74fca676aa0fd7bbd1ac8407deda7dd56cc74b",
+    "prompt_version": 1,
+    "rejection_code": null,
+    "expected_relation_matched": false,
+    "requests_ms": 16670,
+    "judgment": {
+      "event_id": "export-rule-20231017",
+      "revision": 1,
+      "company_id": "nvda",
+      "state": "failed",
+      "relation": null,
+      "reason_ko": null,
+      "unknown_ko": null,
+      "evidence_pairs": []
+    }
+  },
+  "retest": {
+    "utc": "2026-12-26T12:21:23.353534+00:00",
+    "mode": "live",
+    "prompt_version": 2,
+    "before": {
+      "verified": 289,
+      "remaining": 0,
+      "next": null,
+      "min_norm": 0.999999993969305,
+      "max_norm": 1.0000000614043363
+    },
+    "added": 0,
+    "reopened": {
+      "verified": 289,
+      "remaining": 0,
+      "next": null,
+      "min_norm": 0.999999993969305,
+      "max_norm": 1.0000000614043363
+    },
+    "requests": [
+      {
+        "task": "query",
+        "inputs": 1,
+        "status": "ok",
+        "ms": 516
+      },
+      {
+        "task": "generate",
+        "inputs": 1,
+        "status": "ok",
+        "ms": 3390
+      }
+    ],
+    "search_ms": 47.0,
+    "after_search": 289,
+    "top5": [
+      "risk-151",
+      "business-65",
+      "risk-150",
+      "risk-153",
+      "risk-93"
+    ],
+    "target_rank": 1,
+    "target_cited": true,
+    "review_required": true,
+    "report_sha256": "3d1a982da9d7535f24a9ec100a3332b69ec1a90a53629b5aa48508b9764fd57c",
+    "expected_relation_matched": false,
+    "requests_ms": 3906,
+    "judgment": {
+      "event_id": "export-rule-20231017",
+      "revision": 1,
+      "company_id": "nvda",
+      "state": "done",
+      "relation": "direct",
+      "reason_ko": "미국 정부의 반도체 수출 통제 조치가 엔비디아의 A100, H100 등 특정 통합 회로와 시스템 수출에 직접적인 영향을 미친다고 명시되어 있습니다.",
+      "unknown_ko": "제시된 공시 자료는 2023년 2월 작성되어 2023년 10월의 구체적인 기준 변경 내용을 포함하고 있지 않습니다.",
+      "evidence_pairs": [
+        {
+          "article_id": 1,
+          "document_id": "nvda-fy23",
+          "document_version": 1,
+          "part_id": "risk-151"
+        },
+        {
+          "article_id": 1,
+          "document_id": "nvda-fy23",
+          "document_version": 1,
+          "part_id": "business-65"
+        },
+        {
+          "article_id": 1,
+          "document_id": "nvda-fy23",
+          "document_version": 1,
+          "part_id": "risk-153"
+        }
+      ]
+    },
+    "review": {
+      "relevance_correct": true,
+      "classification_correct": false,
+      "citation_ranks": [
+        1,
+        2,
+        4
+      ],
+      "included_in_evaluation": false
+    }
+  },
+  "suites": [
+    {
+      "utc": "2026-12-26T12:30:24.095786+00:00",
+      "mode": "live",
+      "prompt_version": 3,
+      "cases": [
+        {
+          "event": "license-notice-20231017",
+          "query": "엔비디아, 중국 수출용 A100·H100 허가 절차 안내 엔비디아가 중국 고객에게 A100과 H100이 들어간 시스템의 수출 허가 절차를 안내했다.",
+          "expected_label": "direct",
+          "target": "risk-151",
+          "requests": [
+            {
+              "task": "query",
+              "inputs": 1,
+              "status": "ok",
+              "ms": 578
+            },
+            {
+              "task": "generate",
+              "inputs": 1,
+              "status": "ok",
+              "ms": 2000
+            }
+          ],
+          "prompt_version": 3,
+          "search_ms": 47.0,
+          "after_search": 289,
+          "top5": [
+            "risk-151",
+            "risk-153",
+            "business-65",
+            "business-21",
+            "business-45"
+          ],
+          "target_rank": 1,
+          "rejection_code": "markdown_fence",
+          "judgment": {
+            "event_id": "license-notice-20231017",
+            "revision": 1,
+            "company_id": "nvda",
+            "state": "failed",
+            "relation": null,
+            "reason_ko": null,
+            "unknown_ko": null,
+            "evidence_pairs": []
+          },
+          "expected_relation": false,
+          "review_required": true,
+          "target_cited": false,
+          "passed": false
+        },
+        {
+          "event": "export-rule-20231017",
+          "query": "미국, 첨단 반도체 수출 통제 기준 변경 미국이 중국 등으로 수출하는 첨단 반도체의 통제 기준을 변경한다고 발표했다.",
+          "expected_label": "indirect",
+          "target": "risk-151",
+          "requests": [
+            {
+              "task": "query",
+              "inputs": 1,
+              "status": "ok",
+              "ms": 406
+            },
+            {
+              "task": "generate",
+              "inputs": 1,
+              "status": "ok",
+              "ms": 2140
+            }
+          ],
+          "prompt_version": 3,
+          "search_ms": 31.0,
+          "after_search": 289,
+          "top5": [
+            "risk-151",
+            "business-65",
+            "risk-150",
+            "risk-153",
+            "risk-93"
+          ],
+          "target_rank": 1,
+          "rejection_code": "markdown_fence",
+          "judgment": {
+            "event_id": "export-rule-20231017",
+            "revision": 1,
+            "company_id": "nvda",
+            "state": "failed",
+            "relation": null,
+            "reason_ko": null,
+            "unknown_ko": null,
+            "evidence_pairs": []
+          },
+          "expected_relation": false,
+          "review_required": true,
+          "target_cited": false,
+          "passed": false
+        },
+        {
+          "event": "lunch-hours-20231017",
+          "query": "새봄반도체, 본사 구내식당 점심시간 변경 새봄반도체가 본사 직원 전용 구내식당의 점심 배식 시간을 30분 연장했다.",
+          "expected_label": "unrelated",
+          "target": null,
+          "requests": [
+            {
+              "task": "query",
+              "inputs": 1,
+              "status": "ok",
+              "ms": 391
+            },
+            {
+              "task": "generate",
+              "inputs": 1,
+              "status": "ok",
+              "ms": 1734
+            }
+          ],
+          "prompt_version": 3,
+          "search_ms": 31.0,
+          "after_search": 289,
+          "top5": [
+            "business-101",
+            "business-97",
+            "risk-135",
+            "risk-73",
+            "risk-50"
+          ],
+          "target_rank": null,
+          "rejection_code": "markdown_fence",
+          "judgment": {
+            "event_id": "lunch-hours-20231017",
+            "revision": 1,
+            "company_id": "nvda",
+            "state": "failed",
+            "relation": null,
+            "reason_ko": null,
+            "unknown_ko": null,
+            "evidence_pairs": []
+          },
+          "expected_relation": false,
+          "review_required": true,
+          "target_cited": false,
+          "passed": false
+        }
+      ],
+      "passed": false,
+      "report_sha256": "cea3977884e861aaa1df19097c685e7afd1f7c976453e21f7ace0342e6c300d7",
+      "index_size": 289,
+      "included_in_evaluation": false
+    },
+    {
+      "utc": "2026-12-26T12:33:54.445702+00:00",
+      "mode": "live",
+      "prompt_version": 4,
+      "cases": [
+        {
+          "event": "license-notice-20231017",
+          "query": "엔비디아, 중국 수출용 A100·H100 허가 절차 안내 엔비디아가 중국 고객에게 A100과 H100이 들어간 시스템의 수출 허가 절차를 안내했다.",
+          "expected_label": "direct",
+          "target": "risk-151",
+          "requests": [
+            {
+              "task": "query",
+              "inputs": 1,
+              "status": "ok",
+              "ms": 516
+            },
+            {
+              "task": "generate",
+              "inputs": 1,
+              "status": "ok",
+              "ms": 1937
+            }
+          ],
+          "prompt_version": 4,
+          "search_ms": 47.0,
+          "after_search": 289,
+          "top5": [
+            "risk-151",
+            "risk-153",
+            "business-65",
+            "business-21",
+            "business-45"
+          ],
+          "target_rank": 1,
+          "rejection_code": "invalid_unknown_ko",
+          "judgment": {
+            "event_id": "license-notice-20231017",
+            "revision": 1,
+            "company_id": "nvda",
+            "state": "failed",
+            "relation": null,
+            "reason_ko": null,
+            "unknown_ko": null,
+            "evidence_pairs": []
+          },
+          "expected_relation": false,
+          "review_required": true,
+          "target_cited": false,
+          "passed": false
+        },
+        {
+          "event": "export-rule-20231017",
+          "query": "미국, 첨단 반도체 수출 통제 기준 변경 미국이 중국 등으로 수출하는 첨단 반도체의 통제 기준을 변경한다고 발표했다.",
+          "expected_label": "indirect",
+          "target": "risk-151",
+          "requests": [
+            {
+              "task": "query",
+              "inputs": 1,
+              "status": "ok",
+              "ms": 422
+            },
+            {
+              "task": "generate",
+              "inputs": 1,
+              "status": "ok",
+              "ms": 1891
+            }
+          ],
+          "prompt_version": 4,
+          "search_ms": 31.0,
+          "after_search": 289,
+          "top5": [
+            "risk-151",
+            "business-65",
+            "risk-150",
+            "risk-153",
+            "risk-93"
+          ],
+          "target_rank": 1,
+          "rejection_code": "invalid_unknown_ko",
+          "judgment": {
+            "event_id": "export-rule-20231017",
+            "revision": 1,
+            "company_id": "nvda",
+            "state": "failed",
+            "relation": null,
+            "reason_ko": null,
+            "unknown_ko": null,
+            "evidence_pairs": []
+          },
+          "expected_relation": false,
+          "review_required": true,
+          "target_cited": false,
+          "passed": false
+        },
+        {
+          "event": "lunch-hours-20231017",
+          "query": "새봄반도체, 본사 구내식당 점심시간 변경 새봄반도체가 본사 직원 전용 구내식당의 점심 배식 시간을 30분 연장했다.",
+          "expected_label": "unrelated",
+          "target": null,
+          "requests": [
+            {
+              "task": "query",
+              "inputs": 1,
+              "status": "ok",
+              "ms": 375
+            },
+            {
+              "task": "generate",
+              "inputs": 1,
+              "status": "ok",
+              "ms": 1578
+            }
+          ],
+          "prompt_version": 4,
+          "search_ms": 47.0,
+          "after_search": 289,
+          "top5": [
+            "business-101",
+            "business-97",
+            "risk-135",
+            "risk-73",
+            "risk-50"
+          ],
+          "target_rank": null,
+          "rejection_code": "invalid_unknown_ko",
+          "judgment": {
+            "event_id": "lunch-hours-20231017",
+            "revision": 1,
+            "company_id": "nvda",
+            "state": "failed",
+            "relation": null,
+            "reason_ko": null,
+            "unknown_ko": null,
+            "evidence_pairs": []
+          },
+          "expected_relation": false,
+          "review_required": true,
+          "target_cited": false,
+          "passed": false
+        }
+      ],
+      "passed": false,
+      "report_sha256": "1dcebe3fb58fb64cf676a2b8c6fe4e2d96141ebee52bad897fe33319baf63331",
+      "index_size": 289,
+      "included_in_evaluation": false
+    },
+    {
+      "utc": "2026-12-26T12:36:03.237844+00:00",
+      "mode": "live",
+      "prompt_version": 5,
+      "cases": [
+        {
+          "event": "license-notice-20231017",
+          "query": "엔비디아, 중국 수출용 A100·H100 허가 절차 안내 엔비디아가 중국 고객에게 A100과 H100이 들어간 시스템의 수출 허가 절차를 안내했다.",
+          "expected_label": "direct",
+          "target": "risk-151",
+          "requests": [
+            {
+              "task": "query",
+              "inputs": 1,
+              "status": "ok",
+              "ms": 469
+            },
+            {
+              "task": "generate",
+              "inputs": 1,
+              "status": "ok",
+              "ms": 2141
+            }
+          ],
+          "prompt_version": 5,
+          "search_ms": 31.0,
+          "after_search": 289,
+          "top5": [
+            "risk-151",
+            "risk-153",
+            "business-65",
+            "business-21",
+            "business-45"
+          ],
+          "target_rank": 1,
+          "judgment": {
+            "event_id": "license-notice-20231017",
+            "revision": 1,
+            "company_id": "nvda",
+            "state": "done",
+            "relation": "direct",
+            "reason_ko": "엔비디아가 중국 수출 제한 대상인 A100 및 H100 제품의 수출 허가 절차를 고객에게 안내한 사건입니다.",
+            "unknown_ko": "안내된 수출 허가 절차의 구체적인 내용과 승인 가능 여부를 알 수 없습니다.",
+            "evidence_pairs": [
+              {
+                "article_id": 2,
+                "document_id": "nvda-fy23",
+                "document_version": 1,
+                "part_id": "risk-151"
+              },
+              {
+                "article_id": 2,
+                "document_id": "nvda-fy23",
+                "document_version": 1,
+                "part_id": "risk-153"
+              }
+            ]
+          },
+          "expected_relation": true,
+          "review_required": true,
+          "target_cited": true,
+          "passed": true
+        },
+        {
+          "event": "export-rule-20231017",
+          "query": "미국, 첨단 반도체 수출 통제 기준 변경 미국이 중국 등으로 수출하는 첨단 반도체의 통제 기준을 변경한다고 발표했다.",
+          "expected_label": "indirect",
+          "target": "risk-151",
+          "requests": [
+            {
+              "task": "query",
+              "inputs": 1,
+              "status": "ok",
+              "ms": 391
+            },
+            {
+              "task": "generate",
+              "inputs": 1,
+              "status": "ok",
+              "ms": 2515
+            }
+          ],
+          "prompt_version": 5,
+          "search_ms": 31.0,
+          "after_search": 289,
+          "top5": [
+            "risk-151",
+            "business-65",
+            "risk-150",
+            "risk-153",
+            "risk-93"
+          ],
+          "target_rank": 1,
+          "judgment": {
+            "event_id": "export-rule-20231017",
+            "revision": 1,
+            "company_id": "nvda",
+            "state": "done",
+            "relation": "indirect",
+            "reason_ko": "미국의 첨단 반도체 수출 통제 기준 변경 사건에 대해 공시에서 A100, H100 등 구체적인 제품군과 중국 대상 수출 제한 및 라이선스 요구 사항이 명시되어 연결됩니다.",
+            "unknown_ko": "이번 기준 변경이 기존에 출시된 A800 등 대체 제품에도 영향을 주는지 알 수 없습니다.",
+            "evidence_pairs": [
+              {
+                "article_id": 1,
+                "document_id": "nvda-fy23",
+                "document_version": 1,
+                "part_id": "risk-151"
+              },
+              {
+                "article_id": 1,
+                "document_id": "nvda-fy23",
+                "document_version": 1,
+                "part_id": "business-65"
+              },
+              {
+                "article_id": 1,
+                "document_id": "nvda-fy23",
+                "document_version": 1,
+                "part_id": "risk-153"
+              }
+            ]
+          },
+          "expected_relation": true,
+          "review_required": true,
+          "target_cited": true,
+          "passed": true
+        },
+        {
+          "event": "lunch-hours-20231017",
+          "query": "새봄반도체, 본사 구내식당 점심시간 변경 새봄반도체가 본사 직원 전용 구내식당의 점심 배식 시간을 30분 연장했다.",
+          "expected_label": "unrelated",
+          "target": null,
+          "requests": [
+            {
+              "task": "query",
+              "inputs": 1,
+              "status": "ok",
+              "ms": 469
+            },
+            {
+              "task": "generate",
+              "inputs": 1,
+              "status": "ok",
+              "ms": 2047
+            }
+          ],
+          "prompt_version": 5,
+          "search_ms": 47.0,
+          "after_search": 289,
+          "top5": [
+            "business-101",
+            "business-97",
+            "risk-135",
+            "risk-73",
+            "risk-50"
+          ],
+          "target_rank": null,
+          "judgment": {
+            "event_id": "lunch-hours-20231017",
+            "revision": 1,
+            "company_id": "nvda",
+            "state": "done",
+            "relation": "unrelated",
+            "reason_ko": "뉴스 사건은 새봄반도체의 구내식당 운영 시간 변경에 관한 내용이며 대상 기업인 엔비디아와는 아무런 관련이 없습니다.",
+            "unknown_ko": "제공된 공시 자료에서 새봄반도체와의 사업적 관계 여부를 확인할 수 없습니다.",
+            "evidence_pairs": []
+          },
+          "expected_relation": true,
+          "review_required": true,
+          "target_cited": false,
+          "passed": true
+        }
+      ],
+      "passed": true,
+      "report_sha256": "1181122a87bc4221ce9aecc9e4017c6abd206d422df9635a6bb00cc8ba8219bc",
+      "index_size": 289,
+      "included_in_evaluation": false
+    }
+  ],
+  "summary": {
+    "prompt_version": 5,
+    "suite_cases_passed": 3,
+    "suite_cases_total": 3,
+    "case_query_search_generation_ms": [
+      2641,
+      2937,
+      2563
+    ],
+    "live_requests_v3_to_v5": 18,
+    "included_in_evaluation": false,
+    "primary_case": "export-rule-20231017"
+  }
+}

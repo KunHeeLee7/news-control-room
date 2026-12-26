@@ -42,7 +42,7 @@ class RngdSettings:
     max_retries: int = 1
 
     @classmethod
-    def load(cls) -> "RngdSettings":
+    def load(cls, *, api_key: str | None = None) -> "RngdSettings":
         try:
             values = dotenv_values(ENV_FILE, interpolate=False, encoding="utf-8-sig")
         except (OSError, UnicodeError):
@@ -55,7 +55,9 @@ class RngdSettings:
             return value.strip()
 
         # 키 발급 전에도 나머지 설정 오류를 미리 찾는다.
-        key = (os.environ.get("RNGD_API_KEY", values.get("RNGD_API_KEY")) or "").strip()
+        if api_key is None:
+            api_key = os.environ.get("RNGD_API_KEY", values.get("RNGD_API_KEY"))
+        key = (api_key or "").strip()
         try:
             dim = int(read("RNGD_EMBEDDING_DIM"))
             timeout = float(read("RNGD_TIMEOUT_SECONDS", "30"))
@@ -236,10 +238,47 @@ class RngdClient:
         result = self._request("embeddings", {"model": self.settings.embedding_model, "input": text})
         match result:
             case {"data": [{"embedding": list() as vector}]}:
-                if len(vector) != self.settings.dimension:
-                    raise RngdError("wrong_dimension")
+                return self._embedding(vector)
             case _:
                 raise RngdError("invalid_embedding")
+
+    def embed_batch(self, texts: list[str]) -> list[list[float]]:
+        """Reserve one request and recover input order from OpenAI-compatible indices."""
+        if (
+            not isinstance(texts, list)
+            or not 1 <= len(texts) <= 32
+            or any(not isinstance(t, str) or not t.strip() for t in texts)
+        ):
+            raise RngdError("invalid_batch")
+        inputs = list(texts)
+
+        def send(_: str) -> list[list[float]]:
+            result = self._request(
+                "embeddings", {"model": self.settings.embedding_model, "input": inputs}
+            )
+            rows = result.get("data")
+            if not isinstance(rows, list) or len(rows) != len(inputs):
+                raise RngdError("invalid_batch_response")
+            ordered = {}
+            for row in rows:
+                if not isinstance(row, dict) or type(row.get("index")) is not int:
+                    raise RngdError("invalid_batch_response")
+                i = row["index"]
+                if i in ordered or not 0 <= i < len(inputs):
+                    raise RngdError("invalid_batch_response")
+                vector = self._embedding(row.get("embedding"))
+                if not any(vector):
+                    raise RngdError("invalid_embedding")
+                ordered[i] = vector
+            return [ordered[i] for i in range(len(inputs))]
+
+        return self._run("embed", self.settings.embedding_model, "\n".join(inputs), send)
+
+    def _embedding(self, vector: object) -> list[float]:
+        if not isinstance(vector, list):
+            raise RngdError("invalid_embedding")
+        if len(vector) != self.settings.dimension:
+            raise RngdError("wrong_dimension")
         try:
             if all(type(v) in (int, float) and math.isfinite(v) for v in vector):
                 return [float(v) for v in vector]

@@ -96,8 +96,12 @@ class FilingIndex:
         version: int,
         *,
         embed: Callable[[str], Sequence[float]],
+        embed_batch: Callable[[list[str]], Sequence[Sequence[float]]] | None = None,
+        batch_size: int = 32,
     ) -> int:
         """Write one complete registered version. Return the number of rows written."""
+        if type(batch_size) is not int or not 1 <= batch_size <= 32:
+            raise ValueError("Expected batch size 1..32")
         parts = load_version(self.db, version, company_id=company_id, document_id=document_id)
         ids = [_id(p) for p in parts]
         present = self.collection.get(ids=ids, include=["documents", "metadatas"])
@@ -131,12 +135,13 @@ class FilingIndex:
             for text, vector in zip(previous["documents"], previous["embeddings"], strict=True):
                 cache[text] = self._vector(vector.tolist())
         # Keep completed batches if the provider stops mid-filing. Search requires every ID.
-        for batch in batched(pending, 32):
-            vectors = []
-            for _, p in batch:
-                if p.text not in cache:
-                    cache[p.text] = self._vector(embed(p.text))
-                vectors.append(cache[p.text])
+        for batch in batched(pending, batch_size):
+            missing = list(dict.fromkeys(p.text for _, p in batch if p.text not in cache))
+            if missing:
+                new = embed_batch(missing) if embed_batch else [embed(text) for text in missing]
+                for text, vector in zip(missing, new, strict=True):
+                    cache[text] = self._vector(vector)
+            vectors = [cache[p.text] for _, p in batch]
             self.collection.upsert(
                 ids=[key for key, _ in batch],
                 documents=[p.text for _, p in batch],
