@@ -53,10 +53,10 @@
 
 ## 3. 사건과 기업을 연결하는 기준
 
-- [ ] **3.0 기업 판정 저장과 근거 확인** · F2~F4
+- [x] **3.0 기업 판정 저장과 근거 확인** · F2~F4
   - [x] **3.1 판정 입력과 결과 검증** — 실제 모델을 붙일 자리에 먼저 고정 응답을 연결한다. **검증** 직접·간접·무관은 판정값으로, 근거 부족과 조회 실패는 처리 상태로 각각 구분한다. 미등록 ID와 모델이 만든 임의 링크는 노출하지 않는다.
   - [x] **3.2 두 출처 검증과 저장** — 카드 버전·기업별 판정과 근거 쌍을 함께 저장한다. **검증** 다른 사건의 기사, 다른 기업 공시, 미래 공시, 빠진 문단 중 하나라도 있으면 노출 0건이다. 정상 결과에는 원문 두 곳과 미확인 조건이 남는다.
-  - [ ] **3.3 재사용과 변경 처리** — 같은 사건·버전·기업의 결과를 공유한다. **검증** 두 사용자가 연속 조회해도 추가 모델 호출 0회다. 후속 카드 발행 시 이전 판정을 숨기고 늦게 도착한 예전 결과도 노출하지 않는다. 공시 정정은 해당 근거만 재검토한다.
+  - [x] **3.3 재사용과 변경 처리** — 같은 사건·버전·기업의 결과를 공유한다. **검증** 두 사용자가 연속 조회해도 추가 모델 호출 0회다. 후속 카드 발행 시 이전 판정을 숨기고 늦게 도착한 예전 결과도 노출하지 않는다. 공시 정정은 해당 근거만 재검토한다.
 
 **시연** — 정상·무관·자료 부족·실패를 번갈아 넣고 검증된 결과만 남는지 확인한다. 이 단계의 고정 판정은 AI 정확도 평가에서 제외한다.
 
@@ -109,7 +109,7 @@
 | 2.5 | [공시 검색](../backend/app/filing_index.py), [RNGD 호출](../backend/app/rngd.py), [공시 준비](../backend/app/company_knowledge.py), [검증](../backend/tests/test_knowledge.py) | 키 수령 전까지 보류 |
 | 3.1 | [입력·판정 검증](../backend/app/matches.py), [시연](../backend/app/demo_matches.py), [시험](../backend/tests/test_matches.py), [실행법](../backend/README.md#기업-관련성-판정-시연), [입출력](API명세서.md#c-기업-분석-결과와-두-근거), [전체 안내](../README.md), [개발 기록](개발기록.md#작업-31-검증) | 승인 완료 |
 | 3.2 | [저장·조회](../backend/app/match_store.py), [시험](../backend/tests/test_match_store.py), [판정](../backend/app/matches.py), [공시](../backend/app/company_knowledge.py), [검색](../backend/app/filing_index.py), [데이터 관계](ERD.md), [처리 흐름](로직흐름도.md), [명세](API명세서.md), [서버 안내](../backend/README.md), [전체 안내](../README.md), [개발 기록](개발기록.md#작업-32-검증) | 승인 완료 |
-| 3.3 | [DB](../backend/app/db.py), [판정](../backend/app/matches.py), [시험](../backend/tests/test_matches.py), [처리 흐름](로직흐름도.md) | 재사용과 변경 처리 예정 |
+| 3.3 | [공유·재검토](../backend/app/match_jobs.py), [저장](../backend/app/match_store.py), [변경 시험](../backend/tests/test_match_jobs.py), [공통 시험 자료](../backend/tests/match_cases.py), [저장 시험](../backend/tests/test_match_store.py), [처리 흐름](로직흐름도.md), [데이터 관계](ERD.md), [명세](API명세서.md), [서버 안내](../backend/README.md), [전체 안내](../README.md), [개발 기록](개발기록.md#작업-33-검증) | 승인 완료 |
 | 4 | [App.jsx](../frontend/src/App.jsx), [통신](../frontend/src/api/index.js), [점수](../frontend/src/lib/score.js), [채팅](../frontend/src/components/Chat.jsx) | `frontend/src/components/Watchlist.jsx`, `frontend/src/components/Evidence.jsx` |
 | 5 | [예시 DB](../backend/app/seed_demo.py), [화면 실행법](../frontend/README.md), [검증결과](검증결과.md) | `backend/tests/test_briefing_flow.py` |
 

@@ -95,45 +95,55 @@ def _verify(db, c, result: MatchResult) -> VisibleMatch:
 
 def store_match(db: Database, result: MatchResult) -> int:
     """Insert once. Any invalid evidence or failed insert aborts the entire transaction."""
-    # model_copy(update=...) bypasses validation, even for a frozen result.
-    result = MatchResult.model_validate(result.model_dump())
     with db.transaction(write=True) as c:
-        checked = _verify(db, c, result) if result.evidence_pairs else None
+        return _write_match(db, c, result)
+
+
+def _write_match(db, c, result: MatchResult, *, replace_id: int | None = None) -> int:
+    """Called only under a write transaction. Replace a reviewed judgment and all its references together."""
+    result = MatchResult.model_validate(result.model_dump())
+    key = result.event_id, result.revision, result.company_id
+    if not c.execute("SELECT 1 FROM events WHERE id=? AND revision=?", key[:2]).fetchone():
+        raise ValueError("Obsolete event revision")
+    checked = _verify(db, c, result) if result.evidence_pairs else None
+    fields = result.state, result.relation, result.reason_ko, result.unknown_ko, stamp()
+    if replace_id is None:
         match_id = c.execute(
             """INSERT INTO event_companies
                (event_id,revision,company_id,state,relation,reason_ko,unknown_ko,judged_at)
                VALUES(?,?,?,?,?,?,?,?)""",
-            (
-                result.event_id,
-                result.revision,
-                result.company_id,
-                result.state,
-                result.relation,
-                result.reason_ko,
-                result.unknown_ko,
-                stamp(),
-            ),
+            (*key, *fields),
         ).lastrowid
-        if checked:
-            c.executemany(
-                """INSERT INTO match_evidence
-                   (match_id,event_id,company_id,article_id,doc_id,document_version,section,part_id)
-                   VALUES(?,?,?,?,?,?,?,?)""",
-                [
-                    (
-                        match_id,
-                        result.event_id,
-                        result.company_id,
-                        checked.article.article_id,
-                        p.document_id,
-                        p.document_version,
-                        p.section,
-                        p.part_id,
-                    )
-                    for p in checked.paragraphs
-                ],
-            )
-        return match_id
+    else:
+        match_id = replace_id
+        changed = c.execute(
+            """UPDATE event_companies SET state=?,relation=?,reason_ko=?,unknown_ko=?,judged_at=?
+               WHERE match_id=? AND event_id=? AND revision=? AND company_id=?""",
+            (*fields, match_id, *key),
+        )
+        if changed.rowcount != 1:
+            raise ValueError("Missing judgment for review")
+        c.execute("DELETE FROM match_evidence WHERE match_id=?", (match_id,))
+    if checked:
+        c.executemany(
+            """INSERT INTO match_evidence
+               (match_id,event_id,company_id,article_id,doc_id,document_version,section,part_id)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            [
+                (
+                    match_id,
+                    result.event_id,
+                    result.company_id,
+                    checked.article.article_id,
+                    p.document_id,
+                    p.document_version,
+                    p.section,
+                    p.part_id,
+                )
+                for p in checked.paragraphs
+            ],
+        )
+    return match_id
 
 
 def visible_match(db: Database, event_id: str, revision: int, company_id: str) -> VisibleMatch | None:

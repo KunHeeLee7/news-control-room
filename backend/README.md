@@ -72,7 +72,43 @@ checked = visible_match(db, *key)
 
 - `store_match`는 키당 한 번만 추가한다. 같은 키가 있으면 SQLite 제약 오류가 나며 기존 판정을 유지한다. 유효하지 않은 근거, 문단 파일 누락, 저장 오류는 호출자에게 전달된다. 이번 저장 전체가 취소되며 일반 카드는 유지된다.
 - `visible_match`는 현재 카드의 직접·간접 결과와 모든 근거를 다시 대조한다. `checked.article`은 해당 버전의 기사, `checked.paragraphs`는 그 기사와 짝지은 공시 문단들이다. 연결 이유는 `checked.result.reason_ko`, 추가 확인할 점은 `checked.result.unknown_ko`에 있다. 문단 본문은 서버 내부 검증용이다.
-- 조회 결과 `None`은 표시 가능한 연결이 없다는 뜻이다. 보류·실패·무관은 DB에서 각각 구분하며 실제 SQLite 오류는 호출자가 처리한다. 재사용·재검토 정책은 3.3, 목록 API와 화면 연결은 4단계에 남겨 두었다.
+- 조회 결과 `None`은 표시 가능한 연결이 없다는 뜻이다. 보류·실패·무관은 DB에서 각각 구분하며 실제 SQLite 오류는 호출자가 처리한다. 일반 분석 작업에서는 아래 `ensure_match`를 사용한다. 목록 API와 화면 연결은 4단계에 남겨 두었다.
+
+## 판정 공유와 정정 처리
+
+[3.3 분석 작업](app/match_jobs.py)은 `event_id`, `revision`, `company_id`가 같은 결과를 공유한다. 사용자 ID나 브라우저 선택 목록은 저장하지 않는다. 새 사건 버전을 발행한 뒤 분석 담당 코드가 아래 함수를 호출한다. 아직 수집기에 자동으로 연결하지 않았다.
+
+```python
+from app.match_jobs import correction_targets, ensure_match
+from app.match_store import visible_match
+
+# 분석 작업에서만 호출한다. lookup은 해당 사건의 질의 벡터를 준비한 검색 함수다.
+key = (event_id, revision, company_id)
+ensure_match(db, *key, lookup=lookup, generate=generate)
+
+# 화면에 전달할 때는 저장된 결과만 확인한다.
+checked = visible_match(db, *key)
+
+# 정정본 등록과 색인을 마친 뒤 해당 문서를 인용한 사건만 다시 판정한다.
+for target in correction_targets(db, company_id, document_id, document_version):
+    ensure_match(db, *target, lookup=lookup_for(target), generate=generate)
+```
+
+`lookup_for(target)`은 호출 측이 제공할 함수다. 사건마다 알맞은 검색 함수를 돌려주며, 호출 여부를 확인하기 전에 임베딩 비용이 들지 않도록 실제 벡터 계산은 `lookup`이 실행될 때 한다.
+
+| 상황 | 동작 |
+|---|---|
+| 새 키 또는 처리 대기 | 한 분석 프로세스 안에서 같은 키의 작업은 순서대로 처리한다. 결과가 생긴 뒤에는 추가 검색·생성 없이 다시 읽는다. |
+| 기사 링크만 추가 | 버전이 유지되어 기존 결과를 사용한다. 무관·보류·실패도 조회 때 다시 분석하지 않는다. |
+| 후속 카드 발행 | 이전 기록은 이력으로 보관하되 현재 카드에서는 제외한다. 뒤늦은 예전 결과도 저장하지 않는다. |
+| 정정본 등록 | 현재 카드 중 이 문서의 이전 판본을 인용하고 사건 당시 정정본이 유효했던 판정만 다시 검토한다. 여러 문단을 인용해도 한 번이다. 판정과 근거는 한 트랜잭션으로 교체한다. |
+| 보류·실패 후 재시도 | 자료가 보완되거나 장애가 해결되면 분석 담당자가 해당 키에 `retry_unresolved=True`를 지정한다. 무관은 그대로 유지한다. |
+
+생성 중 카드·유효 공시·기존 판정이 바뀌면 계산한 결과를 버리고 현재 표시 가능한 결과만 반환한다. 결과가 없는 최신 키는 다음 작업에서 다시 요청한다. 자동 예약·재시도는 제공하지 않는다. 여러 프로세스에서 동시에 시작한 모델 호출은 중복될 수 있다. SQLite 쓰기 직전 다시 확인해 먼저 확정된 판정을 보호한다.
+
+```powershell
+uv run --frozen pytest -q tests/test_match_jobs.py
+```
 
 ## 공시 전용 검색
 
