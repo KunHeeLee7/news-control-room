@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .db import ROOT, Database, stamp
+from .db import ROOT, Database, stamp, time_of
 
 DOC_ID = "nvda-fy23"
 COMPANY = "nvda"
@@ -168,15 +168,32 @@ def load_version(
     db: Database, version: int, *, company_id: str = COMPANY, document_id: str = DOC_ID
 ) -> tuple[Paragraph, ...]:
     """Read a registered snapshot. NVDA remains the default for the FY2023 importer."""
+    with db.transaction() as c:
+        return read_version(db, c, version, company_id=company_id, document_id=document_id)
+
+
+def versions_at(c, company_id, at):
+    """Latest eligible revision per document, shared by search and evidence checks."""
+    rows = c.execute(
+        "SELECT doc_id,document_version,published_at,content_hash,url FROM company_documents "
+        "WHERE company_id=? ORDER BY document_version",
+        (company_id,),
+    ).fetchall()
+    return {r["doc_id"]: r for r in rows if time_of(r["published_at"]) <= at}
+
+
+def read_version(
+    db: Database, c, version: int, *, company_id: str, document_id: str
+) -> tuple[Paragraph, ...]:
+    """Check metadata and content inside the caller's SQLite transaction."""
     if type(version) is not int or version < 1:
         raise ValueError("Expected a positive document version")
-    with db.transaction() as c:
-        row = c.execute(
-            "SELECT d.url,d.published_at,d.content_hash,c.ticker FROM company_documents d "
-            "JOIN companies c ON c.company_id=d.company_id "
-            "WHERE d.doc_id=? AND d.document_version=? AND d.company_id=?",
-            (document_id, version, company_id),
-        ).fetchone()
+    row = c.execute(
+        "SELECT d.url,d.published_at,d.content_hash,c.ticker FROM company_documents d "
+        "JOIN companies c ON c.company_id=d.company_id "
+        "WHERE d.doc_id=? AND d.document_version=? AND d.company_id=?",
+        (document_id, version, company_id),
+    ).fetchone()
     if row is None:
         raise LookupError("Unknown filing version")
     digest = row["content_hash"]

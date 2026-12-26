@@ -47,7 +47,32 @@ uv run --frozen pytest -q tests/test_matches.py
 - [judge](app/matches.py)는 서버가 가진 `MatchInput`, 검색 함수 `lookup`, 생성 함수 `generate`를 받는다. 기본 모델이나 자동 대체 응답은 없다. 실제 모델을 붙일 때도 시연용 응답이 섞이지 않게 호출자가 두 함수를 지정한다.
 - `lookup`에 `company_id`와 `event_at`을 전달한다. 공시 검색의 `index.search`에 질의 벡터를 먼저 묶으면 같은 형식으로 사용할 수 있다. 검색 결과가 비었거나 시각·기업·후보가 맞지 않으면 생성 요청을 보내지 않는다.
 - `generate`는 프롬프트 문자열을 받아 JSON 문자열을 돌려준다. 서버가 부여한 1부터 시작하는 후보 번호만 인용할 수 있다. 반환값은 `MatchResult.model_dump(mode="json")`으로 확인한다.
-- 검증 범위는 이 요청의 입력과 후보 목록까지다. 실제 기사 소속과 버전의 DB 재확인 및 저장은 3.2, 후속 변경과 재사용은 3.3에서 진행한다. 이 단계의 결과를 일반 뉴스나 맞춤 화면에 자동 노출하지 않는다.
+- 위 시연은 입력과 후보 목록까지만 확인한다. 저장과 재조회는 아래 방법으로 따로 시험한다.
+
+## 두 출처 검증과 저장
+
+3.2의 [저장 모듈](app/match_store.py)은 SQLite v2와 등록한 공시 문단 파일을 사용한다. 아래 [시험](tests/test_match_store.py)은 임시 DB에서 실행되며 개인 키와 실제 공시 파일이 필요 없다.
+
+```powershell
+uv run --frozen pytest -q tests/test_match_store.py
+```
+
+서버에서 사용할 순서는 다음과 같다. `db`는 기사·카드·기업·공시를 등록한 v2 DB다. `lookup`과 `generate`는 위에서 설명한 두 함수다. 조회와 생성을 마친 뒤에만 쓰기 잠금을 건다.
+
+```python
+from app.match_store import load_match_input, store_match, visible_match
+from app.matches import judge
+
+key = (event_id, revision, company_id)
+event = load_match_input(db, *key)
+result = judge(event, lookup=lookup, generate=generate)
+match_id = store_match(db, result)
+checked = visible_match(db, *key)
+```
+
+- `store_match`는 키당 한 번만 추가한다. 같은 키가 있으면 SQLite 제약 오류가 나며 기존 판정을 유지한다. 유효하지 않은 근거, 문단 파일 누락, 저장 오류는 호출자에게 전달된다. 이번 저장 전체가 취소되며 일반 카드는 유지된다.
+- `visible_match`는 현재 카드의 직접·간접 결과와 모든 근거를 다시 대조한다. `checked.article`은 해당 버전의 기사, `checked.paragraphs`는 그 기사와 짝지은 공시 문단들이다. 연결 이유는 `checked.result.reason_ko`, 추가 확인할 점은 `checked.result.unknown_ko`에 있다. 문단 본문은 서버 내부 검증용이다.
+- 조회 결과 `None`은 표시 가능한 연결이 없다는 뜻이다. 보류·실패·무관은 DB에서 각각 구분하며 실제 SQLite 오류는 호출자가 처리한다. 재사용·재검토 정책은 3.3, 목록 API와 화면 연결은 4단계에 남겨 두었다.
 
 ## 공시 전용 검색
 

@@ -9,12 +9,12 @@ from typing import Annotated, Literal, Protocol
 
 from chromadb.errors import ChromaError
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
     PositiveInt,
     StringConstraints,
-    field_validator,
     model_validator,
 )
 
@@ -24,6 +24,24 @@ from .rngd import RngdError
 
 Relation = Literal["direct", "indirect", "unrelated"]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+def _plain_korean(value: str) -> str:
+    # Plain sentences only. Do not accept markup, URI syntax or source identifiers in prose.
+    text = unicodedata.normalize("NFKC", value)
+    if not re.fullmatch(r"""[가-힣A-Za-z0-9 ,.!?%()'"“”‘’·+\-~…–—]{1,500}""", text):
+        raise ValueError("Expected plain text")
+    if not re.search("[가-힣]", text) or re.search(
+        r"[\w-]\.[a-z가-힣]{2,}|(?:\d{1,3}\.){3}\d{1,3}|(?:risk|business)-\d+"
+        r"|[a-z]+-fy\d+|(?:article|event|document|company|part)[ -]?id\s*\d+",
+        text,
+        re.IGNORECASE,
+    ):
+        raise ValueError("Expected Korean prose without links or references")
+    return text
+
+
+KoreanProse = Annotated[Text, AfterValidator(_plain_korean)]
 
 
 class _Strict(BaseModel):
@@ -56,8 +74,8 @@ class MatchResult(_Strict):
     company_id: Text
     state: Literal["done", "held", "failed"]
     relation: Relation | None = None
-    reason_ko: str | None = None
-    unknown_ko: str | None = None
+    reason_ko: KoreanProse | None = None
+    unknown_ko: KoreanProse | None = None
     evidence_pairs: tuple[EvidencePair, ...] = ()
 
     @model_validator(mode="after")
@@ -83,25 +101,9 @@ class _Reply(_Strict):
     """Only this subset of the result may be supplied by the generator."""
 
     relation: Relation | None
-    reason_ko: Text
-    unknown_ko: Text
+    reason_ko: KoreanProse
+    unknown_ko: KoreanProse
     candidate_numbers: list[PositiveInt] = Field(max_length=100)
-
-    @field_validator("reason_ko", "unknown_ko")
-    @classmethod
-    def plain_korean(cls, value: str) -> str:
-        # Plain sentences only. Do not accept markup, URI syntax or source identifiers in prose.
-        text = unicodedata.normalize("NFKC", value)
-        if not re.fullmatch(r"""[가-힣A-Za-z0-9 ,.!?%()'"“”‘’·+\-~…–—]{1,500}""", text):
-            raise ValueError("Expected plain text")
-        if not re.search("[가-힣]", text) or re.search(
-            r"[\w-]\.[a-z가-힣]{2,}|(?:\d{1,3}\.){3}\d{1,3}|(?:risk|business)-\d+"
-            r"|[a-z]+-fy\d+|(?:article|event|document|company|part)[ -]?id\s*\d+",
-            text,
-            re.IGNORECASE,
-        ):
-            raise ValueError("Expected Korean prose without links or references")
-        return text
 
 
 def _unique_fields(pairs):
