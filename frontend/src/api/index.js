@@ -1,6 +1,7 @@
 // 서버와 주고받는 곳. 지금은 예시 데이터를 돌려준다.
-// FastAPI가 준비되면 아래 네 함수의 안쪽을 fetch로 바꾼다. App.jsx에서 고칠 것은 frontend/README.md에 있다.
+// FastAPI가 준비되면 아래 함수들의 안쪽을 fetch로 바꾼다. App.jsx에서 고칠 것은 frontend/README.md에 있다.
 // 주고받는 값은 docs/API명세서.md와 같다.
+import { MOCK_BRIEFINGS, MOCK_COMPANIES } from './mockBriefings'
 import { MOCK_ANSWERS, MOCK_EVENTS, MOCK_KEYWORDS } from './mockEvents'
 import { classify, toLists } from '../lib/score'
 
@@ -26,6 +27,18 @@ export async function getNewEvents(since) {
     return at > since && at <= since + MINUTE && classify(e, at).place !== 'hidden'
   })
   return { checked_at: new Date(since + MINUTE).toISOString(), events }
+}
+
+// GET /companies : 고를 수 있는 기업 [{ ticker, name_ko }]
+export async function getCompanies() {
+  return MOCK_COMPANIES
+}
+
+// GET /briefings?tickers= : 고른 기업과 관련된 소식 { checked_at, analysis_status, items }
+// 소식마다 고른 기업별 matches가 붙는다: 직접·간접, 이유, 아직 모르는 점, 근거 두 개(발표와 공시)
+export async function getBriefings(tickers) {
+  const items = MOCK_BRIEFINGS.map((b) => ({ ...b, matches: b.matches.filter((m) => tickers.includes(m.ticker)) }))
+  return { checked_at: new Date().toISOString(), analysis_status: 'ready', items: items.filter((b) => b.matches.length) }
 }
 
 // POST /ask : { answer, source, event_ids }. event_id가 없으면 화면에 없는 것까지 저장된 뉴스 전체에서 찾는다.

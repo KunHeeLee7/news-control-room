@@ -7,11 +7,10 @@ import NewsDetail from './components/NewsDetail'
 import Sidebar from './components/Sidebar'
 import Toast from './components/Toast'
 import { DEMO_AFTER_NEWS, DEMO_TIMES } from './lib/demo'
-import { go, useRoute } from './lib/hooks'
+import { go, useRoute, useWatch, VIEW_NAMES } from './lib/hooks'
 
 const EMPTY = []
 const NO_DATA = { fresh: EMPTY, past: EMPTY, major: EMPTY, extra: {} }
-const VIEW_NAMES = { home: '오늘의 브리핑', major: '주요 소식', chat: '전체 채팅' }
 
 export default function App() {
   const { view, id } = useRoute()
@@ -25,6 +24,7 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false)
   const [shownId, setShownId] = useState(null) // 닫히는 동안에도 보여줄 소식
   const nextId = useRef(0)
+  const watch = useWatch(view === 'watch')
 
   // 소식 불러오기
   useEffect(() => {
@@ -113,6 +113,12 @@ export default function App() {
     setMenuOpen(false)
     go(next)
   }
+  // 기업을 고르면 관심 기업으로, 마지막 기업을 해제하면 전체 뉴스로 간다.
+  const pickCompany = (ticker) => {
+    const picked = watch.toggle(ticker)
+    if (picked.includes(ticker)) go('watch')
+    else if (view === 'watch' && !watch.companies.some((c) => picked.includes(c.ticker))) go('home')
+  }
   const openEvent = (eventId) => {
     setMenuOpen(false)
     go(`${view}/${eventId}`)
@@ -136,22 +142,21 @@ export default function App() {
           <MenuIcon />
         </button>
         경제 뉴스 관제실
+        <small>예시</small>
       </div>
       <Sidebar
         view={view}
-        selectedId={selectedId}
-        fresh={fresh}
-        past={past}
         hasNew={waiting.length > 0}
-        isUnread={isUnread}
+        watch={watch}
         onView={openView}
-        onOpen={openEvent}
+        onPick={pickCompany}
       >
         <DemoTimes
           current={clock.key}
           onPick={(t) => {
             changeClock(t)
-            openView('home')
+            setMenuOpen(false)
+            go('home')
           }}
         />
       </Sidebar>
@@ -164,10 +169,14 @@ export default function App() {
             now={data.now}
             events={events}
             fresh={fresh}
+            past={past}
             major={major}
+            watch={watch}
             selectedId={selectedId}
             isUnread={isUnread}
             talk={talks.chat ?? EMPTY}
+            onView={openView}
+            onPick={pickCompany}
             onOpen={openEvent}
             onAsk={(q) => ask(q)}
           />
