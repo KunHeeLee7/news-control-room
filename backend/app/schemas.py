@@ -72,3 +72,48 @@ class EventLists(BaseModel):
 class EventChanges(BaseModel):
     checked_at: str
     events: list[Event]
+
+
+class Company(BaseModel):
+    ticker: str
+    name_ko: str
+
+
+class SourceEvidence(BaseModel):
+    published_on: str
+    section: str
+    label: str
+    url: str
+
+
+class EventEvidence(SourceEvidence):
+    kind: Literal["event"] = "event"
+    article_id: int
+
+
+class FilingEvidence(SourceEvidence):
+    kind: Literal["filing"] = "filing"
+    document_id: str
+    document_version: int
+    part_id: str
+
+
+class BriefingMatch(BaseModel):
+    ticker: str
+    relation: Literal["direct", "indirect"]
+    reason_ko: str
+    unknown_ko: str
+    evidence: tuple[EventEvidence, FilingEvidence]
+
+
+class BriefingCard(BaseModel):
+    event_id: str
+    revision: int
+    title_ko: str
+    matches: list[BriefingMatch] = Field(min_length=1)
+
+
+class Briefings(BaseModel):
+    checked_at: str
+    analysis_status: Literal["ready", "partial", "unavailable"]
+    items: list[BriefingCard]

@@ -1,0 +1,126 @@
+"""Read-only company selection and evidence-backed briefings. No inference or feed cursor writes."""
+
+from .db import Database, local, time_of
+from .match_store import VisibleMatch, read_verified_match
+from .schemas import BriefingCard, BriefingMatch, Briefings, Company, EventEvidence, FilingEvidence
+
+
+class UnsupportedTicker(ValueError):
+    """The full selection must consist of registered tickers."""
+
+
+def list_companies(db: Database) -> list[Company]:
+    with db.transaction() as c:
+        return [
+            Company(ticker=row["ticker"], name_ko=row["name_ko"])
+            for row in c.execute("SELECT ticker,name_ko FROM companies ORDER BY ticker")
+        ]
+
+
+def _selection(c, values):
+    requested = {}
+    for value in values:
+        for token in value.split(","):
+            token = token.strip()
+            if not token:
+                continue
+            if not token.isascii():
+                raise UnsupportedTicker
+            requested[token.upper()] = None
+    if not requested:
+        return {}
+    supported = {
+        row["ticker"].upper(): row["company_id"]
+        for row in c.execute("SELECT company_id,ticker FROM companies")
+    }
+    if not requested.keys() <= supported.keys():
+        raise UnsupportedTicker
+    return {ticker: supported[ticker] for ticker in requested}
+
+
+def _public_match(verified: VisibleMatch) -> BriefingMatch:
+    # The whole set has been verified. Use one deterministic pair without exposing paragraph text.
+    result, article, filing = verified.result, verified.article, verified.paragraphs[0]
+    return BriefingMatch(
+        ticker=verified.ticker,
+        relation=result.relation,
+        reason_ko=result.reason_ko,
+        unknown_ko=result.unknown_ko,
+        evidence=(
+            EventEvidence(
+                article_id=article.article_id,
+                published_on=time_of(article.published_at).date().isoformat(),
+                section="원문",
+                label=f"{article.publisher} · {article.title}",
+                url=article.url,
+            ),
+            FilingEvidence(
+                document_id=filing.document_id,
+                document_version=filing.document_version,
+                part_id=filing.part_id,
+                published_on=time_of(filing.published_at).date().isoformat(),
+                section=filing.section,
+                label=f"{verified.ticker} · {filing.section}",
+                url=filing.url,
+            ),
+        ),
+    )
+
+
+def list_briefings(db: Database, tickers: list[str]) -> Briefings:
+    with db.transaction() as c:
+        selected = _selection(c, tickers)
+        checked_at = local(time_of())
+        if not selected:
+            return Briefings(checked_at=checked_at, analysis_status="ready", items=[])
+
+        # Count unprocessed combinations without materializing an event x company cross join.
+        expected = c.execute("SELECT count(*) FROM events").fetchone()[0] * len(selected)
+        placeholders = ",".join("?" for _ in selected)
+        rows = c.execute(
+            f"""SELECT m.*,e.title_ko FROM event_companies m
+                JOIN events e ON e.id=m.event_id AND e.revision=m.revision
+                WHERE m.company_id IN ({placeholders})
+                ORDER BY e.changed_at DESC,e.id""",
+            tuple(selected.values()),
+        )
+        documents = {}
+        cards = {}
+        complete = failed = 0
+        for row in rows:
+            if row["state"] == "failed":
+                failed += 1
+                continue
+            if row["state"] != "done":
+                continue
+            if row["relation"] == "unrelated":
+                complete += 1
+                continue
+            try:
+                verified = read_verified_match(db, c, row, documents=documents)
+            except OSError:
+                failed += 1
+                continue
+            except (ValueError, LookupError, OverflowError):
+                # Incomplete or superseded references are awaiting review.
+                continue
+            complete += 1
+            eid = row["event_id"]
+            match = _public_match(verified)
+            if eid not in cards:
+                cards[eid] = BriefingCard(
+                    event_id=eid, revision=row["revision"], title_ko=row["title_ko"], matches=[match]
+                )
+            else:
+                cards[eid].matches.append(match)
+
+        rank = {ticker: i for i, ticker in enumerate(selected)}
+        for card in cards.values():
+            card.matches.sort(key=lambda match: rank[match.ticker.upper()])
+        if complete == expected:
+            status = "ready"
+        elif failed == expected:
+            status = "unavailable"
+        else:
+            status = "partial"
+        return Briefings(checked_at=checked_at, analysis_status=status, items=list(cards.values()))

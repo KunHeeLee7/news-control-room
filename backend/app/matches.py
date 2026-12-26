@@ -7,7 +7,6 @@ import unicodedata
 from collections.abc import Callable, Sequence
 from typing import Annotated, Literal, Protocol
 
-from chromadb.errors import ChromaError
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -163,6 +162,9 @@ def _check_candidates(event: MatchInput, parts: tuple[Paragraph, ...], at) -> bo
 
 def judge(event: MatchInput, *, lookup: Lookup, generate: Callable[[str], str]) -> MatchResult:
     """Map server-owned candidates to contract C. Recheck against the DB before saving (3.2)."""
+    # Saved briefings can be read without loading a vector database client.
+    from chromadb.errors import ChromaError
+
     key = {"event_id": event.event_id, "revision": event.revision, "company_id": event.company_id}
     held = MatchResult(**key, state="held")
     failed = MatchResult(**key, state="failed")

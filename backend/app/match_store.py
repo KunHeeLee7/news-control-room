@@ -67,13 +67,14 @@ def load_match_input(db: Database, event_id: str, revision: int, company_id: str
         return _snapshot(c, event_id, revision, company_id)[0]
 
 
-def _verify(db, c, result: MatchResult) -> VisibleMatch:
+def _verify(db, c, result: MatchResult, *, documents=None) -> VisibleMatch:
     event, article = _snapshot(c, result.event_id, result.revision, result.company_id)
     pairs = result.evidence_pairs
     if not 1 <= len(pairs) <= 100 or len(set(pairs)) != len(pairs):
         raise ValueError("Expected distinct evidence pairs")
     versions = versions_at(c, event.company_id, time_of(event.published_at))
-    documents = {}
+    if documents is None:
+        documents = {}
     verified = []
     for pair in pairs:
         doc = pair.document_id
@@ -81,12 +82,13 @@ def _verify(db, c, result: MatchResult) -> VisibleMatch:
             raise ValueError("Article did not produce this revision")
         if doc not in versions or versions[doc]["document_version"] != pair.document_version:
             raise ValueError("Filing unavailable for company at event time")
-        if doc not in documents:
+        key = event.company_id, doc, pair.document_version
+        if key not in documents:
             parts = read_version(
                 db, c, pair.document_version, company_id=event.company_id, document_id=doc
             )
-            documents[doc] = {p.part_id: p for p in parts}
-        part = documents[doc].get(pair.part_id)
+            documents[key] = {p.part_id: p for p in parts}
+        part = documents[key].get(pair.part_id)
         if part is None or not part.text.strip() or safe_url(part.url) != part.url:
             raise ValueError("Missing paragraph or invalid filing URL")
         verified.append(part)
@@ -158,38 +160,44 @@ def visible_match(db: Database, event_id: str, revision: int, company_id: str) -
         ).fetchone()
         if row is None:
             return None
-        refs = c.execute(
-            "SELECT * FROM match_evidence WHERE match_id=? ORDER BY article_id,doc_id,document_version,part_id",
-            (row["match_id"],),
-        ).fetchall()
         try:
-            if any((r["event_id"], r["company_id"]) != (event_id, company_id) for r in refs):
-                return None
-            result = MatchResult(
-                event_id=event_id,
-                revision=revision,
-                company_id=company_id,
-                state=row["state"],
-                relation=row["relation"],
-                reason_ko=row["reason_ko"],
-                unknown_ko=row["unknown_ko"],
-                evidence_pairs=tuple(
-                    EvidencePair(
-                        article_id=r["article_id"],
-                        document_id=r["doc_id"],
-                        document_version=r["document_version"],
-                        part_id=r["part_id"],
-                    )
-                    for r in refs
-                ),
-            )
-            checked = _verify(db, c, result)
-            # Pydantic normalizes whitespace. Stored references must also match verbatim.
-            if any(
-                (r["doc_id"], r["part_id"], r["section"]) != (p.document_id, p.part_id, p.section)
-                for r, p in zip(refs, checked.paragraphs, strict=True)
-            ):
-                return None
-            return checked
+            return read_verified_match(db, c, row)
         except (LookupError, OSError, ValueError, OverflowError):
             return None
+
+
+def read_verified_match(db, c, row, *, documents=None) -> VisibleMatch:
+    """Caller selects a current related row. Use the same transaction for every source check."""
+    event_id, revision, company_id = row["event_id"], row["revision"], row["company_id"]
+    refs = c.execute(
+        "SELECT * FROM match_evidence WHERE match_id=? ORDER BY article_id,doc_id,document_version,part_id",
+        (row["match_id"],),
+    ).fetchall()
+    if any((r["event_id"], r["company_id"]) != (event_id, company_id) for r in refs):
+        raise ValueError("Stored evidence mismatch")
+    result = MatchResult(
+        event_id=event_id,
+        revision=revision,
+        company_id=company_id,
+        state=row["state"],
+        relation=row["relation"],
+        reason_ko=row["reason_ko"],
+        unknown_ko=row["unknown_ko"],
+        evidence_pairs=tuple(
+            EvidencePair(
+                article_id=r["article_id"],
+                document_id=r["doc_id"],
+                document_version=r["document_version"],
+                part_id=r["part_id"],
+            )
+            for r in refs
+        ),
+    )
+    checked = _verify(db, c, result, documents=documents)
+    # Pydantic normalizes whitespace. Stored references must also match verbatim.
+    if any(
+        (r["doc_id"], r["part_id"], r["section"]) != (p.document_id, p.part_id, p.section)
+        for r, p in zip(refs, checked.paragraphs, strict=True)
+    ):
+        raise ValueError("Stored evidence mismatch")
+    return checked

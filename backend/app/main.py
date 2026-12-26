@@ -1,4 +1,4 @@
-"""HTTP endpoints for the general news feed."""
+"""HTTP endpoints for the general news feed and saved company briefings."""
 
 import re
 import sqlite3
@@ -6,13 +6,15 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from .briefings import UnsupportedTicker, list_briefings, list_companies
 from .db import Database, InvalidSince
-from .schemas import Error, Event, EventChanges, EventLists, Health
+from .schemas import Briefings, Company, Error, Event, EventChanges, EventLists, Health
 
 # Match the server cursor without silently dropping precision or accepting a naive time.
 CURSOR = re.compile(
@@ -75,6 +77,34 @@ def create_app(
             except (OSError, RuntimeError, sqlite3.Error):
                 result.filing_search = "unavailable"
         return result
+
+    @server.get("/companies", responses=errors)
+    def companies(request: Request, response: Response) -> list[Company]:
+        response.headers["Cache-Control"] = "no-store"
+        return list_companies(request.app.state.db)
+
+    @server.get("/briefings", responses=errors)
+    def briefings(
+        request: Request,
+        response: Response,
+        tickers: Annotated[
+            list[str] | None, Query(description="관심 기업 코드. 쉼표로 구분하거나 반복합니다.")
+        ] = None,
+    ) -> Briefings:
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return list_briefings(request.app.state.db, tickers or [])
+        except UnsupportedTicker as exc:
+            raise HTTPException(
+                status_code=422,
+                detail=[
+                    {
+                        "loc": ["query", "tickers"],
+                        "msg": "지원하지 않는 티커예요.",
+                        "type": "value_error",
+                    }
+                ],
+            ) from exc
 
     @server.get("/events", responses=errors)
     def list_events(request: Request, response: Response) -> EventLists:

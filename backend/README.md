@@ -1,6 +1,6 @@
 # 경제 뉴스 관제실 DB 연동 안내
 
-> 이 문서는 **현재 코드**의 사용법이다. 아래 `chroma_chunks`와 `pending_index()`는 기존 기사·카드 실험용이며 [관심 기업 목표 설계](../docs/ERD.md)의 `company_knowledge`와 다르다. SQLite에 기업·공시·판정·근거 구조를 추가했다. 공시 전용 검색은 고정 벡터로 검증했다. 실제 모델 평가와 맞춤 API 연결은 남아 있다.
+> 이 문서는 **현재 코드**의 사용법이다. 아래 `chroma_chunks`와 `pending_index()`는 기존 기사·카드 실험용이며 [관심 기업 목표 설계](../docs/ERD.md)의 `company_knowledge`와 다르다. SQLite에 기업·공시·판정·근거 구조를 추가했다. 공시 전용 검색은 고정 벡터로 검증했다. [맞춤 API](#관심-기업-조회-api)는 저장된 결과를 조회한다. 실제 모델 평가와 React 연결은 남아 있다.
 
 기존 DB를 열지 않고 서버부터 확인하려면 아래 [임시 데모 서버](#처음-확인할-때는-임시-데모-서버)를 실행한다. 다음 초기화 명령은 저장소 최상위 폴더에서 시작하고 로컬 DB 파일을 생성하거나 갱신할 수 있다. Python 3.12 환경에서 검증했다. SQLite는 표준 라이브러리로 실행되고 Chroma와 테스트 도구는 uv.lock으로 설치한다.
 
@@ -72,7 +72,7 @@ checked = visible_match(db, *key)
 
 - `store_match`는 키당 한 번만 추가한다. 같은 키가 있으면 SQLite 제약 오류가 나며 기존 판정을 유지한다. 유효하지 않은 근거, 문단 파일 누락, 저장 오류는 호출자에게 전달된다. 이번 저장 전체가 취소되며 일반 카드는 유지된다.
 - `visible_match`는 현재 카드의 직접·간접 결과와 모든 근거를 다시 대조한다. `checked.article`은 해당 버전의 기사, `checked.paragraphs`는 그 기사와 짝지은 공시 문단들이다. 연결 이유는 `checked.result.reason_ko`, 추가 확인할 점은 `checked.result.unknown_ko`에 있다. 문단 본문은 서버 내부 검증용이다.
-- 조회 결과 `None`은 표시 가능한 연결이 없다는 뜻이다. 보류·실패·무관은 DB에서 각각 구분하며 실제 SQLite 오류는 호출자가 처리한다. 일반 분석 작업에서는 아래 `ensure_match`를 사용한다. 목록 API와 화면 연결은 4단계에 남겨 두었다.
+- 조회 결과 `None`은 표시 가능한 연결이 없다는 뜻이다. 보류·실패·무관은 DB에서 각각 구분하며 실제 SQLite 오류는 호출자가 처리한다. 일반 분석 작업에서는 아래 `ensure_match`를 사용한다. 목록 API는 4.1에 연결했다. 화면 연동은 후속 작업이다.
 
 ## 판정 공유와 정정 처리
 
@@ -209,6 +209,44 @@ uv run --frozen uvicorn app.main:create_demo_app --factory --host 127.0.0.1 --po
 - 실행 시점 기준으로 예시 5건을 임시 SQLite에 준비한다. 재시작하면 예시 시각도 다시 맞춰진다. Ctrl+C로 정상 종료하면 임시 DB가 정리된다. `data/news.sqlite3`와 `data/demo.sqlite3`는 열지 않는다.
 - 상태 응답의 `mode`가 `demo`인지 확인한다. 이는 실제 HTTP 통신과 고정 뉴스 자료를 함께 쓰는 시연이다. 현재 기업 공시 연결은 `not_configured`다.
 - 프론트에서 호출할 때는 Vite 개발 주소 `http://localhost:5173` 또는 `http://127.0.0.1:5173`에서 GET을 사용한다. 포트가 바뀌면 팀과 먼저 맞춘다. 현재 React 시안은 예시 데이터로 동작한다.
+
+### 관심 기업 조회 API
+
+[4.1 조회 코드](app/briefings.py) · [응답 규격](../docs/API명세서.md#d-맞춤-카드-조회) · [시험](tests/test_briefings.py)
+
+`GET /companies`는 SQLite v2에 등록한 기업의 티커와 한글 이름을 배열로 돌려준다. `GET /briefings?tickers=NVDA,AAPL`은 선택한 기업만 묶어 최신 카드와 원문 두 곳을 돌려준다. 조회 자체는 모델, Chroma, 수집기를 호출하지 않는다. 일반 데모 5건에는 기업 판정이 없어 기업 목록이 비어 있다.
+
+**프론트 연결 시험** — `backend`에서 `uv sync --frozen`을 마친 뒤 아래 PowerShell 예시로 별도 서버를 실행한다. 임시 DB에 테스트용 기업 CHIP과 CARS, 중요도 2점짜리 사건 하나를 준비한다. 링크는 `example.org` 시험값이다. 실제 기업 분석으로 사용하지 않는다. Ctrl+C로 종료하면 임시 폴더도 정리된다.
+
+```powershell
+@"
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import uvicorn
+sys.path.insert(0, "tests")
+from match_cases import make_db, register
+from test_briefings import save_result
+from app.main import create_app
+
+with TemporaryDirectory() as folder:
+    db = make_db(Path(folder))
+    register(db, "cars", "auto")
+    save_result(db)
+    save_result(db, ("rule", 1, "cars"), "direct", "auto")
+    uvicorn.run(create_app(db), host="127.0.0.1", port=8011)
+"@ | uv run --frozen python -
+```
+
+| 요청 | 확인할 값 |
+|---|---|
+| [기업 목록](http://127.0.0.1:8011/companies) | CARS, CHIP 두 코드 |
+| [선택 해제](http://127.0.0.1:8011/briefings) | `ready`, 카드 0장 |
+| [두 기업과 중복 티커](http://127.0.0.1:8011/briefings?tickers=CHIP,CARS,CHIP) | 카드 1장, CHIP 간접·CARS 직접, 기업별 근거 2개 |
+| [일반 뉴스](http://127.0.0.1:8011/events) | 이 사건은 일반 목록에서 숨김 |
+| [미지원 티커](http://127.0.0.1:8011/briefings?tickers=INVALID) | HTTP 422 |
+
+일반 알림의 `checked_at`과 맞춤 목록의 시각은 따로 관리한다. `partial`은 확인된 카드만 유지하고 일부 확인 중으로 표시한다. `unavailable`은 다시 시도하도록 안내한다. `GET /companies`와 티커가 있는 `GET /briefings`에서 기업 테이블이 없는 v1 DB나 SQLite 오류는 503이다. 자동 마이그레이션은 하지 않는다.
 
 ### 목록과 새 소식 확인
 
