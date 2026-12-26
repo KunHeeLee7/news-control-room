@@ -71,6 +71,10 @@ def tick(c, now):
     return value
 
 
+class InvalidSince(ValueError):
+    """An invalid polling cursor, distinct from corrupt stored data."""
+
+
 class StaleWork(Exception):
     """The lease expired or a different worker has taken over."""
 
@@ -575,13 +579,16 @@ class Database:
             }
 
     def changes_since(self, since, now=None):
+        if not since:
+            raise InvalidSince("since required")
+        try:
+            start = stamp(since)
+        except (ValueError, OverflowError) as exc:
+            raise InvalidSince("Invalid polling time") from exc
         with self.transaction(True) as c:
             checked = tick(c, now)
-            if not since:
-                raise ValueError("since required")
-            start = stamp(since)
             if start > checked:
-                raise ValueError("since must not be in the future")
+                raise InvalidSince("since must not be in the future")
             rows = c.execute(
                 """SELECT * FROM events WHERE changed_at>? AND changed_at<=?
                 AND published_at>? AND importance>=3 ORDER BY changed_at DESC,id""",

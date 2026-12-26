@@ -1,18 +1,25 @@
-"""Read-only HTTP endpoints for the general news feed."""
+"""HTTP endpoints for the general news feed."""
 
+import re
 import sqlite3
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from .db import Database
-from .schemas import Error, Event, Health
+from .db import Database, InvalidSince
+from .schemas import Error, Event, EventChanges, EventLists, Health
 
+# Match the server cursor without silently dropping precision or accepting a naive time.
+CURSOR = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?"
+    r"(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
+)
+BAD_SINCE = "since에 서버가 보낸 checked_at 시각을 그대로 넣어 주세요."
 NOT_FOUND = "해당 소식을 찾을 수 없어요."
 DB_ERROR = "뉴스를 불러올 수 없어요. 잠시 후 다시 시도해 주세요."
 
@@ -68,6 +75,29 @@ def create_app(
             except (OSError, RuntimeError, sqlite3.Error):
                 result.filing_search = "unavailable"
         return result
+
+    @server.get("/events", responses=errors)
+    def list_events(request: Request, response: Response) -> EventLists:
+        response.headers["Cache-Control"] = "no-store"
+        return EventLists.model_validate(request.app.state.db.load_lists())
+
+    # Register the fixed path before the catch-all event ID.
+    @server.get("/events/new", responses=errors)
+    def new_events(
+        request: Request,
+        response: Response,
+        since: str = Query(
+            description="직전 응답의 checked_at. 시간대와 소수점 이하 자릿수를 유지합니다."
+        ),
+    ) -> EventChanges:
+        if len(request.query_params.getlist("since")) != 1 or not CURSOR.fullmatch(since):
+            raise HTTPException(status_code=422, detail=BAD_SINCE)
+        try:
+            data = request.app.state.db.changes_since(since)
+        except InvalidSince as exc:
+            raise HTTPException(status_code=422, detail=BAD_SINCE) from exc
+        response.headers["Cache-Control"] = "no-store"
+        return EventChanges.model_validate(data)
 
     @server.get("/events/{id}", responses={404: {"model": Error}, **errors})
     def get_event(id: str, request: Request) -> Event:

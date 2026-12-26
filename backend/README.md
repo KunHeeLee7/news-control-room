@@ -15,9 +15,9 @@ uv run pytest -q
 
 실제 수집 DB는 data/news.sqlite3, 데모는 data/demo.sqlite3다. DB가 없으면 v2로 초기화한다. 기존 v1은 열어도 v1을 유지한다. 모르는 스키마나 다른 모드의 DB에 덮어쓰지 않는다. 이 브랜치 이전의 인수인계용 SQL로 만든 실험 파일은 별도 보관하고 새 경로를 쓴다. 데모는 frontend의 5건을 옮긴 시연용 스냅샷이다. 시각은 첫 실행에 맞추고 12시간 이후 시드 명령을 다시 실행하면 날짜를 옮긴다. 원문 전문과 실제 수집 결과가 없다.
 
-## FastAPI 서버 실행과 단건 조회
+## FastAPI 서버 실행과 일반 뉴스 조회
 
-**1.4 범위** · [API 응답 규격](../docs/API명세서.md) · [서버](app/main.py) · [공개 필드](app/schemas.py) · [검증 기록](../docs/개발기록.md#작업-14-검증)
+**1.4~1.5 범위** · [API 응답 규격](../docs/API명세서.md) · [서버](app/main.py) · [공개 필드](app/schemas.py) · [단건 검증](../docs/개발기록.md#작업-14-검증) · [목록 검증](../docs/개발기록.md#작업-15-검증)
 
 아래 명령은 저장소의 `backend` 폴더 안에서 실행한다. Python 3.12와 uv를 사용한다. `uv.lock` 기준 FastAPI 0.168.5, Uvicorn 0.58.0, Pydantic 2.14.4로 검증했다. 화면이나 API 키 없이 시험할 수 있다.
 
@@ -33,6 +33,30 @@ uv run --frozen uvicorn app.main:create_demo_app --factory --host 127.0.0.1 --po
 - 상태 응답의 `mode`가 `demo`인지 확인한다. 이는 실제 HTTP 통신과 고정 뉴스 자료를 함께 쓰는 시연이다. 현재 기업 공시 연결은 `not_configured`다.
 - 프론트에서 호출할 때는 Vite 개발 주소 `http://localhost:5173` 또는 `http://127.0.0.1:5173`에서 GET을 사용한다. 포트가 바뀌면 팀과 먼저 맞춘다. 현재 React 시안은 예시 데이터로 동작한다.
 
+### 목록과 새 소식 확인
+
+서버를 실행한 뒤 [일반 목록](http://127.0.0.1:8000/events)을 열면 새 소식 2건과 지난 소식 3건이 보인다. 주요 소식 3건은 앞의 5건과 겹친다. [API 문서](http://127.0.0.1:8000/docs)의 `GET /events/new`에 목록 응답의 `checked_at`을 `since`로 붙여 넣는다. 중간에 새로 발행된 카드가 없으면 `events`는 빈 배열이다.
+
+다음 예시는 같은 서버 주소에서 또는 Node.js 22 이상에서 실행한다. 별도 모듈 파일로 실행할 때는 `.mjs`를 사용한다. 임시 데모에서 첫 줄은 `2 3 3 0`이다.
+
+```js
+const base = "http://127.0.0.1:8000"
+const first = await fetch(base + "/events")
+if (!first.ok) throw new Error(String(first.status))
+const feed = await first.json()
+const params = new URLSearchParams({ since: feed.checked_at })
+const next = await fetch(base + "/events/new?" + params)
+if (!next.ok) throw new Error(String(next.status))
+const changes = await next.json()
+console.log(feed.fresh.length, feed.past.length, feed.major.length, changes.events.length)
+console.log(feed.checked_at, changes.checked_at)
+```
+
+- 폴링은 화면이 열려 있을 때 1분마다 호출하는 방식이다. 아직 프론트에서 자동 실행하지 않는다. 직전 요청이 끝나기 전에는 다음 요청을 겹치지 않는다.
+- `checked_at` 문자열은 시간대와 소수점 아래 자릿수까지 그대로 전달한다. `new Date()`를 거쳐 밀리초로 줄이면 경계의 카드를 다시 받을 수 있다. `URLSearchParams`가 시간대의 `+`를 `%2B`로 인코딩한다.
+- 성공한 응답의 카드를 ID별로 반영한 뒤 그 응답의 `checked_at`으로 다음 기준을 바꾼다. 결과가 비어 있어도 성공했으면 갱신한다. 연결 실패 때는 이전 값을 유지한다. 잘못된 시각으로 422가 오면 목록을 다시 받아 기준을 복구한다.
+- 같은 과거 기준으로 재요청하면 이미 받은 카드가 다시 올 수 있다. 다음 기준으로 이어서 조회할 때 중복되지 않는다. 상세 규칙과 오류 응답은 [API 명세](../docs/API명세서.md)에 있다.
+
 ### 실사용 DB로 실행할 때
 
 데모 서버를 먼저 종료하고 아래 명령을 사용한다. 서버 시작 시 `data/news.sqlite3`가 없으면 빈 v2를 만들고, 기존 v1은 자동 전환하지 않는다. 초기 데이터가 없으면 상태 확인은 200이고 사건 조회는 404다. 다른 모드나 알 수 없는 스키마는 시작 시 거절한다.
@@ -41,7 +65,7 @@ uv run --frozen uvicorn app.main:create_demo_app --factory --host 127.0.0.1 --po
 uv run --frozen uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-`GET /health`는 일반 뉴스용 테이블과 서비스 상태를 읽는 간단한 점검이다. 조회 기준 시각을 변경하지 않는다. 공시 검색 준비 상태는 `create_app(filing_probe=...)`에 전달한 로컬 상태 함수로 분리해서 확인한다. 단건 조회는 이 함수를 호출하지 않는다. 자동 수집, 모델 추론, 전체 목록과 새 소식 알림은 이 실행만으로 시작되지 않는다.
+`GET /health`는 일반 뉴스용 테이블과 서비스 상태를 읽는 간단한 점검이다. 조회 기준 시각을 변경하지 않는다. 공시 검색 준비 상태는 `create_app(filing_probe=...)`에 전달한 로컬 상태 함수로 분리해서 확인한다. 단건 조회는 이 함수를 호출하지 않는다. 목록과 새 소식 요청은 DB에 저장된 카드를 읽는다. 자동 수집, 모델 추론, 브라우저 알림은 서버를 켜도 시작되지 않는다.
 
 ### 재현 시험
 
@@ -61,7 +85,7 @@ uv run python -c "from app.db import Database,DEMO; d=Database(DEMO,demo=True); 
 
 1. 수집 담당은 출처 이용 조건과 AI 허용 여부를 먼저 확인한다. source(name, kind, feed_url, interval_min)으로 출처를 등록한다. 같은 URL의 이름이나 종류를 바꾸면 오류가 난다. save_batch(source_id, items, cursor)는 새 글과 마지막 처리 위치를 함께 저장한다. 제목이나 시각이 없거나 주소가 잘못된 글이 하나라도 있으면 묶음 전체를 저장하지 않으므로 먼저 걸러낸다. 실패하면 source_error(source_id, code)로 오류를 남긴다. 수집기가 사용할 커서는 sources.cursor_value다. 같은 URL의 제목·본문 해시가 달라졌으면 반환값 changed에 담기므로 수집기가 별도 기록한다. 자동 정정과 원문 덮어쓰기는 하지 않는다.
 2. AI 담당은 claim_next()로 오래된 글부터 한 건을 선점한다. 비어 있으면 None이다. 기본 300초 안에 처리하고 모델 호출 중 DB 잠금을 유지하지 않는다. 신규·중복·후속 판정, 수치·내용 검증은 AI 파이프라인에서 먼저 수행한다. 아래 예시는 네트워크나 모델을 부르지 않는다.
-3. 화면 담당은 GET /events에 load_lists(), GET /events/new에 changes_since(since), GET /events/{id}에 load_event(id)를 연결한다. 조회 결과는 일반 dict다. 단건 None은 404로 변환한다. POST /ask의 근거는 resolve_evidence(article_id,event_id)로 확인한다. 시간은 시간대가 필요하며 내부 UTC, 응답 한국 시간이다. since는 서버가 준 checked_at을 그대로 URL 인코딩한다. 새 알림은 changed_at 기준이며 24시간이 지난 카드는 알림에서 빠진다.
+3. 서버는 GET /events에 load_lists(), GET /events/new에 changes_since(since), GET /events/{id}에 load_event(id)를 연결했다. 조회 결과는 일반 dict다. 단건 None은 404로 변환한다. POST /ask의 근거는 resolve_evidence(article_id,event_id)로 확인한다. 시간은 시간대가 필요하며 내부 UTC, 응답 한국 시간이다. since는 서버가 준 checked_at을 그대로 URL 인코딩한다. 새 알림은 changed_at 기준이며 24시간이 지난 카드는 알림에서 빠진다.
 
 ### 실행 가능한 예시
 

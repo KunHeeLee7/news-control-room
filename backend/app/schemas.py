@@ -53,3 +53,22 @@ class Event(BaseModel):
     updates: list[Update]
     related: list[RelatedArticle]
     example_question: str | None
+
+
+class SourceStatus(BaseModel):
+    name: str
+    ok: bool
+    last_success_at: str | None
+
+
+class EventLists(BaseModel):
+    checked_at: str
+    fresh: list[Event]
+    past: list[Event]
+    major: list[Event]
+    sources: list[SourceStatus]
+
+
+class EventChanges(BaseModel):
+    checked_at: str
+    events: list[Event]
