@@ -1,0 +1,55 @@
+"""Public API fields. Keep internal SQLite and model metadata out of responses."""
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+class Error(BaseModel):
+    detail: str
+
+
+class Health(BaseModel):
+    status: Literal["ok"] = "ok"
+    mode: Literal["demo", "live"]
+    filing_search: Literal["not_configured", "ready", "unavailable"] = "not_configured"
+
+
+class Comparison(BaseModel):
+    label: str
+    value: str
+
+
+class Update(BaseModel):
+    source: str
+    label: str
+    url: str
+
+
+class RelatedArticle(BaseModel):
+    publisher: str
+    title_ko: str
+    url: str
+
+
+class Event(BaseModel):
+    id: str
+    status: Literal["신규", "후속"]
+    title_ko: str
+    summary_ko: str
+    key_label: str
+    key_value: str
+    published_at: str
+    importance: int = Field(ge=1, le=5)
+    reliability: float = Field(ge=0, le=1)
+    buzz: float = Field(ge=0, le=1)
+    place: Literal["new", "past", "hidden"]
+    major: bool
+    compare_title: str
+    compare: list[Comparison]
+    why_ko: str
+    good_ko: str
+    worry_ko: str
+    updates: list[Update]
+    related: list[RelatedArticle]
+    example_question: str | None

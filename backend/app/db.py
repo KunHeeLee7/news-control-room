@@ -523,6 +523,16 @@ class Database:
         ]
         return data
 
+    def check_feed(self):
+        """Probe the feed tables without changing the notification watermark."""
+        with self.transaction() as c:
+            c.execute("SELECT id FROM events ORDER BY published_at DESC LIMIT 1").fetchone()
+            c.execute("SELECT name, last_error FROM sources LIMIT 1").fetchone()
+            c.execute("SELECT id, event_id FROM articles LIMIT 1").fetchone()
+            c.execute("SELECT event_id FROM event_updates LIMIT 1").fetchone()
+            if c.execute("SELECT watermark FROM service_state WHERE id=1").fetchone() is None:
+                raise sqlite3.DatabaseError("Missing feed state")
+
     def load_event(self, event_id, now=None):
         with self.transaction() as c:
             row = c.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone()

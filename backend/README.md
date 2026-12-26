@@ -2,7 +2,7 @@
 
 > 이 문서는 **현재 코드**의 사용법이다. 아래 `chroma_chunks`와 `pending_index()`는 기존 기사·카드 실험용이며 [관심 기업 목표 설계](../docs/ERD.md)의 `company_knowledge`와 다르다. SQLite에 기업·공시·판정·근거 구조를 추가했다. 공시 검색과 맞춤 API는 아직 구현하지 않았다.
 
-팀 저장소의 backend 폴더에서 실행한다. Python 3.12 환경에서 검증했다. SQLite는 표준 라이브러리로 실행되고 Chroma와 테스트 도구는 uv.lock으로 설치한다.
+기존 DB를 열지 않고 서버부터 확인하려면 아래 [임시 데모 서버](#처음-확인할-때는-임시-데모-서버)를 실행한다. 다음 초기화 명령은 저장소 최상위 폴더에서 시작하고 로컬 DB 파일을 생성하거나 갱신할 수 있다. Python 3.12 환경에서 검증했다. SQLite는 표준 라이브러리로 실행되고 Chroma와 테스트 도구는 uv.lock으로 설치한다.
 
 ```powershell
 cd backend
@@ -14,6 +14,42 @@ uv run pytest -q
 ```
 
 실제 수집 DB는 data/news.sqlite3, 데모는 data/demo.sqlite3다. DB가 없으면 v2로 초기화한다. 기존 v1은 열어도 v1을 유지한다. 모르는 스키마나 다른 모드의 DB에 덮어쓰지 않는다. 이 브랜치 이전의 인수인계용 SQL로 만든 실험 파일은 별도 보관하고 새 경로를 쓴다. 데모는 frontend의 5건을 옮긴 시연용 스냅샷이다. 시각은 첫 실행에 맞추고 12시간 이후 시드 명령을 다시 실행하면 날짜를 옮긴다. 원문 전문과 실제 수집 결과가 없다.
+
+## FastAPI 서버 실행과 단건 조회
+
+**1.4 범위** · [API 응답 규격](../docs/API명세서.md) · [서버](app/main.py) · [공개 필드](app/schemas.py) · [검증 기록](../docs/개발기록.md#작업-14-검증)
+
+아래 명령은 저장소의 `backend` 폴더 안에서 실행한다. Python 3.12와 uv를 사용한다. `uv.lock` 기준 FastAPI 0.168.5, Uvicorn 0.58.0, Pydantic 2.14.4로 검증했다. 화면이나 API 키 없이 시험할 수 있다.
+
+### 처음 확인할 때는 임시 데모 서버
+
+```powershell
+uv sync --frozen
+uv run --frozen uvicorn app.main:create_demo_app --factory --host 127.0.0.1 --port 8000
+```
+
+- 브라우저에서 [서버 상태](http://127.0.0.1:8000/health), [GDP 카드](http://127.0.0.1:8000/events/gdp), [대화형 API 문서](http://127.0.0.1:8000/docs)를 연다. http://127.0.0.1:8000/events/missing 은 404가 정상이다.
+- 실행 시점 기준으로 예시 5건을 임시 SQLite에 준비한다. 재시작하면 예시 시각도 다시 맞춰진다. Ctrl+C로 정상 종료하면 임시 DB가 정리된다. `data/news.sqlite3`와 `data/demo.sqlite3`는 열지 않는다.
+- 상태 응답의 `mode`가 `demo`인지 확인한다. 이는 실제 HTTP 통신과 고정 뉴스 자료를 함께 쓰는 시연이다. 현재 기업 공시 연결은 `not_configured`다.
+- 프론트에서 호출할 때는 Vite 개발 주소 `http://localhost:5173` 또는 `http://127.0.0.1:5173`에서 GET을 사용한다. 포트가 바뀌면 팀과 먼저 맞춘다. 현재 React 시안은 예시 데이터로 동작한다.
+
+### 실사용 DB로 실행할 때
+
+데모 서버를 먼저 종료하고 아래 명령을 사용한다. 서버 시작 시 `data/news.sqlite3`가 없으면 빈 v2를 만들고, 기존 v1은 자동 전환하지 않는다. 초기 데이터가 없으면 상태 확인은 200이고 사건 조회는 404다. 다른 모드나 알 수 없는 스키마는 시작 시 거절한다.
+
+```powershell
+uv run --frozen uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+`GET /health`는 일반 뉴스용 테이블과 서비스 상태를 읽는 간단한 점검이다. 조회 기준 시각을 변경하지 않는다. 공시 검색 준비 상태는 `create_app(filing_probe=...)`에 전달한 로컬 상태 함수로 분리해서 확인한다. 단건 조회는 이 함수를 호출하지 않는다. 자동 수집, 모델 추론, 전체 목록과 새 소식 알림은 이 실행만으로 시작되지 않는다.
+
+### 재현 시험
+
+```powershell
+uv run --frozen pytest -q tests/test_api.py
+uv run --frozen pytest -q
+uv run --frozen ruff check app tests
+```
 
 ## 카드 목록을 확인하는 가장 빠른 방법
 
@@ -141,4 +177,4 @@ if ($LASTEXITCODE -ne 0) { throw "전환 실패" }
 
 ## 이번 구현의 경계
 
-서버 스케줄러, RSS 수집, LLM 검증, 실제 임베딩 요청, FastAPI 라우트, React 연동은 별도 작업이다. 테스트는 임시 SQLite와 실제 로컬 Chroma에 합성 벡터를 넣어 실행한다. API 키와 원문, DB, WAL, 백업은 커밋하지 않는다.
+서버 스케줄러, RSS 수집, LLM 검증, 실제 임베딩 요청, 나머지 API, React 연동은 별도 작업이다. 테스트는 임시 SQLite와 실제 로컬 Chroma에 합성 벡터를 넣어 실행한다. API 키와 원문, DB, WAL, 백업은 커밋하지 않는다.
