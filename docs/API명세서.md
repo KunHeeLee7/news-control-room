@@ -13,7 +13,105 @@
 
 **목록** — 로그인 없이 브라우저가 선택을 저장한다. 빈 선택은 `items: []`, 지원하지 않는 티커는 422, 반복 티커는 한 번만 처리한다. 사건마다 최신 카드 한 장에 선택 기업별 `matches`를 묶는다. 일반 목록의 중요도 필터와 별개로 검증된 낮은 점수 사건도 포함할 수 있다. 정렬은 최근 변경순을 제안한다.
 
-**예시** — 아래 ID는 모양을 설명하기 위한 값이다. 실제 서비스는 저장된 출처에서 제목·날짜·URL을 복원한다.
+## 0.2 공통 입출력 합의안
+
+**12/28 월요일 팀 검토용 [제안]** · [시연 원문](prd-관심기업브리핑.md#시연-원문) · [저장 관계](ERD.md) · [검증 기록](개발기록.md#작업-02-검증)
+
+아래는 “미국 반도체 수출 규제 소식이 왜 엔비디아 목록에 뜨지?”를 한 건으로 따라가는 예시다. **서버와 기업 분석 기능은 구현 전이다.** 날짜와 링크는 시연 자료를 따랐다. 식별자, 시·분·초, 점수, 문단 요약과 응답은 테스트용이다. 실제 처리는 원문에서 확인한 시각을 쓰며 확인할 수 없는 시점은 판단을 보류한다.
+
+| 넘기는 쪽 | 받는 쪽 | 전달할 값 |
+|---|---|---|
+| 뉴스 수집·분석 | SQLite | A의 기사와 카드 초안. 저장 후 사건 번호와 버전을 돌려받는다. |
+| 공시 검색 | 기업 분석 | B의 후보 문단과 출처 식별자. 비슷하다는 이유만으로 노출하지 않는다. |
+| 기업 분석 | 저장·검증 | C의 판단과 근거 번호. 서버가 실제 기사의 소속과 공시 버전을 재확인한다. |
+| 서버 | 화면 | D의 맞춤 카드와 E의 질문 응답. 출처 주소는 서버가 보관한 값만 쓴다. |
+
+### A. 기사 한 건을 사건 카드로 만들기
+
+내부 전달 예시다. `article`은 수집·저장된 글, `decision`은 [apply_result](../backend/app/db.py)에 넘길 판정, `saved`는 저장 후 확인할 키다. 기존 함수에 JSON 전체를 한 번에 전달하지 않는다. 기사 번호와 작업 시도 횟수는 서버가 `claim_next()`에서 얻는다.
+
+```json
+{
+  "article": {
+    "article_id": 1,
+    "publisher": "BIS",
+    "title": "미국, 첨단 반도체 수출 통제 기준 변경",
+    "published_at": "2023-10-17T14:00:00Z",
+    "section": "pp. 1–2",
+    "url": "https://www.bis.gov/media/documents/2023.10.17-bis-press-release-acs-sme-rules-final-js.pdf"
+  },
+  "decision": {
+    "action": "create",
+    "relation": "신규",
+    "target_event_id": null,
+    "evidence_article_ids": [1],
+    "card": {
+      "title_ko": "미국, 첨단 반도체 수출 통제 기준 변경",
+      "summary_ko": "미국이 중국 등으로 수출하는 첨단 반도체의 통제 기준을 변경한다고 발표했다.",
+      "key_label": "발표 기관",
+      "key_value": "미국 상무부 BIS",
+      "why_ko": "수출 허가가 필요한 범위가 달라질 수 있다.",
+      "good_ko": "공개된 기준을 바탕으로 적용 조건을 확인할 수 있다.",
+      "worry_ko": "개별 제품에 미치는 영향은 추가 확인이 필요하다.",
+      "importance": 3,
+      "importance_reason": "반도체 업종의 수출 조건과 관련된다."
+    }
+  },
+  "saved": {"event_id": "export-rule-20231017", "revision": 1}
+}
+```
+
+- `article_id`는 양의 정수, `event_id`는 문자열, `revision`은 1부터 증가하는 정수다. 일반 카드의 `id`가 바로 `event_id`다. 일반 화면용 응답은 버전을 생략하므로 분석할 때는 SQLite의 최신 버전을 읽는다.
+- `decision.relation`은 신규·중복·후속이다. `create`는 대상이 없고, `attach`는 기존 사건에 출처만 붙인다. `update`는 공식 후속, `promote`는 첫 공식 근거로 다시 쓰는 경우다. 새로 발행할 때만 버전을 올린다. 아래 C의 기업 관련성 값과 섞지 않는다.
+- 기존 SQLite에는 발표문의 페이지 위치 전용 칸이 없다. `section`의 보관 위치는 월요일에 정한다. 실제 웹 응답에는 확인된 위치만 표시한다.
+
+### B. 검색한 공시 문단
+
+`company_knowledge`에서 검색한 후보 한 건의 전달 형식이다. 긴 벡터는 전달하지 않는다. `text`는 이해를 위한 요약 예시이며 실제 검증에서는 허용된 원문 문단을 대조한다.
+
+```json
+{
+  "company_id": "nvda",
+  "ticker": "NVDA",
+  "document_id": "nvda-fy23",
+  "document_version": 1,
+  "part_id": "risk-01",
+  "published_at": "2023-02-24T22:30:00Z",
+  "section": "Item 1A",
+  "text": "엔비디아는 A100과 H100의 중국 수출에 적용되는 기존 허가 요건을 설명했다.",
+  "url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581023000017/nvda-20230129.htm"
+}
+```
+
+`ticker`는 화면에서 보내는 종목 코드다. 서버가 기업 목록에서 내부 `company_id`로 바꾼다. 공시 번호는 ERD의 `doc_id`에 대응한다. 문단은 `document_id + document_version + part_id`로 찾는다. 사건 시각 이하의 공시만 허용하며 정정본으로 과거 버전을 덮어쓰지 않는다.
+
+### C. 기업 분석 결과와 두 근거
+
+판정 입력은 A의 저장 키·사건 시각·제목·요약·기사 ID와 B의 기업·문단 후보다. 아래는 서버가 판정 대상과 검증한 결과를 합친 내부 레코드 예시다. 모델은 관련성·이유·미확인 조건·후보 번호만 제시하고 서버가 ID와 소속을 검증한다.
+
+```json
+{
+  "event_id": "export-rule-20231017",
+  "revision": 1,
+  "company_id": "nvda",
+  "state": "done",
+  "relation": "indirect",
+  "reason_ko": "미국 발표와 엔비디아 공시는 모두 첨단 반도체의 중국 수출 허가 요건과 관련된다.",
+  "unknown_ko": "새 기준이 개별 제품에 적용되는지와 매출 영향은 추가 확인이 필요하다.",
+  "evidence_pairs": [
+    {"article_id": 1, "document_id": "nvda-fy23", "document_version": 1, "part_id": "risk-01"}
+  ]
+}
+```
+
+1. `event_id + revision + company_id`로 판단 한 건을 찾는다. 저장 시 서버가 발급한 `match_id`로 근거 쌍을 연결한다. 오래된 카드 판정은 최신 화면에서 제외한다.
+2. `article_id`가 그 사건에 속하고 해당 버전에 쓰인 자료인지 확인한다. [기존 원문 조회](../backend/app/db.py)의 `resolve_evidence`는 기사와 사건을 대조한다. 버전 확인은 별도로 필요하다.
+3. 공시의 기업, 공개 시각, 문서 버전과 문단을 확인한다. 하나라도 어긋나면 맞춤 카드와 답변 근거에서 제외한다. URL은 A와 B의 원문 기록에서 복원한다.
+4. `done`에는 `direct`(당사자), `indirect`(공시로 연결), `unrelated`(무관) 중 하나만 쓴다. 앞의 두 값은 검증된 근거 쌍이 최소 하나 필요하다. `pending`(처리 중), `held`(자료 부족), `failed`(조회 실패)는 `relation: null`과 빈 근거 목록을 쓴다. 무관과 판단 보류를 구분한다.
+
+### D. 맞춤 카드 조회
+
+`GET /briefings?tickers=NVDA`의 200 응답 예시다. 먼저 저장된 판정을 확인한다. 조회할 때마다 모델을 호출하지 않는다.
 
 ```json
 {
@@ -26,23 +124,90 @@
     "matches": [{
       "ticker": "NVDA",
       "relation": "indirect",
-      "reason_ko": "엔비디아는 일부 제품의 중국 수출 허가 요건을 공시에 적었다.",
-      "unknown_ko": "새 기준이 어떤 제품에 적용되는지는 추가 확인이 필요하다.",
+      "reason_ko": "미국 발표와 엔비디아 공시는 모두 첨단 반도체의 중국 수출 허가 요건과 관련된다.",
+      "unknown_ko": "새 기준이 개별 제품에 적용되는지와 매출 영향은 추가 확인이 필요하다.",
       "evidence": [
-        {"kind":"event","article_id":17,"published_on":"2023-10-17","section":"pp. 1–2","label":"BIS 2023-10-17","url":"https://www.bis.gov/media/documents/2023.10.17-bis-press-release-acs-sme-rules-final-js.pdf"},
-        {"kind":"filing","document_id":"nvda-fy23","part_id":"risk-01","published_on":"2023-02-24","section":"Item 1A","label":"NVIDIA FY2023 10-K · Item 1A","url":"https://www.sec.gov/Archives/edgar/data/1045810/000104581023000017/nvda-20230129.htm"}
+        {"kind":"event","article_id":1,"published_on":"2023-10-17","section":"pp. 1–2","label":"BIS 2023-10-17","url":"https://www.bis.gov/media/documents/2023.10.17-bis-press-release-acs-sme-rules-final-js.pdf"},
+        {"kind":"filing","document_id":"nvda-fy23","document_version":1,"part_id":"risk-01","published_on":"2023-02-24","section":"Item 1A","label":"NVIDIA FY2023 10-K · Item 1A","url":"https://www.sec.gov/Archives/edgar/data/1045810/000104581023000017/nvda-20230129.htm"}
       ]
     }]
   }]
 }
 ```
 
-- `relation`은 `direct` 또는 `indirect`다. 무관·미검증·이전 버전은 제외한다. `ready`는 판정 완료, `partial`은 일부 대기·보류, `unavailable`은 공시 조회 장애다. `partial`과 `unavailable`에서 빈 목록을 관련 소식 없음으로 표시하지 않는다. 장애일 때 일반 목록은 계속 제공한다.
-- 기업 관련 답변의 `evidence`는 위와 같은 두 종류의 검증된 출처를 포함한다. 표시용 공개일 `published_on`은 원 출처 기준 날짜다. 근거 채택 여부는 서버에 보관된 정확한 공개 시각으로 확인한다. 근거가 없으면 답변을 보류하고 빈 배열을 반환한다. 자료 부족과 모델 장애(503)를 구분한다.
-- 서버는 링크를 직접 생성한 모델 응답을 신뢰하지 않는다. 사건 ID와 버전, 기업, 공시 공개 시각, 문단을 확인한다. 티커만 보내고 사건 ID가 없으면 422로 처리하는 안이다.
-- 맞춤 목록이 늦게 완성될 수 있으므로 목록을 열거나 새로 고칠 때 다시 조회한다. 일반 알림 시각을 근거 갱신 시각으로 간주하지 않는다.
+- 한 카드의 `matches`에 선택 기업별 결과를 모은다. **[제안]** 첫 화면은 검증된 한 쌍을 보여 주고, 더 많은 근거는 서버에 보존한다. `published_on`은 출처 기준 표시 날짜다. 시간 비교에는 `published_at`을 쓴다.
+- `ready`는 확인이 끝난 상태다. `ready`이고 선택값이 있는데 `items`가 비면 확인된 관련 소식이 없다. 일부 대기·보류·실패가 있으면 `partial`로 표시하고 확인된 다른 결과는 유지한다. 요청 범위 전체가 조회 장애라면 `unavailable`로 표시한다. 두 경우 모두 빈 목록을 무관으로 해석하지 않는다.
+- 맞춤 목록은 열거나 새로 고칠 때 다시 조회한다. 일반 알림과 갱신 시각은 별도다. 공시 조회에 실패해도 일반 목록은 유지한다.
+
+### E. 같은 질문을 세 가지 상황에서 확인하기
+
+**고정 요청** · `POST /ask`. 아래 세 경우 모두 이 본문을 그대로 쓴다. 처리 상태는 서버에서 결정한다. 요청자가 상태나 출처를 지정하지 않는다.
+
+```json
+{
+  "event_id": "export-rule-20231017",
+  "ticker": "NVDA",
+  "question": "이 발표가 엔비디아와 어떤 관련이 있어?",
+  "history": []
+}
+```
+
+| 같은 대상의 조건 | 내부 상태 | 기업 목록 200 | 질문 결과 |
+|---|---|---|---|
+| 두 근거가 일치 | `done / indirect` | `ready` · D의 카드 1건 | 200 · `answered`와 근거 2개 |
+| 조회는 성공했지만 연결할 문단 부족 | `held / null` | `partial` · 빈 목록 | 200 · `insufficient_evidence`와 근거 0개 |
+| 저장된 유효한 결과도 없고 공시 조회 실패 | `failed / null` | `unavailable` · 빈 목록 | 503 · `detail`로 재시도 안내 |
+
+**정상 응답 · 200**
+
+```json
+{
+  "event_id": "export-rule-20231017",
+  "revision": 1,
+  "ticker": "NVDA",
+  "answer_status": "answered",
+  "answer": "두 자료 모두 첨단 반도체의 중국 수출 허가 요건을 다뤄요. 새 기준이 어떤 제품에 적용되는지는 더 확인해야 해요.",
+  "evidence": [
+    {"kind":"event","article_id":1,"published_on":"2023-10-17","section":"pp. 1–2","label":"BIS 2023-10-17","url":"https://www.bis.gov/media/documents/2023.10.17-bis-press-release-acs-sme-rules-final-js.pdf"},
+    {"kind":"filing","document_id":"nvda-fy23","document_version":1,"part_id":"risk-01","published_on":"2023-02-24","section":"Item 1A","label":"NVIDIA FY2023 10-K · Item 1A","url":"https://www.sec.gov/Archives/edgar/data/1045810/000104581023000017/nvda-20230129.htm"}
+  ]
+}
+```
+
+**자료 부족 · 200**
+
+```json
+{
+  "event_id": "export-rule-20231017",
+  "revision": 1,
+  "ticker": "NVDA",
+  "answer_status": "insufficient_evidence",
+  "answer": "이 발표와 엔비디아를 연결할 공시 근거를 확인하지 못했어요.",
+  "evidence": []
+}
+```
+
+**조회 장애 · 503**
+
+```json
+{"detail": "지금은 공시를 조회할 수 없어요. 잠시 후 다시 시도해 주세요."}
+```
+
+- 기업 질문의 200 응답은 `answer_status`와 `evidence`를 사용한다. 일반 질문은 아래의 `source`와 `event_ids`를 유지한다. 모델 자체가 응답하지 않아도 503을 돌려준다. 이미 검증된 카드의 개별 질문에 답할 자료만 부족한 경우에는 카드 판정을 바꾸지 않는다.
+- 티커만 보내거나 미지원 티커를 보내면 422, 유효한 형식이지만 사건이 없으면 404다. 서버가 최신 버전을 읽고 응답 직전에 다시 확인한다. 화면은 선택한 사건·버전·기업이 바뀌면 이전 대화와 늦게 도착한 답변을 버린다.
+- 이어 묻기는 같은 사건·버전·기업에서 최근 3회까지 전달한다. 대화 내용은 질문 해석에만 사용한다. 예를 들어 “그럼 수출이 중단됐어?”라는 질문은 두 자료로 결론을 내릴 수 없으면 보류한다.
+
+### 월요일에 확정할 값 [제안]
+
+| 논의할 것 | 이번 시연에 적용할 가정 |
+|---|---|
+| 수집·DB | 기사 항목 위치를 보관하는 방식, 공시 버전 정수와 문단 ID 조합, 사건 시각을 확인할 수 없을 때 보류 |
+| 분석·서버 | `state`와 `relation`의 표기, 여러 근거 쌍 중 대표 한 쌍을 고르는 기준, `partial`과 `unavailable`의 구분 |
+| 화면·서버 | 기업 질문 전용 응답과 `answer_status`, 최신 버전 응답을 화면에서 대조하는 방식, 낮은 중요도 사건의 맞춤 노출 |
 
 ## 일반 뉴스와 질문 규격
+
+이하 예시는 일반 뉴스 화면용 고정 데이터다. 기업 질문의 응답은 위 E를 따른다.
 
 - 서버: FastAPI, 기본 주소 `http://localhost:8000`
 - 상태: 설계. 아직 서버는 없고, 화면은 같은 모양의 예시 데이터로 움직인다. (`frontend/src/api/index.js`)
@@ -54,14 +219,14 @@
 - 시각은 시간대를 붙인 ISO 8601. 예: `2026-12-23T22:30:00+09:00`
 - 주소에 시각을 넣을 때는 `+`를 `%2B`로 바꾼다. 그대로 두면 빈칸으로 읽힌다.
 - 로그인은 없다. RNGD API 키는 서버의 `.env`에만 두고 응답에 넣지 않는다.
-- 오류는 FastAPI 기본 모양을 쓴다: `{ "detail": "설명" }`
+- 오류 응답에는 `detail`을 둔다. 서비스 오류는 설명 문자열, 요청 검증 오류는 필드별 목록을 허용한다.
 
 | 코드 | 뜻 |
 |---|---|
 | 200 | 성공. 찾은 것이 없어도 200이고 목록이 비어 있다. |
 | 404 | 그 `id`의 소식이 없음 |
 | 422 | 보낸 값의 형식이 틀림 |
-| 503 | RNGD 모델이 답하지 않음 |
+| 503 | 질문에 필요한 모델 또는 공시 검색 서비스에 장애가 있음 |
 
 ## 1. 소식 목록 `GET /events`
 
@@ -70,9 +235,9 @@
 ```json
 {
   "checked_at": "2026-12-24T07:00:00+09:00",
-  "fresh": [Event],
-  "past": [Event],
-  "major": [Event],
+  "fresh": [],
+  "past": [],
+  "major": [],
   "sources": [
     { "name": "미국 연준", "ok": false, "last_success_at": "2026-12-24T06:40:00+09:00" }
   ]
@@ -87,7 +252,7 @@
 | `major` | 주요 소식. 새 소식과 지난 소식을 합쳐 최근 순 10개까지 |
 | `sources` | 출처별 수집 상태. 아직 한 번도 수집하지 못했으면 `last_success_at`은 `null`이다. "연준 자료를 불러오지 못했어요" 안내에 쓴다. 화면에는 서버 연결 때 추가한다. |
 
-`major`의 소식은 `fresh`나 `past`에도 들어 있을 수 있다. 중요도 1~2점인 소식은 어느 목록에도 넣지 않는다.
+`major`의 소식은 `fresh`나 `past`에도 들어 있을 수 있다. 중요도 1~2점인 소식은 일반 목록에서 제외한다. 기업별 맞춤 목록은 별도 기준을 쓴다.
 
 ## 2. 새 소식 확인 `GET /events/new?since=`
 
@@ -98,7 +263,7 @@
 | `since` | 예 | 마지막으로 받은 `checked_at` |
 
 ```json
-{ "checked_at": "2026-12-23T22:31:00+09:00", "events": [Event] }
+{ "checked_at": "2026-12-23T22:31:00+09:00", "events": [] }
 ```
 
 - `events`: `since` 뒤에 화면에 올라온 새 소식(중요도 3점 이상, 발표 후 24시간 미만). 없으면 `[]`
@@ -111,6 +276,8 @@
 > FastAPI에서는 `/events/new`를 `/events/{id}`보다 먼저 등록해야 한다. 순서가 바뀌면 `new`를 `id`로 읽는다.
 
 ## 4. 질문 `POST /ask`
+
+아래 요청과 응답은 티커를 생략한 일반 질문 예시다.
 
 ```json
 {
@@ -125,6 +292,7 @@
 | 보내는 값 | 필수 | 설명 |
 |---|---|---|
 | `question` | 예 | 1~500자 |
+| `ticker` | 기업 질문만 | 지원하는 종목 코드. 이 경우 `event_id`도 필수이며 응답은 E를 따른다. |
 | `event_id` | 아니요 | 소식 상세에서 물으면 그 소식의 `id`. 전체 채팅이면 `null` |
 | `history` | 아니요 | 같은 대화창에서 최근에 주고받은 말. 오래된 것부터 3개까지 **[제안]**. 없으면 `[]` |
 
@@ -158,7 +326,7 @@
 
 ## Event
 
-모든 API가 같은 모양을 쓴다.
+일반 뉴스 목록과 단건 조회에서 사용하는 형식이다. 맞춤 카드 형식은 D를 따른다.
 
 | 이름 | 형식 | 설명 |
 |---|---|---|
@@ -224,3 +392,5 @@
 | 새 소식 알림 | `getNewEvents` | `GET /events/new` |
 | 목록에 없는 소식 열기 | `getEvent` | `GET /events/{id}` |
 | 전체 채팅, 소식에 대해 묻기 | `askQuestion` | `POST /ask` |
+| 관심 기업 선택·목록 | `getCompanies`, `getBriefings` [제안] | `GET /companies`, `GET /briefings` |
+| 기업별 질문 | `askQuestion` 확장 [제안] | `POST /ask`에 기업·사건 전달 |
