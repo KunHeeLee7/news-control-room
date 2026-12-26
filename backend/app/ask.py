@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import secrets
+import unicodedata
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -23,11 +24,31 @@ NO_FILING = "이 질문에 답할 사건과 기업 공시 근거를 함께 확�
 UNAVAILABLE = "지금은 공시를 조회할 수 없어요. 잠시 후 다시 시도해 주세요."
 MODEL_ERROR = "지금은 답변을 생성할 수 없어요. 잠시 후 다시 시도해 주세요."
 POLICY = "매매 추천과 주가 예측은 제공하지 않아요."
+# Only exempt neutral short-sale terms. Check the rest of the sentence as usual.
+SHORT_SALE_TERM = re.compile(
+    r"공매도(?=제도|규제|정책|금지|재개|허용|제한|잔고|거래량|비중|현황|동향|개편|관련|란|의미|뜻|"
+    r"(?:가|는|의|를)?(?:뭐|무엇|어떤제도|정의|의미|뜻|설명))"
+)
 ADVICE = re.compile(
-    r"매수|매도|투자추천|종목추천|매매추천|사도될|사야(?:해|하|될|할|돼)|팔아야|살까|팔까|목표가|"
-    r"(?:주가|가격).{0,15}(?:예측|예상|전망|오를|내릴|얼마|상승|하락)|buy|sell|pricetarget|predict.*price",
+    r"매수|매도|투자추천|종목추천|매매추천|사도(?:될|돼|되)|사야(?:해|하|될|할|돼)|"
+    r"팔아야|팔아도(?:될|돼|되)|살까|팔까|사세요|파세요|목표가|"
+    r"(?:주식|종목)(?:을|를)?(?:사자|팔자)|"
+    r"(?:주가|가격).{0,15}(?:예측|예상|전망|오를|내릴|얼마|상승|하락)|pricetarget|predict.*price",
     re.IGNORECASE,
 )
+TRADE_EN = re.compile(
+    r"(?<![a-z])(?:b\s*u\s*y|s\s*e\s*l\s*l)(?:ing)?(?![a-z])|"
+    r"\b(?:should\s+i\s+short|short\s+(?:this|the)\s+stock|price\s+forecast)\b",
+    re.IGNORECASE,
+)
+
+
+def _restricted(text: str) -> bool:
+    text = unicodedata.normalize("NFKC", text)
+    compact = "".join(text.split())
+    if compact.rstrip("?.!") == "공매도":
+        return False
+    return bool(TRADE_EN.search(text) or ADVICE.search(SHORT_SALE_TERM.sub(" ", compact)))
 
 
 class UnknownEvent(Exception):
@@ -52,6 +73,7 @@ class AnswerInput:
     facts: tuple[Fact, ...]
     reason: str | None = None
     unknown: str | None = None
+    company_names: tuple[str, ...] = ()
 
 
 class Draft(BaseModel):
@@ -66,16 +88,40 @@ class Draft(BaseModel):
 Answerer = Callable[[AnswerInput], Draft | None]
 
 
+def _compact(text: str) -> str:
+    return "".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+def _demo_relation(data: AnswerInput, question: str) -> bool:
+    """Accept a complete relation question, never just a keyword within a new claim."""
+    names = {_compact(name) for name in (data.ticker, *data.company_names) if name}
+    aliases = "|".join(re.escape(name) for name in sorted(names))
+    company = rf"(?:(?:이|해당|선택한|관심)?(?:기업|회사|종목)|{aliases})"
+    # A named release such as "성장률 발표" must refer to a word in this event's title.
+    release = re.fullmatch(r"([가-힣a-z0-9]{2,})발표[와과](.+)", question)
+    if release and release[1] != "해당":
+        words = {_compact(word) for word in re.findall(r"\w+", data.facts[0].title)}
+        if release[1] not in words:
+            return False
+        question = release[2]
+    return bool(
+        re.fullmatch(
+            rf"(?:(?:이|해당)(?:발표|사건|뉴스|소식)[이가와과은는]?)?"
+            rf"(?:왜)?(?:{company}[와과은는이가]?)?"
+            r"(?:(?:어떤|무슨)?(?:관련|관련성|관계|상관)이?있(?:어|나요|어요)|"
+            r"연결(?:했어|했나요|됐어|됐나요|돼)|(?:관련|연결)(?:된)?(?:이유|근거)(?:는|가뭐야|를알려줘)?)",
+            question,
+        )
+    )
+
+
 def demo_answer(data: AnswerInput) -> Draft | None:
     """Small deterministic fixture, not a general factual or investment model."""
     if data.ticker:
-        if data.history and re.fullmatch(
-            r"(?:그럼|그러면)?\s*(?:더|추가로)?\s*확인할 (?:점|것)은?\??", data.question
-        ):
+        question = _compact(data.question).rstrip("?.!")
+        if data.history and re.fullmatch(r"(?:그럼|그러면)?(?:더|추가로)?확인할(?:점|것)은?", question):
             return Draft(answer=data.unknown, citations=(1, 2))
-        if not re.search(r"관련|연결|관계|근거|이유|왜|무슨 상관|어떤 영향|어떻게 영향", data.question):
-            return None
-        if re.search(r"중단|금지됐|전면 금지|확정|얼마|몇 퍼센트", data.question):
+        if not _demo_relation(data, question):
             return None
         return Draft(answer=f"{data.reason} {data.unknown}", citations=(1, 2))
     return Draft(
@@ -158,12 +204,13 @@ class _Company:
     revision: int
     event: Fact
     checked: VisibleMatch | None
+    names: tuple[str, ...]
 
 
 def _company(db, body):
     with db.transaction() as c:
         co = c.execute(
-            "SELECT company_id,ticker FROM companies WHERE ticker=?", (body.ticker,)
+            "SELECT company_id,ticker,name_ko,name_en FROM companies WHERE ticker=?", (body.ticker,)
         ).fetchone()
         if not co:
             raise UnsupportedTicker
@@ -188,7 +235,11 @@ def _company(db, body):
             except (LookupError, ValueError, OverflowError):
                 checked = None
         return _Company(
-            co["ticker"], event["revision"], Fact(event["title_ko"], event["summary_ko"]), checked
+            co["ticker"],
+            event["revision"],
+            Fact(event["title_ko"], event["summary_ko"]),
+            checked,
+            (co["name_ko"], co["name_en"]),
         )
 
 
@@ -239,13 +290,13 @@ class QuestionService:
         numbers = result.citations
         if not numbers or len(set(numbers)) != len(numbers) or max(numbers) > len(data.facts):
             return None
-        if ADVICE.search(re.sub(r"\s+", "", result.answer)):
+        if _restricted(result.answer):
             return None
         return result
 
     def answer(self, db: Database, body: AskRequest):
         label = "[예시] " if db.demo or self.answerer is demo_answer else ""
-        restricted = bool(ADVICE.search(re.sub(r"\s+", "", body.question)))
+        restricted = _restricted(body.question)
         if body.ticker:
             return self._answer_company(db, body, label, restricted)
 
@@ -303,6 +354,7 @@ class QuestionService:
             (record.event, Fact(part.section, part.text)),
             checked.result.reason_ko,
             checked.result.unknown_ko,
+            company_names=record.names,
         )
         result = self._generate(db, data)
         current = _company(db, body)

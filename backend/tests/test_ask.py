@@ -154,7 +154,8 @@ def test_same_scope_only_last_three_pairs_and_no_raw_history_in_storage(db):
     save_result(db, ("rule", 1, "cars"), "direct", "auto")
     publish(db, 2, event_id="other")
     save_result(db, ("other", 1, "chip"))
-    provider = Mock(wraps=demo_answer)
+    # Distinct history sentinels are intentionally outside the offline demo templates.
+    provider = Mock(return_value=Draft(answer="확인한 근거입니다.", citations=(1, 2)))
 
     def dump():
         with db.transaction() as c:
