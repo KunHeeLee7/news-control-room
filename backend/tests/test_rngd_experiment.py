@@ -269,7 +269,8 @@ def test_suite_uses_same_instructions_and_keeps_answers_private(ready):
     ]
     out = {}
     run.suite(factory, parts, ai, out)
-    assert out["passed"] and out["prompt_version"] == 5
+    assert out["passed"] and out["prompt_version"] == 6
+    assert "공시 당시로 시작" in ai.generate.call_args_list[1].args[0]
     assert ai.embed.call_count == ai.generate.call_count == 3
     ai.embed_batch.assert_not_called()
     instructions = set()

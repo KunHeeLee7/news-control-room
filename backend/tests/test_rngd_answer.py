@@ -97,3 +97,30 @@ def test_provider_error_not_leaked(tmp_path, code, content):
         assert result.status_code == 503
         assert "secret" not in result.text and "private-test-key" not in result.text
         assert client.get("/events").status_code == 200
+
+
+def test_only_instruction_echo_before_known_dates_is_removed(tmp_path):
+    reply = (
+        "한국어 2023년 10월 18일 기준 원문에 따르면 변경됐어요. "
+        "한국어 2023년 2월 24일 공시 당시 내용입니다. "
+        "한국어 번역입니다. 한국어 2024년 3월 1일 기준 원문은 따로 있어요."
+    )
+
+    def respond(request):
+        payload = json.loads(request.content)
+        assert "한국어 연월일" not in payload["messages"][0]["content"]
+        value = json.dumps({"answer": reply, "citations": [1, 2]})
+        return httpx.Response(200, json={"choices": [{"message": {"content": value}}]})
+
+    answer = model(make_db(tmp_path), respond)
+    result = answer(
+        AnswerInput(
+            "관련이 있어?",
+            (),
+            "NVDA",
+            (Fact("발표", "변경"), Fact("공시", "위험")),
+            published_on=("2023-10-18", "2023-02-24"),
+        )
+    )
+    assert result.answer == reply.replace("한국어 ", "", 2)
+    assert result.citations == (1, 2)

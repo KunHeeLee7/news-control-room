@@ -3,9 +3,17 @@
 import json
 import re
 from dataclasses import asdict
+from datetime import date as calendar_date
 
 from .ask import AnswerInput, Draft
 from .rngd import RngdClient
+
+PROMPT_VERSION = 4
+
+
+def _display_date(iso: str) -> str:
+    value = calendar_date.fromisoformat(iso)
+    return f"{value.year}년 {value.month}월 {value.day}일"
 
 
 def prompt(data: AnswerInput) -> str:
@@ -23,10 +31,13 @@ def prompt(data: AnswerInput) -> str:
             payload["facts"], ("event", "filing"), data.published_on, strict=True
         ):
             fact.update(kind=kind, published_on=date)
+        event_day, filing_day = map(_display_date, data.published_on)
         rules = (
             "기업 질문에는 아래 두 근거를 비교하는 답변만 허용합니다. 후속 질문에도 같은 규칙입니다. "
-            "한 문장은 1번 발표의 날짜와 변경 내용, 다른 문장은 2번 공시의 날짜와 당시 기업 상황을 "
-            "설명하세요. 날짜는 한국어 연월일로 쓰세요. 공시 속 제품을 묻는 경우에도 두 문장을 모두 쓰고 "
+            "1번 published_on은 원문 기준일이며 최초 발표일이나 시행일로 단정할 수 없습니다. "
+            f"첫 문장을 ‘{event_day} 기준 원문에 따르면’으로 시작하고 변경 내용을 쓰세요. "
+            f"두 번째 문장은 ‘{filing_day} 공시 당시’로 시작하고 당시 기업 상황만 설명하세요. "
+            "공시 속 제품을 묻는 경우에도 두 문장을 모두 쓰고 "
             "해당 제품명은 공시 문장에만 넣으세요. 두 자료의 공통점과 연결의 한계를 밝히세요. "
             "앞선 공시는 나중 발표의 결과를 보여주지 않습니다. 발표에 명시되지 않은 개별 적용이나 "
             "실제 결과를 묻는다면 추정하거나 관련 설명으로 대신하지 말고 보류하세요. "
@@ -72,4 +83,12 @@ class RngdAnswerer:
         self.client = client
 
     def __call__(self, data: AnswerInput) -> Draft | None:
-        return parse(self.client.generate(prompt(data)))
+        draft = parse(self.client.generate(prompt(data)))
+        if draft is None or not data.ticker:
+            return draft
+        # Only remove a leaked formatting instruction before a verified source date.
+        text = draft.answer
+        for day in data.published_on:
+            prefix = re.escape(_display_date(day))
+            text = re.sub(rf"(?:^|(?<=\. ))한국어 (?={prefix} (?:기준 원문|공시 당시))", "", text)
+        return Draft(answer=text, citations=draft.citations)

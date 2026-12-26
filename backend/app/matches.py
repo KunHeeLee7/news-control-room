@@ -130,6 +130,9 @@ def _unique_fields(pairs):
     return result
 
 
+PROMPT_VERSION = 6
+
+
 def _prompt(event: MatchInput, parts: tuple[Paragraph, ...]) -> str:
     # IDs and URL fields stay on the server. Only local, one-based numbers can be cited.
     payload = {
@@ -155,6 +158,9 @@ def _prompt(event: MatchInput, parts: tuple[Paragraph, ...]) -> str:
         "단지 자료가 부족하거나 관계가 불분명하면 null입니다. "
         "마크다운이나 앞뒤 설명 없이 JSON 객체 한 개만 출력하세요. 필드는 relation, reason_ko, unknown_ko, "
         "candidate_numbers만 사용하세요. reason_ko에는 사건과 기업의 관계를 한국어로 설명하세요. "
+        "간접 관계의 reason_ko는 두 문장입니다. 첫 문장은 공시 당시로 시작하여 과거의 노출만 말하세요. "
+        "둘째 문장은 이번 사건과 과거 공시에서 겹치는 제품이나 지역만 설명하세요. "
+        "과거 공시에 나온 제품이 새 규제 대상에 포함된다고 서술하지 마세요. "
         "unknown_ko는 모든 판정에서 반드시 비어 있지 않은 한국어 문자열입니다. "
         "자료만으로 확인할 수 없는 구체적인 내용 한 가지를 짧은 문장으로 적으세요. "
         "무관한 경우에도 자료의 범위를 설명하세요. 두 문장에는 한글, 영문, 숫자, 공백, 쉼표, 마침표만 사용하세요. "

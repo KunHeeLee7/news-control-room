@@ -18,7 +18,7 @@ from .company_knowledge import DEMO_PATH, DOC_ID, load_version
 from .db import LIVE, Database
 from .demo_matches import EVENT
 from .filing_index import FilingIndex, _id, _metadata
-from .matches import MatchInput, Relation, judge
+from .matches import PROMPT_VERSION, MatchInput, Relation, judge
 from .rngd import RngdClient, RngdError, RngdSettings
 
 MODEL = "furiosa-ai/Qwen3-Embedding-8B"
@@ -26,7 +26,6 @@ GENERATOR = "furiosa-ai/gemma-4-31B-it-FP8-block"
 DIM = 4096
 TARGET = "risk-151"
 BATCH = 16
-PROMPT_VERSION = 5
 
 
 @dataclass(frozen=True)

@@ -20,7 +20,7 @@ from .demo_matches import EVENT, fixed_reply
 from .main import create_app
 from .match_jobs import ensure_match
 from .rngd import RngdError
-from .rngd_answer import RngdAnswerer
+from .rngd_answer import PROMPT_VERSION, RngdAnswerer
 from .rngd_experiment import GENERATOR, TARGET, live_client
 
 QUESTIONS = (
@@ -139,7 +139,7 @@ def main():
     report = {
         "utc": start.isoformat(),
         "model": GENERATOR,
-        "prompt_version": 2,
+        "prompt_version": PROMPT_VERSION,
         "mode": "live" if args.run else "preflight",
         "cases": [],
     }
