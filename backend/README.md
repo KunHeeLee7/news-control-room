@@ -64,12 +64,34 @@ with TemporaryDirectory() as folder:
 - rules.py는 PRD의 초기값을 사용한다. 공식 링크 존재와 기사 수는 사실 여부를 보증하지 않는다. 확인한 상충 사례는 review(event_id,"conflict",reason,0.2)로 표시한다. clear_review로 명시적으로 해제한다. 주기적으로 refresh_scores()를 호출해 시간 경과에 따른 화제성을 갱신한다. 시연 DB에서는 점수를 바꾸지 않는다. 대표 점수·충돌 상태의 상세 이유는 내부 전용이다.
 - reserve_call(scope,start,end,limit,request)는 공통 키의 한도 구간 [start,end)에서 전송 전에 슬롯을 확보한다. request에 model, task, 선택 article_id를 준다. 반환값이 None이면 호출 보류, 그 외에는 finish_call(request_id,"ok",elapsed_ms) 등으로 마친다. 실패와 재시도도 한도에 포함한다. 서로 다른 DB나 별도 도구의 호출까지 집계하지 않는다.
 
+## v1 업그레이드 전 백업과 복원
+
+[작업 1.1](../docs/tasks-prd-관심기업브리핑.md) · [구현](app/snapshots.py) · [검증 기록](../docs/개발기록.md#작업-11-검증)
+
+**백업과 복원 모두 새 파일을 만든다.** 기존 DB와 백업 파일을 그대로 보존한다. 아래 명령은 `backend` 폴더에서 기존 데모 DB를 대상으로 실행한다. 데모가 없다면 위의 예시 생성 명령을 먼저 실행한다. 실사용 DB를 다룰 때는 별도 경로를 정하고 `--demo`를 뺀다.
+
+```powershell
+$folder = Join-Path "data" ("rehearsal-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $folder | Out-Null
+uv run python -m app.snapshots backup data/demo.sqlite3 "$folder/before.sqlite3" --demo
+if ($LASTEXITCODE -ne 0) { throw "백업 실패" }
+uv run python -m app.snapshots restore "$folder/before.sqlite3" "$folder/restored.sqlite3" --demo
+if ($LASTEXITCODE -ne 0) { throw "복원 실패" }
+```
+
+1. 두 명령에서 `verified`, 모드, 7개 테이블의 행 수를 확인한다. 입력 파일이 없으면 새 DB를 만들지 않고 실패한다. 대상 폴더는 미리 준비한다.
+2. 한 시점의 확정된 내용만 SQLite 백업 API로 읽는다. 임시 복사본의 무결성·외래 키, 행 수, 현재 카드와 이력의 ID·버전이 일치해야 최종 파일을 만든다. WAL 파일을 수동으로 따로 복사할 필요가 없다.
+3. 기존 대상이나 같은 이름의 `-wal`, `-shm`, `-journal`이 있으면 멈춘다. 실패 시 입력을 보존하고 원인을 확인한 뒤 다른 새 경로에서 다시 시도한다. 운영 중인 파일에 덮어쓰지 않는다.
+4. 후속 업그레이드 시험은 `restored.sqlite3` 복원본만 대상으로 한다. 실패하면 원래 백업에서 다시 새 복원본을 만든다. 서버의 DB 연결 경로는 자동 전환되지 않는다.
+
+Python에서는 `db.backup(새_경로)`가 테이블별 행 수를 반환하고 `Database.restore(백업_경로, 새_경로, demo=True)`가 검증된 새 DB를 반환한다. 비어 있지 않은 기존 DB는 앱 ID, 버전, v1의 테이블·뷰·트리거 정의와 모드를 확인한다. 수동으로 스키마를 변경한 파일은 거절될 수 있다. 현재 지원 범위는 SQLite v1이다. Chroma 데이터는 포함하지 않는다.
+
 ## Chroma 연결
 
 - app.vectors.VectorStore(db)를 같은 서버에서 한 번 만들고 종료 시 store.client.close()를 호출한다. data/news.chroma 또는 data/demo.chroma 하위에 chroma_chunks가 생긴다. Windows에서 저장소 경로에 한글이 있으면 조각이 많아진 뒤 Chroma가 다시 열리지 않으므로 C:/ProgramData/news-control-room 아래에 대신 만든다. 실제 위치는 store.path다. 저장소 폴더를 옮기면 새 위치에 만들어지므로 db.requeue_index()로 다시 넣는다. 내장 임베딩 모델은 내려받지 않는다.
 - 단일 색인 작업자가 db.pending_index()를 읽는다. job["document"]의 긴 전문을 누락 없이 나누고 Qwen 임베딩을 받은 다음 store.write(job, chunks, vectors)로 저장한다. 각 조각과 벡터는 1대1이다. 실패 시 db.finish_index(job, ok=False)를 사용한다. 색인은 나중에 다시 시도할 수 있다. 다음 claim_next()를 부르기 전에 pending_index()를 비운다. 색인 전인 카드는 검색되지 않아 같은 사건의 카드가 두 장 생길 수 있다.
 - store.search(vector, kind="card", since=start, limit=5)는 사건 카드 후보를 찾는다. 원문 질의는 kind="article"을 쓰고 상세 화면에서는 event_id도 전달한다. 시간 범위는 초 단위 [since,until)이다. 모델 변경 시 기존 컬렉션과 다른 차원의 벡터를 섞지 않는다.
-- db.backup(새 파일 경로)으로 SQLite를 복사한다. Chroma는 별도다. 벡터 저장소를 잃은 경우 db.requeue_index() 후 같은 임베딩으로 다시 저장한다. 완료할 때까지 검색 결과가 비어 있을 수 있다.
+- 벡터 저장소를 잃은 경우 db.requeue_index() 후 같은 임베딩으로 다시 저장한다. 완료할 때까지 검색 결과가 비어 있을 수 있다.
 
 ## 이번 구현의 경계
 

@@ -9,11 +9,13 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from . import snapshots
+
 ROOT = Path(__file__).resolve().parents[1]
 LIVE = ROOT / "data/news.sqlite3"
 DEMO = ROOT / "data/demo.sqlite3"
 KST = timezone(timedelta(hours=9))
-APP_ID = 1313034835
+APP_ID = snapshots.APP_ID
 CARD_FIELDS = (
     "title_ko",
     "summary_ko",
@@ -74,18 +76,18 @@ class StaleWork(Exception):
 class Database:
     def __init__(self, path=LIVE, *, demo=False):
         self.path = Path(path).resolve()
+        self.demo = demo
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as c:
-            version = c.execute("PRAGMA user_version").fetchone()[0]
-            app_id = c.execute("PRAGMA application_id").fetchone()[0]
-            if version == 0 and not app_id and not c.execute("SELECT 1 FROM sqlite_master").fetchone():
-                c.executescript((ROOT / "migrations/001_init.sql").read_text(encoding="utf-8"))
+            if (
+                c.execute("PRAGMA user_version").fetchone()[0] == 0
+                and c.execute("PRAGMA application_id").fetchone()[0] == 0
+                and not c.execute("SELECT 1 FROM sqlite_schema").fetchone()
+            ):
+                c.executescript(snapshots.V1_SQL.read_text(encoding="utf-8"))
                 if demo:
                     c.execute("UPDATE service_state SET mode='demo'")
-            elif (app_id, version) != (APP_ID, 1):
-                raise ValueError("Unrecognized database. No migration applied.")
-            if c.execute("SELECT mode FROM service_state").fetchone()[0] != ("demo" if demo else "live"):
-                raise ValueError("Demo/live database mismatch")
+            snapshots.validate(c, demo=demo)
 
     def _connect(self):
         c = sqlite3.connect(self.path, timeout=5, isolation_level=None)
@@ -576,10 +578,13 @@ class Database:
             return bool(cur.rowcount)
 
     def backup(self, destination):
-        target = Path(destination)
-        target.touch(exist_ok=False)
-        with closing(self._connect()) as src, closing(sqlite3.connect(target)) as dst:
-            src.backup(dst)
+        return snapshots.copy_verified(self.path, destination, demo=self.demo)
+
+    @classmethod
+    def restore(cls, source, destination, *, demo=False):
+        """Restore into a new path. Never overwrite the running database."""
+        snapshots.copy_verified(source, destination, demo=demo)
+        return cls(destination, demo=demo)
 
 
 if __name__ == "__main__":

@@ -147,6 +147,21 @@ def test_scenario(db):
     assert db.resolve_evidence(1, "gdp")["url"] == "https://example.org/1"
 
 
+def test_backup_preserves_follow_up_history(db, tmp_path):
+    publish(db, 1)
+    publish(db, 2, "update", key_value="4.4%")
+    backup = tmp_path / "before.sqlite3"
+    db.backup(backup)
+    publish(db, 3, "update", key_value="4.5%")
+    restored = Database.restore(backup, tmp_path / "restored.sqlite3")
+    assert restored.load_event("gdp", T)["key_value"] == "4.4%"
+    assert db.load_event("gdp", T)["key_value"] == "4.5%"
+    with restored.transaction() as c:
+        assert tuple(c.execute("SELECT id, revision FROM events").fetchone()) == ("gdp", 2)
+        rows = c.execute("SELECT event_id, revision FROM event_versions ORDER BY revision")
+        assert [tuple(row) for row in rows] == [("gdp", 1), ("gdp", 2)]
+
+
 def test_promote_and_cursor(db):
     publish(db, 1, kind=2)
     lists = db.load_lists(T)
