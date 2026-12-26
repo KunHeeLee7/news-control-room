@@ -1,6 +1,7 @@
 """Furiosa OpenAI 호환 API. 생성과 임베딩은 전송 시도마다 SQLite에서 한도를 확보한다."""
 
 import argparse
+import json
 import math
 import os
 import re
@@ -216,10 +217,36 @@ class RngdClient:
     def generate(self, prompt: str) -> str:
         return self._run("generate", self.settings.model, prompt, self._generate_once)
 
-    def _generate_once(self, prompt: str) -> str:
+    def generate_json(
+        self, system: str, user: str, *, max_tokens: int = 1000, temperature: float = 0
+    ) -> dict:
+        """지시와 자료를 나눠 보내고 JSON 객체 하나를 받는다."""
+
+        def send(_: str) -> dict:
+            text = self._generate_once(
+                user,
+                system,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                response_format={"type": "json_object"},
+            )
+            found = re.search(r"\{.*\}", text, re.DOTALL)
+            try:
+                value = json.loads(found[0]) if found else None
+            except (ValueError, RecursionError):
+                value = None
+            if not isinstance(value, dict):
+                raise RngdError("invalid_generation")
+            return value
+
+        return self._run("generate", self.settings.model, f"{system}\n{user}", send)
+
+    def _generate_once(self, prompt: str, system: str | None = None, **options) -> str:
+        messages = [{"role": "user", "content": prompt}]
+        if system:
+            messages.insert(0, {"role": "system", "content": system})
         result = self._request(
-            "chat/completions",
-            {"model": self.settings.model, "messages": [{"role": "user", "content": prompt}]},
+            "chat/completions", {"model": self.settings.model, "messages": messages} | options
         )
         try:
             content = result["choices"][0]["message"]["content"]

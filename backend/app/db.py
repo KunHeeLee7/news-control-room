@@ -297,6 +297,61 @@ class Database:
             )
             return [dict(row) for row in rows]
 
+    def compare_candidates(self, published_at, *, indicator=None, period_key=None, days=7, limit=20):
+        """Cards to compare with an article. An exact indicator and period match wins at any age."""
+        at = time_of(published_at)
+        columns = """SELECT id AS event_id, revision, title_ko, summary_ko, published_at, indicator, period_key,
+                     EXISTS(SELECT 1 FROM event_updates u WHERE u.event_id=events.id) AS has_official"""
+        with self.transaction() as c:
+            rows = []
+            if indicator and period_key:
+                rows = c.execute(
+                    columns
+                    + """, 1 AS same_topic FROM events WHERE indicator=? AND period_key=?
+                    ORDER BY published_at DESC, id LIMIT 1""",
+                    (indicator, period_key),
+                ).fetchall()
+            if not rows:
+                # A different known indicator or period is a different event. Unknown values stay in.
+                rows = c.execute(
+                    columns
+                    + """, 0 AS same_topic FROM events
+                    WHERE published_at>=:start AND published_at<=:end
+                      AND (:indicator IS NULL OR indicator IS NULL OR indicator=:indicator)
+                      AND (:period IS NULL OR period_key IS NULL OR period_key=:period)
+                    ORDER BY (:indicator IS NOT NULL AND indicator IS :indicator) DESC,
+                             abs(julianday(published_at)-julianday(:at)), id LIMIT :limit""",
+                    {
+                        "start": stamp(at - timedelta(days=days)),
+                        "end": stamp(at + timedelta(days=days)),
+                        "at": stamp(at),
+                        "indicator": indicator,
+                        "period": period_key,
+                        "limit": limit,
+                    },
+                ).fetchall()
+            return [dict(row) for row in rows]
+
+    @staticmethod
+    def _same_topic(c, target, topic):
+        """Other cards with this indicator and period, unless their country or institution differs."""
+        if not topic["indicator"] or not topic["period_key"]:
+            return set()
+        rows = c.execute(
+            "SELECT id, country, institution FROM events WHERE indicator=? AND period_key=? AND id<>?",
+            (topic["indicator"], topic["period_key"], target),
+        )
+        return {
+            row["id"]
+            for row in rows
+            if not any(
+                topic_key(row[key])
+                and topic_key(topic[key])
+                and topic_key(row[key]) != topic_key(topic[key])
+                for key in ("country", "institution")
+            )
+        }
+
     def apply_result(
         self, article_id, expected_tries, decision, now=None, *, new_id=None, candidates=None
     ):
@@ -324,7 +379,10 @@ class Database:
                     chosen = next((item for item in candidates if item["event_id"] == target), None)
                     if chosen is None:
                         raise ValueError("Target outside candidate list")
-                    if chosen["revision"] != prev["revision"]:
+                    if any(
+                        chosen.get(key, prev[key]) != prev[key]
+                        for key in ("revision", "indicator", "period_key")
+                    ):
                         raise StaleCandidate(target)
                 incoming = decision.get("card") or {}
                 for key in TOPIC:
@@ -360,6 +418,30 @@ class Database:
                     ).fetchone()
                 ):
                     raise ValueError("Unrelated evidence")
+            incoming = decision.get("card") or {}
+            topic = {
+                key: incoming[key] if topic_key(incoming.get(key)) else prev[key] if prev else None
+                for key in TOPIC
+            }
+            # The first headline often omits the period. Learn it from a later one on the same indicator.
+            learns = (
+                action == "attach"
+                and topic_key(topic["period_key"])
+                and not topic_key(prev["period_key"])
+                and topic_key(prev["indicator"])
+                and prev["indicator"] == incoming.get("indicator")
+            )
+            if action != "attach" or learns:
+                twins = self._same_topic(c, target, topic)
+                seen = {
+                    item["event_id"]
+                    for item in candidates or []
+                    if all(item.get(key) == topic[key] for key in ("indicator", "period_key"))
+                }
+                if candidates is not None and twins - seen:
+                    # Another worker gave this topic to a card after the candidates were read.
+                    raise StaleCandidate(target)
+                learns = learns and not twins
             if action != "attach":
                 card = decision["card"]
                 data = {k: card[k] for k in CARD_FIELDS}
@@ -401,6 +483,8 @@ class Database:
                         f"INSERT INTO events ({','.join(data)}) VALUES ({','.join('?' for _ in data)})",
                         tuple(data.values()),
                     )
+            elif learns:
+                c.execute("UPDATE events SET period_key=? WHERE id=?", (incoming["period_key"], target))
             c.execute(
                 """UPDATE articles SET event_id=?,relation=?,state='done',lease_until=NULL,last_error=NULL,
                 title_ko=coalesce(?,title_ko) WHERE id=?""",

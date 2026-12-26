@@ -254,6 +254,23 @@ with TemporaryDirectory() as folder:
 
 현재는 SQLite와 파이썬 표준 라이브러리로 조회한다. 기존 기사 벡터 실험 모듈을 호출하지 않는다. 대량 누적 시 제목 비교 비용과 실제 사건 30건의 판별 정확도는 아직 측정하지 않았다.
 
+## 이름표로 같은 사건 찾기
+
+[분류 코드](app/classify.py) · [시험](tests/test_classify.py)
+
+기사마다 Gemma가 이름표(지표와 대상 기간)와 글의 종류를 붙인다. 뉴스 벡터는 쓰지 않는다.
+
+1. `label_article(client, job)`이 이름표를 돌려준다. `is_event`가 거짓이면 해설·시장·예고 글이므로 카드로 만들지 않는다.
+2. `match_event(db, client, job, label)`이 같은 사건을 찾는다. **지표와 기간이 모두 같은 카드가 있으면 바로 묶는다.** 없으면 앞뒤 7일의 카드 최대 20장을 SQLite에서 꺼내 Gemma가 비교한다.
+3. 결과의 `action`, `relation`, `event_id`로 판정을 만들고 `apply_result(..., candidates=match.candidates)`에 넘긴다. 카드에는 `label.indicator`와 `label.period_key`를 넣는다. `StaleCandidate`가 나오면 2번부터 다시 한다.
+
+- 이름표는 코드에 적힌 16개 지표만 쓴다. "물가"처럼 어느 지표인지 모르는 이름은 비워 둔다. 비워 두지 않으면 CPI물가 카드와 나뉜다.
+- 기간은 제목이나 본문에 적힌 것만 믿는다. 모델이 기사 날짜로 짐작한 기간은 버린다. 주간 실업수당과 금리 결정은 월로 묶지 않는다.
+- 기간 없이 만든 카드는 같은 지표의 다음 기사에서 기간을 알게 되면 채운다.
+- 위 1.3의 `find_candidates`는 그대로 남아 있다. 이 분류는 제목 단어가 겹치지 않는 기사도 찾으려고 `compare_candidates`를 쓴다.
+
+수집과 카드 작성은 아직 연결하지 않았다.
+
 ## v1 업그레이드 전 백업과 복원
 
 [작업 1.1](../docs/tasks-prd-관심기업브리핑.md) · [구현](app/snapshots.py) · [검증 기록](../docs/개발기록.md#작업-11-검증)
