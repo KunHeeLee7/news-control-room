@@ -25,14 +25,29 @@ Relation = Literal["direct", "indirect", "unrelated"]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
+# Check punctuation in context. Mask only for the character check so prices,
+# signs and times survive unchanged in the answer and its length check.
+_ECONOMIC_NOTATION = re.compile(
+    r"[$€£¥₩](?= *[+−-]?(?:[0-9]|\.[0-9]))"
+    r"|−(?=[$€£¥₩]?[0-9])"
+    r"|(?<![A-Za-z])S&P(?![A-Za-z])"
+    r"|(?<=원)/(?=달러)|(?<=달러)/(?=원)|(?<=USD)/(?=KRW)"
+    # A heading or clock may contain a colon. Never allow arbitrary URI schemes.
+    r"|[가-힣)%] *:(?= *\S)"
+    r"|(?<![A-Za-z0-9.+-])(?:[0-9]+|CPI|PPI|PCE|GDP|EPS|FOMC|PMI|ETF|USD|KRW) *:"
+    r"(?= +\S|[가-힣0-9$€£¥₩+−-])"
+)
+
+
 def plain_korean(value: str) -> str:
     # Plain sentences only. Do not accept markup, URI syntax or source identifiers in prose.
     text = unicodedata.normalize("NFKC", value)
-    if not re.fullmatch(r"""[가-힣A-Za-z0-9 ,.!?%()'"“”‘’·+\-~…–—]+""", text):
+    checked = _ECONOMIC_NOTATION.sub(" ", text)
+    if not re.fullmatch(r"""[가-힣A-Za-z0-9 ,.!?%()'"“”‘’·+\-~…–—]+""", checked):
         raise ValueError("Expected plain text")
     if not re.search("[가-힣]", text) or re.search(
         r"[\w-]\.[a-z가-힣]{2,}|(?:\d{1,3}\.){3}\d{1,3}|(?:risk|business)-\d+"
-        r"|[a-z]+-fy\d+|(?:article|event|document|company|part)[ -]?id\s*\d+",
+        r"|[a-z]+-fy\d+|(?:article|event|document|company|part)[ -]?id\s*(?::\s*)?\d+",
         text,
         re.IGNORECASE,
     ):
