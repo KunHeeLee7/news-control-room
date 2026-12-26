@@ -72,6 +72,19 @@
 
 **시연** — 엔비디아를 고르고 카드를 연다. “수출이 중단됐어?”라는 후속 질문에 자료가 부족하면 단정하지 않는다.
 
+## 5단계 전 백엔드 독립 감사
+
+- [x] **5단계 전 백엔드 독립 감사** — 4.4 승인 커밋만 별도 환경에 꺼내 전체 검사와 독립 시나리오로 DB·복구·공시·호출량·판정·조회·질문을 대조한다. **검증** 재현 절차, 기대값과 실제값, 우선순위, 미측정 범위를 남긴다. 감사 중에는 서비스 코드를 수정하지 않고 5.1은 시작하지 않는다.
+
+[감사 결과와 재현 코드](백엔드-독립감사.md) · [실행 기록](개발기록.md#백엔드-독립-감사) · **승인 완료**. 민호가 A를 먼저 진행하기로 했다. B 이후는 후속 제안이다.
+
+| 순서 | 후속 작업 제안 | 마칠 기준 |
+|---|---|---|
+| A | 미래 시각 기사 발행 보류 | 발표 전 목록·알림·질문 노출 0건, 발표 뒤 한 번만 발행 |
+| B | 대표 근거 선정 기준 합의 | 두 문단을 저장·재조회해도 핵심 제품 근거가 카드와 답변에 일치하거나 답변 보류 |
+| C·D | 예시 요약과 질문 범위 보완 | 통화·구두점 포함 기사 200, 주제 밖 질문은 보류, 공매도 설명과 매매 요청 구분 |
+| E·F·G | 복원과 시연 절차 준비 | 새 DB와 공시 폴더로 근거 2개 복구, 정정 실패 재시도, 기본 데모와 기업 시연 구분 |
+
 ## 5. 검증과 월요일 인계
 
 - [ ] **5.0 품질 비교 준비와 재현 가능한 시연** · F1~F5
@@ -106,6 +119,7 @@
 | 4.1 | [서버](../backend/app/main.py), [응답 모델](../backend/app/schemas.py), [맞춤 조회](../backend/app/briefings.py), [판정 조회](../backend/app/match_store.py), [판정](../backend/app/matches.py), [API 시험](../backend/tests/test_briefings.py), [명세](API명세서.md), [서버 안내](../backend/README.md), [전체 안내](../README.md), [개발 기록](개발기록.md#작업-41-검증) | 승인 완료 |
 | 4.2·4.3 | [프론트](../frontend/README.md) | 건희 담당 · 별도 브랜치 |
 | 4.4 | [서버](../backend/app/main.py), [응답 모델](../backend/app/schemas.py), [질문 처리](../backend/app/ask.py), [공개 근거](../backend/app/briefings.py), [일반 문장 검사](../backend/app/matches.py), [질문 시험](../backend/tests/test_ask.py), [명세](API명세서.md), [흐름](로직흐름도.md), [서버 안내](../backend/README.md), [전체 안내](../README.md), [개발 기록](개발기록.md#작업-44-검증) | 승인 완료 |
+| 감사 | [독립 감사와 재현 코드](백엔드-독립감사.md), [개발 기록](개발기록.md#백엔드-독립-감사). 4.4 승인 커밋의 백엔드를 별도 환경에서 검사했다. | 승인 완료 |
 | 2.1 | [호출 모듈](../backend/app/rngd.py), [모의 시험](../backend/tests/test_rngd.py), [설정 예시](../backend/.env.example), [실행법](../backend/README.md#rngd-설정과-연결-점검), [키 교체 절차](../backend/README.md#수업에서-새-키를-받으면), [의존성](../backend/pyproject.toml), [잠금 파일](../backend/uv.lock), [개발 기록](개발기록.md#작업-21-검증) | 승인 완료 |
 | 2.2 | [호출 기록](../backend/app/db.py), [호출 모듈](../backend/app/rngd.py), [모의 시험](../backend/tests/test_rngd.py), [설정 예시](../backend/.env.example), [실행법](../backend/README.md#모델-호출량과-재시도), [개발 기록](개발기록.md#작업-22-검증) | 승인 완료 |
 | 2.3 | [공시 준비](../backend/app/company_knowledge.py), [문단 구분 정보](../backend/app/nvda_fy23.json), [검증](../backend/tests/test_knowledge.py), [실행법](../backend/README.md#엔비디아-공시-문단-준비), [공시 예시](API명세서.md), [개발 기록](개발기록.md#작업-23-검증) | 승인 완료 |
