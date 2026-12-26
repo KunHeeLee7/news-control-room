@@ -32,6 +32,24 @@ TOPIC = ("country", "institution", "indicator", "period_key")
 META = (*TOPIC, "release_stage")
 
 
+class EventCandidates(list):
+    """Keep the server's exact lookup parameters even when the result was empty."""
+
+    def __init__(self, rows, params):
+        super().__init__(dict(row) for row in rows)
+        self.params = params
+
+    def scoped_card(self, card):
+        # A late change of scope requires a new lookup, not just a different INSERT.
+        result = dict(card)
+        for key in ("country", "institution"):
+            value = topic_key(card.get(key))
+            if value and value != topic_key(self.params[key]):
+                raise ValueError(f"Conflicting event metadata: {key}")
+            result[key] = self.params[key]
+        return result
+
+
 def time_of(value=None):
     if value is None:
         return datetime.now(UTC)
@@ -307,6 +325,79 @@ class Database:
             )
             return [dict(row) for row in rows]
 
+    def compare_candidates(
+        self,
+        published_at,
+        *,
+        indicator=None,
+        period_key=None,
+        country=None,
+        institution=None,
+        days=7,
+        limit=20,
+    ):
+        """Only compare cards within the supplied reporting scope. Missing is not a wildcard."""
+        at = time_of(published_at)
+        params = {
+            "start": stamp(at - timedelta(days=days)),
+            "end": stamp(at + timedelta(days=days)),
+            "at": stamp(at),
+            "indicator": indicator,
+            "period": period_key,
+            "country": country,
+            "institution": institution,
+            "limit": limit,
+        }
+        with self.transaction() as c:
+            return self._compare(c, params)
+
+    @staticmethod
+    def _compare(c, params):
+        c.create_function("topic", 1, topic_key, deterministic=True)
+        columns = """SELECT id AS event_id, revision, title_ko, summary_ko, published_at,
+                     indicator, period_key, country, institution,
+                     EXISTS(SELECT 1 FROM event_updates u WHERE u.event_id=events.id) AS has_official"""
+        scope = """ FROM events WHERE topic(country) IS topic(:country)
+                    AND topic(institution) IS topic(:institution) """
+        if params["indicator"] and params["period"]:
+            exact = c.execute(
+                columns
+                + ", 1 AS same_topic"
+                + scope
+                + """AND indicator=:indicator AND period_key=:period
+                     ORDER BY published_at DESC, id LIMIT 1""",
+                params,
+            ).fetchall()
+            if exact:
+                return EventCandidates(exact, params)
+        rows = c.execute(
+            columns
+            + ", 0 AS same_topic"
+            + scope
+            + """AND published_at>=:start AND published_at<=:end
+                 AND (:indicator IS NULL OR indicator IS NULL OR indicator=:indicator)
+                 AND (:period IS NULL OR period_key IS NULL OR period_key=:period)
+                 ORDER BY (:indicator IS NOT NULL AND indicator IS :indicator) DESC,
+                          abs(julianday(published_at)-julianday(:at)), id LIMIT :limit""",
+            params,
+        )
+        return EventCandidates(rows, params)
+
+    @staticmethod
+    def _same_topic(c, target, topic):
+        """Use the same reporting scope when checking concurrent topic assignments."""
+        if not topic["indicator"] or not topic["period_key"]:
+            return set()
+        rows = c.execute(
+            "SELECT id, country, institution FROM events WHERE indicator=? AND period_key=? AND id<>?",
+            (topic["indicator"], topic["period_key"], target),
+        )
+        return {
+            row["id"]
+            for row in rows
+            if all(topic_key(row[k]) == topic_key(topic[k]) for k in ("country", "institution"))
+        }
+
     def apply_result(
         self, article_id, expected_tries, decision, now=None, *, new_id=None, candidates=None
     ):
@@ -321,6 +412,15 @@ class Database:
             relation = decision["relation"]
             target = decision.get("target_event_id")
             official = article["source_kind"] == "official"
+            incoming = decision.get("card") or {}
+            if isinstance(candidates, EventCandidates):
+                if candidates.params["at"] != article["published_at"]:
+                    raise StaleCandidate(article_id)
+                incoming = candidates.scoped_card(incoming)
+                # Re-read inside BEGIN IMMEDIATE. Another worker can publish a policy story
+                # with no indicator or period while the model is deciding to create a card.
+                if action == "create" and self._compare(c, candidates.params) != candidates:
+                    raise StaleCandidate(article_id)
             if action == "create":
                 if target is not None or relation != "신규":
                     raise ValueError("New article expected")
@@ -337,9 +437,8 @@ class Database:
                     chosen = next((item for item in candidates if item["event_id"] == target), None)
                     if chosen is None:
                         raise ValueError("Target outside candidate list")
-                    if chosen["revision"] != prev["revision"]:
+                    if any(chosen.get(key, prev[key]) != prev[key] for key in ("revision", *TOPIC)):
                         raise StaleCandidate(target)
-                incoming = decision.get("card") or {}
                 for key in TOPIC:
                     before, after = topic_key(prev[key]), topic_key(incoming.get(key))
                     if before and after and before != after:
@@ -373,8 +472,31 @@ class Database:
                     ).fetchone()
                 ):
                     raise ValueError("Unrelated evidence")
+            topic = {
+                key: incoming[key] if topic_key(incoming.get(key)) else prev[key] if prev else None
+                for key in TOPIC
+            }
+            # The first headline often omits the period. Learn it from a later one on the same indicator.
+            learns = (
+                action == "attach"
+                and topic_key(topic["period_key"])
+                and not topic_key(prev["period_key"])
+                and topic_key(prev["indicator"])
+                and prev["indicator"] == incoming.get("indicator")
+            )
+            if action != "attach" or learns:
+                twins = self._same_topic(c, target, topic)
+                seen = {
+                    item["event_id"]
+                    for item in candidates or []
+                    if all(item.get(key) == topic[key] for key in ("indicator", "period_key"))
+                }
+                if candidates is not None and twins - seen:
+                    # Another worker gave this topic to a card after the candidates were read.
+                    raise StaleCandidate(target)
+                learns = learns and not twins
             if action != "attach":
-                card = decision["card"]
+                card = incoming
                 data = {k: card[k] for k in CARD_FIELDS}
                 if (
                     not all(isinstance(v, str) for k, v in data.items() if k != "importance")
@@ -414,6 +536,8 @@ class Database:
                         f"INSERT INTO events ({','.join(data)}) VALUES ({','.join('?' for _ in data)})",
                         tuple(data.values()),
                     )
+            elif learns:
+                c.execute("UPDATE events SET period_key=? WHERE id=?", (incoming["period_key"], target))
             c.execute(
                 """UPDATE articles SET event_id=?,relation=?,state='done',lease_until=NULL,last_error=NULL,
                 title_ko=coalesce(?,title_ko) WHERE id=?""",
