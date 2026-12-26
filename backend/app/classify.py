@@ -147,6 +147,35 @@ def label_article(client, article, *, company_release=False):
     )
 
 
+def judge_candidates(client, article, cards):
+    """Return the model decision before any production-only routing rules."""
+    if not cards:
+        return None, "신규"
+    lines = []
+    for n, card in enumerate(cards, 1):
+        topic = " ".join(filter(None, (card["indicator"], card["period_key"])))
+        note = f" ({topic})" if topic else ""
+        lines.append(
+            f"{n}. [{card['published_at'][:10]}]{note} {card['title_ko']} / {card['summary_ko'][:200]}"
+        )
+    text = "기존 소식:\n" + "\n".join(lines)
+    text += f"\n\n새 글: [{article['published_at'][:10]}] {article['title']}\n"
+
+    def read(raw):
+        number, relation = raw["event"], raw["relation"]
+        if relation == "신규":
+            return None, relation
+        if (
+            relation not in ("중복", "후속")
+            or type(number) is not int
+            or not 0 < number <= len(cards)
+        ):
+            raise ValueError("Unexpected match")
+        return cards[number - 1], relation
+
+    return _ask(client, SAME, text + (article["body"] or "")[:700], read, 200)
+
+
 def match_event(db, client, article, label):
     """Use server-verified reporting metadata, never the news publisher as institution."""
     official = article["kind"] == "official"
@@ -161,29 +190,7 @@ def match_event(db, client, article, label):
     if same and not (official and cards[0]["has_official"]):
         found, relation, how = cards[0], "후속" if official else "중복", "label"
     elif cards:
-        lines = []
-        for n, card in enumerate(cards, 1):
-            topic = " ".join(filter(None, (card["indicator"], card["period_key"])))
-            note = f" ({topic})" if topic else ""
-            lines.append(
-                f"{n}. [{card['published_at'][:10]}]{note} {card['title_ko']} / {card['summary_ko'][:200]}"
-            )
-        text = "기존 소식:\n" + "\n".join(lines)
-        text += f"\n\n새 글: [{article['published_at'][:10]}] {article['title']}\n"
-
-        def read(raw):
-            number, relation = raw["event"], raw["relation"]
-            if relation == "신규":
-                return None, relation
-            if (
-                relation not in ("중복", "후속")
-                or type(number) is not int
-                or not 0 < number <= len(cards)
-            ):
-                raise ValueError("Unexpected match")
-            return cards[number - 1], relation
-
-        found, relation = _ask(client, SAME, text + (article["body"] or "")[:700], read, 200)
+        found, relation = judge_candidates(client, article, cards)
         how = "model"
         if same:  # 두 번째 공식 발표는 새 내용이 있는지만 모델에게 묻는다.
             found, how = cards[0], "label"

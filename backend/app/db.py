@@ -314,6 +314,15 @@ class Database:
 
     def find_candidates(self, title, *, country=None, institution=None, indicator=None, period_key=None):
         """Return up to five current cards, with no model calls or vector search."""
+        with self.transaction() as c:
+            return self._rank_candidates(
+                c, title, stamp(), country=country, institution=institution,
+                indicator=indicator, period_key=period_key,
+            )
+
+    @staticmethod
+    def _rank_candidates(c, title, at, *, country, institution, indicator, period_key):
+        """Rank either live tables or a frozen pair of evaluation views."""
         params = {
             "country": topic_key(country),
             "institution": topic_key(institution),
@@ -325,31 +334,30 @@ class Database:
             f"(topic({key}) IS NULL OR topic({key})=:{key})" for key in TOPIC if params[key] is not None
         ]
         where = " AND ".join(conditions) or "1"
-        params["now"] = stamp()
-        with self.transaction() as c:
-            c.create_function("topic", 1, topic_key, deterministic=True)
-            c.create_function("headline", 1, title_matcher(title), deterministic=True)
-            rows = c.execute(
-                f"""WITH ranked AS (
-                    SELECT id AS event_id, revision, title_ko, summary_ko, published_at,
-                           country, institution, indicator, period_key, release_stage,
-                           CASE WHEN topic(indicator)=:indicator AND topic(period_key)=:period_key
-                                     AND topic(institution)=:institution THEN 3
-                                WHEN topic(indicator)=:indicator AND topic(period_key)=:period_key THEN 2
-                                WHEN topic(indicator)=:indicator AND topic(institution)=:institution THEN 1
-                                ELSE 0 END AS topic_rank,
-                           max(headline(e.title_ko), coalesce((
-                               SELECT max(max(headline(a.title), headline(a.title_ko)))
-                               FROM articles a WHERE a.event_id=e.id AND a.state='done' AND a.published_at<=:now
-                           ), 0)) AS title_rank
-                    FROM events e WHERE e.published_at<=:now AND ({where})
-                )
-                SELECT * FROM ranked WHERE topic_rank>0 OR title_rank>0
-                ORDER BY topic_rank DESC, title_rank DESC, published_at DESC, event_id
-                LIMIT 5""",
-                params,
+        params["now"] = at
+        c.create_function("topic", 1, topic_key, deterministic=True)
+        c.create_function("headline", 1, title_matcher(title), deterministic=True)
+        rows = c.execute(
+            f"""WITH ranked AS (
+                SELECT id AS event_id, revision, title_ko, summary_ko, published_at,
+                       country, institution, indicator, period_key, release_stage,
+                       CASE WHEN topic(indicator)=:indicator AND topic(period_key)=:period_key
+                                 AND topic(institution)=:institution THEN 3
+                            WHEN topic(indicator)=:indicator AND topic(period_key)=:period_key THEN 2
+                            WHEN topic(indicator)=:indicator AND topic(institution)=:institution THEN 1
+                            ELSE 0 END AS topic_rank,
+                       max(headline(e.title_ko), coalesce((
+                           SELECT max(max(headline(a.title), headline(a.title_ko)))
+                           FROM articles a WHERE a.event_id=e.id AND a.state='done' AND a.published_at<=:now
+                       ), 0)) AS title_rank
+                FROM events e WHERE e.published_at<=:now AND ({where})
             )
-            return [dict(row) for row in rows]
+            SELECT * FROM ranked WHERE topic_rank>0 OR title_rank>0
+            ORDER BY topic_rank DESC, title_rank DESC, published_at DESC, event_id
+            LIMIT 5""",
+            params,
+        )
+        return [dict(row) for row in rows]
 
     def compare_candidates(
         self,
