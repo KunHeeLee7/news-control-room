@@ -1,13 +1,20 @@
-"""Furiosa OpenAI 호환 API. 한 번에 한 요청만 보내며 앱 시작 시에는 설정을 읽지 않는다."""
+"""Furiosa OpenAI 호환 API. 생성과 임베딩은 전송 시도마다 SQLite에서 한도를 확보한다."""
 
 import argparse
 import math
 import os
+import re
+import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
+from time import monotonic, sleep
 
 import httpx
 from dotenv import dotenv_values
+
+from . import db as storage
 
 ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 
@@ -29,6 +36,10 @@ class RngdSettings:
     embedding_model: str
     dimension: int
     timeout: float
+    daily_limit: int = 5000
+    quota_scope: str = "team"
+    reset_utc: str = "15:00"
+    max_retries: int = 1
 
     @classmethod
     def load(cls) -> "RngdSettings":
@@ -48,6 +59,8 @@ class RngdSettings:
         try:
             dim = int(read("RNGD_EMBEDDING_DIM"))
             timeout = float(read("RNGD_TIMEOUT_SECONDS", "30"))
+            limit = int(read("RNGD_DAILY_LIMIT", "5000"))
+            retries = int(read("RNGD_MAX_RETRIES", "1"))
         except ValueError:
             raise RngdError("invalid_number") from None
         return cls(
@@ -57,6 +70,10 @@ class RngdSettings:
             read("RNGD_EMBEDDING_MODEL"),
             dim,
             timeout,
+            daily_limit=limit,
+            quota_scope=read("RNGD_QUOTA_SCOPE", "team"),
+            reset_utc=read("RNGD_RESET_UTC", "15:00"),
+            max_retries=retries,
         )
 
     def __post_init__(self):
@@ -68,16 +85,41 @@ class RngdSettings:
             raise RngdError("invalid_url")
         if self.dimension < 1 or not math.isfinite(self.timeout) or self.timeout <= 0:
             raise RngdError("invalid_number")
+        if type(self.daily_limit) is not int or self.daily_limit < 0:
+            raise RngdError("invalid_daily_limit")
+        if type(self.max_retries) is not int or not 0 <= self.max_retries <= 3:
+            raise RngdError("invalid_retries")
+        if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", self.quota_scope):
+            raise RngdError("invalid_scope")
+        if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", self.reset_utc):
+            raise RngdError("invalid_reset")
         if not self.api_key:
             raise RngdError("missing_RNGD_API_KEY")
         if not self.api_key.isascii() or not self.api_key.isprintable() or " " in self.api_key:
             raise RngdError("invalid_key")
-        if any(self.api_key in value for value in (self.base_url, self.model, self.embedding_model)):
+        if any(
+            self.api_key in value
+            for value in (self.base_url, self.model, self.embedding_model, self.quota_scope)
+        ):
             raise RngdError("unsafe_config")
+
+    def window(self, now: datetime) -> tuple[datetime, datetime]:
+        at = storage.time_of(now)
+        start = datetime.combine(at.date(), time.fromisoformat(self.reset_utc), tzinfo=UTC)
+        if at < start:
+            start -= timedelta(days=1)
+        return start, start + timedelta(days=1)
 
 
 class RngdClient:
-    def __init__(self, settings: RngdSettings, *, transport: httpx.BaseTransport | None = None):
+    def __init__(
+        self,
+        settings: RngdSettings,
+        *,
+        db: storage.Database | None = None,
+        transport: httpx.BaseTransport | None = None,
+    ):
+        self._db = db
         self.settings = settings
         self._transport = transport
 
@@ -99,7 +141,9 @@ class RngdClient:
             raise RngdError("connection_error") from None
 
         if not response.is_success:
-            raise RngdError("http_error", response.status_code)
+            # 서버가 대기 시간을 따로 지정하면 짧은 자동 재시도로 앞지르지 않는다.
+            code = "retry_deferred" if "retry-after" in response.headers else "http_error"
+            raise RngdError(code, response.status_code)
         try:
             result = response.json()
         except (ValueError, RecursionError):
@@ -108,11 +152,71 @@ class RngdClient:
             raise RngdError("invalid_response")
         return result
 
-    def generate(self, prompt: str) -> str:
-        if self.settings.api_key in prompt:
+    def _reserve(self, task: str, model: str, attempt: int) -> str:
+        cfg = self.settings
+        request = {"model": model, "task": task if attempt == 0 else f"{task}.retry{attempt}"}
+        # DB가 쓰기 잠금을 얻은 시각에도 같은 구간인지 검사한다.
+        for _ in range(2):
+            start, end = cfg.window(storage.time_of())
+            try:
+                request_id = self._db.reserve_call(cfg.quota_scope, start, end, cfg.daily_limit, request)
+            except ValueError:
+                # 초기화 경계를 넘긴 경우에만 구간을 다시 계산한다.
+                if cfg.window(storage.time_of()) == (start, end):
+                    raise RngdError("reservation_failed") from None
+                continue
+            except sqlite3.Error:
+                raise RngdError("reservation_failed") from None
+            if request_id is None:
+                raise RngdError("quota_exhausted")
+            return request_id
+        raise RngdError("quota_window_changed")
+
+    def _run[T](self, task: str, model: str, text: str, send: Callable[[str], T]) -> T:
+        if self.settings.api_key in text:
             raise RngdError("unsafe_input")
-        if not prompt.strip():
+        if not text.strip():
             raise RngdError("empty_input")
+        if self._db is None:
+            raise RngdError("database_required")
+        attempt = 0
+        while True:
+            request_id = self._reserve(task, model, attempt)
+            started = monotonic()
+            outcome, code = "error", "internal_error"
+            try:
+                result = send(text)
+            except RngdError as exc:
+                outcome = "timeout" if exc.code == "timeout" else "error"
+                code = f"http_{exc.status}" if exc.status is not None else exc.code
+                transient = exc.code in ("timeout", "connection_error") or exc.status in (
+                    408,
+                    500,
+                    502,
+                    503,
+                    504,
+                )
+                if not transient or exc.code == "retry_deferred" or attempt >= self.settings.max_retries:
+                    raise
+            else:
+                outcome, code = "ok", None
+                return result
+            finally:
+                elapsed = round((monotonic() - started) * 1000)
+                try:
+                    self._db.finish_call(request_id, outcome, elapsed, code)
+                except (sqlite3.Error, KeyError):
+                    # 이미 전송했을 수 있다. 예약은 유지하고 자동 재전송하지 않는다.
+                    raise RngdError("recording_failed") from None
+
+            # 결과 기록을 마치고 DB 잠금 없이 대기한다. 다음 전송에도 새 예약이 필요하다.
+            sleep(0.5 * 2**attempt)
+            attempt += 1
+
+    def generate(self, prompt: str) -> str:
+        return self._run("generate", self.settings.model, prompt, self._generate_once)
+
+    def _generate_once(self, prompt: str) -> str:
         result = self._request(
             "chat/completions",
             {"model": self.settings.model, "messages": [{"role": "user", "content": prompt}]},
@@ -126,10 +230,9 @@ class RngdClient:
         return content
 
     def embed(self, text: str) -> list[float]:
-        if self.settings.api_key in text:
-            raise RngdError("unsafe_input")
-        if not text.strip():
-            raise RngdError("empty_input")
+        return self._run("embed", self.settings.embedding_model, text, self._embed_once)
+
+    def _embed_once(self, text: str) -> list[float]:
         result = self._request("embeddings", {"model": self.settings.embedding_model, "input": text})
         match result:
             case {"data": [{"embedding": list() as vector}]}:

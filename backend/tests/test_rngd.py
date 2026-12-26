@@ -1,11 +1,16 @@
 import json
 import logging
+import sqlite3
 import sys
 import traceback
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from threading import Barrier, Event
 
 import httpx
 import pytest
 
+from app import db as storage
 from app import rngd
 from app.rngd import RngdClient, RngdError, RngdSettings
 
@@ -17,6 +22,10 @@ SAMPLE = {
     "RNGD_EMBEDDING_MODEL": "embedding",
     "RNGD_EMBEDDING_DIM": "3",
     "RNGD_TIMEOUT_SECONDS": "7.5",
+    "RNGD_DAILY_LIMIT": "5000",
+    "RNGD_QUOTA_SCOPE": "test-team",
+    "RNGD_RESET_UTC": "15:00",
+    "RNGD_MAX_RETRIES": "0",
 }
 
 
@@ -30,11 +39,22 @@ def config(tmp_path, monkeypatch):
     return path
 
 
-def mock_client(handler):
-    return RngdClient(RngdSettings.load(), transport=httpx.MockTransport(handler))
+@pytest.fixture
+def db(tmp_path):
+    return storage.Database(tmp_path / "calls.sqlite3")
 
 
-def test_separate_requests(monkeypatch, caplog):
+def mock_client(db, handler, **overrides):
+    settings = replace(RngdSettings.load(), **overrides)
+    return RngdClient(settings, db=db, transport=httpx.MockTransport(handler))
+
+
+def calls(db):
+    with db.transaction() as c:
+        return [dict(row) for row in c.execute("SELECT * FROM model_calls ORDER BY id")]
+
+
+def test_separate_requests(db, monkeypatch, caplog):
     monkeypatch.setenv("RNGD_MODEL", "server-override")
     caplog.set_level(logging.DEBUG)
     paths = []
@@ -54,7 +74,7 @@ def test_separate_requests(monkeypatch, caplog):
         assert json.loads(request.content) == {"model": "embedding", "input": "공시"}
         return httpx.Response(200, json={"data": [{"embedding": [1, -2.5, 0]}]})
 
-    client = mock_client(handle)
+    client = mock_client(db, handle)
     assert client.generate("요약") == "결과"
     assert client.embed("공시") == [1.0, -2.5, 0.0]
     assert paths == ["/v1/chat/completions", "/v1/embeddings"]
@@ -103,7 +123,7 @@ def test_invalid_config(monkeypatch, name, value):
         (200, "invalid_json"),
     ],
 )
-def test_failure_is_safe_and_single_attempt(failure, expected, caplog):
+def test_failure_is_safe_and_single_attempt(db, failure, expected, caplog):
     calls = []
     caplog.set_level(logging.DEBUG)
 
@@ -114,7 +134,7 @@ def test_failure_is_safe_and_single_attempt(failure, expected, caplog):
         return httpx.Response(failure, headers={"Location": "https://other.test/"}, text=KEY)
 
     with pytest.raises(RngdError) as exc:
-        mock_client(handle).generate("x")
+        mock_client(db, handle).generate("x")
     assert exc.value.code == expected
     assert exc.value.status == (failure if expected == "http_error" else None)
     assert calls == ["/v1/chat/completions"]
@@ -132,9 +152,9 @@ def test_failure_is_safe_and_single_attempt(failure, expected, caplog):
         {"choices": [{"message": {"content": KEY}}]},
     ],
 )
-def test_reject_invalid_generation(payload):
+def test_reject_invalid_generation(db, payload):
     with pytest.raises(RngdError) as exc:
-        mock_client(lambda _: httpx.Response(200, json=payload)).generate("test")
+        mock_client(db, lambda _: httpx.Response(200, json=payload)).generate("test")
     assert KEY not in str(exc.value)
 
 
@@ -151,15 +171,15 @@ def test_reject_invalid_generation(payload):
         ("[" + "9" * 400 + ",1,2]", "invalid_embedding"),
     ],
 )
-def test_embedding_validation(raw, code):
+def test_embedding_validation(db, raw, code):
     body = '{"data":[{"embedding":' + raw + "}]}"
     with pytest.raises(RngdError, match=code):
-        mock_client(lambda _: httpx.Response(200, text=body)).embed("x")
+        mock_client(db, lambda _: httpx.Response(200, text=body)).embed("x")
 
 
 @pytest.mark.parametrize("operation", ["embed", "generate"])
-def test_empty_input_does_not_send(operation):
-    client = mock_client(lambda _: pytest.fail("unexpected request"))
+def test_empty_input_does_not_send(db, operation):
+    client = mock_client(db, lambda _: pytest.fail("unexpected request"))
     with pytest.raises(RngdError, match="empty_input"):
         getattr(client, operation)(" ")
 
@@ -189,8 +209,8 @@ def test_cli(monkeypatch, capsys, args, rows, status):
 
 
 @pytest.mark.parametrize("operation", ["embed", "generate"])
-def test_never_send_key_in_input(operation):
-    client = mock_client(lambda _: pytest.fail("unexpected request"))
+def test_never_send_key_in_input(db, operation):
+    client = mock_client(db, lambda _: pytest.fail("unexpected request"))
     with pytest.raises(RngdError, match="unsafe_input"):
         getattr(client, operation)(f"secret: {KEY}")
 
@@ -258,3 +278,238 @@ def test_environment_key_wins_over_file(config, monkeypatch):
     assert RngdSettings.load().api_key == "session-test-secret"
     monkeypatch.delenv("RNGD_API_KEY")
     assert RngdSettings.load().api_key == KEY
+
+
+def success(request):
+    if request.url.path.endswith("/embeddings"):
+        return httpx.Response(200, json={"data": [{"embedding": [0, 1, 2]}]})
+    return httpx.Response(200, json={"choices": [{"message": {"content": "done"}}]})
+
+
+def test_one_slot_shared_by_two_workers(db):
+    other = storage.Database(db.path)
+    start = Barrier(2, timeout=8)
+    refused = Event()
+    sent = []
+
+    def handle(request):
+        sent.append(request.url.path)
+        # 응답이 오기 전에도 다른 작업자는 예약을 확인하고 즉시 중단해야 한다.
+        assert refused.wait(8)
+        return success(request)
+
+    def run(call):
+        start.wait()
+        try:
+            call("example")
+        except RngdError as exc:
+            assert exc.code == "quota_exhausted"
+            refused.set()
+            return "blocked"
+        return "ok"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for i in range(10):
+            sent.clear()
+            refused.clear()
+            clients = [
+                mock_client(d, handle, daily_limit=1, quota_scope=f"race-{i}") for d in (db, other)
+            ]
+            assert sorted(pool.map(run, [clients[0].generate, clients[1].embed])) == ["blocked", "ok"]
+            assert len(sent) == 1
+    rows = calls(db)
+    assert len(rows) == len({r["request_id"] for r in rows}) == 10
+    assert all(r["outcome"] == "ok" and r["elapsed_ms"] >= 0 for r in rows)
+
+
+def test_retry_has_own_reservation_and_latency(db, monkeypatch):
+    clock = iter([10, 10.125, 11, 11.250, 13, 13.375])
+    monkeypatch.setattr(rngd, "monotonic", lambda: next(clock))
+    delays = []
+
+    def pause(seconds):
+        assert calls(db)[-1]["outcome"] in ("timeout", "error")
+        delays.append(seconds)
+
+    monkeypatch.setattr(rngd, "sleep", pause)
+
+    def handle(request):
+        rows = calls(db)
+        assert rows[-1]["outcome"] == "started"
+        if len(rows) == 1:
+            raise httpx.ReadTimeout(KEY)
+        if len(rows) == 2:
+            return httpx.Response(503, text=KEY)
+        return success(request)
+
+    client = mock_client(db, handle, max_retries=2, daily_limit=3)
+    assert client.embed("private prompt") == [0, 1, 2]
+    assert delays == [0.5, 1.0]
+    with pytest.raises(RngdError, match="quota_exhausted"):
+        client.generate("x")
+    rows = calls(db)
+    assert [(r["task"], r["outcome"], r["error_code"], r["elapsed_ms"]) for r in rows] == [
+        ("embed", "timeout", "timeout", 125),
+        ("embed.retry1", "error", "http_503", 250),
+        ("embed.retry2", "ok", None, 375),
+    ]
+    assert len({r["request_id"] for r in rows}) == 3
+    assert all(r["model"] == "embedding" and r["quota_scope"] == "test-team" for r in rows)
+    assert KEY not in str(rows) and "private prompt" not in str(rows)
+
+
+def test_other_call_can_take_last_slot_during_backoff(db, monkeypatch):
+    def use_slot(_):
+        assert mock_client(db, success, daily_limit=2).embed("other") == [0, 1, 2]
+
+    monkeypatch.setattr(rngd, "sleep", use_slot)
+    client = mock_client(db, lambda _: httpx.Response(502), daily_limit=2, max_retries=1)
+    with pytest.raises(RngdError, match="quota_exhausted"):
+        client.generate("x")
+    assert [(r["task"], r["outcome"]) for r in calls(db)] == [("generate", "error"), ("embed", "ok")]
+
+
+@pytest.mark.parametrize("status", [401, 403, 429, 400, 302, 200])
+def test_no_retry_for_permanent_or_invalid_response(db, status, monkeypatch):
+    monkeypatch.setattr(rngd, "sleep", lambda _: pytest.fail("unexpected retry"))
+    client = mock_client(db, lambda _: httpx.Response(status, text=KEY), max_retries=3)
+    with pytest.raises(RngdError):
+        client.generate("x")
+    (row,) = calls(db)
+    assert row["outcome"] == "error"
+    assert row["error_code"] == ("invalid_json" if status == 200 else f"http_{status}")
+
+
+def test_bad_dimension_counts_as_failure(db):
+    client = mock_client(db, success, max_retries=2, dimension=1)
+    with pytest.raises(RngdError, match="wrong_dimension"):
+        client.embed("x")
+    (row,) = calls(db)
+    assert (row["outcome"], row["error_code"]) == ("error", "wrong_dimension")
+
+
+def test_retry_limit_preserves_last_failure(db, monkeypatch):
+    monkeypatch.setattr(rngd, "sleep", lambda _: None)
+
+    def fail(_):
+        raise httpx.ConnectError(KEY)
+
+    client = mock_client(db, fail, max_retries=1)
+    with pytest.raises(RngdError, match="connection_error"):
+        client.generate("x")
+    assert [r["error_code"] for r in calls(db)] == ["connection_error"] * 2
+
+
+def test_disabled_or_missing_budget_never_sends(db):
+    def fail(_):
+        pytest.fail("sent without a reservation")
+
+    client = mock_client(db, fail, daily_limit=0)
+    with pytest.raises(RngdError, match="quota_exhausted"):
+        client.generate("x")
+    with pytest.raises(RngdError, match="database_required"):
+        mock_client(None, fail).embed("x")
+    with pytest.raises(RngdError, match="empty_input"):
+        client.generate(" ")
+    assert calls(db) == []
+
+
+def test_daily_reset_and_scope(db, monkeypatch):
+    parse = storage.time_of
+    before = parse("2026-12-26T03:29:59.999999Z")
+    after = parse("2026-12-26T03:30:00Z")
+    now = before
+    monkeypatch.setattr(
+        storage, "time_of", lambda value=None: parse(value) if value is not None else now
+    )
+    client = mock_client(db, success, daily_limit=1, reset_utc="03:30")
+    client.generate("x")
+    with pytest.raises(RngdError, match="quota_exhausted"):
+        client.embed("x")
+    mock_client(db, success, daily_limit=1, reset_utc="03:30", quota_scope="other").embed("x")
+    now = after
+    client.embed("x")
+    with pytest.raises(RngdError, match="quota_exhausted"):
+        client.generate("x")
+    assert [row["started_at"] for row in calls(db)] == [
+        storage.stamp(t) for t in (before, before, after)
+    ]
+
+
+def test_boundary_while_waiting_for_lock(db, monkeypatch):
+    parse = storage.time_of
+    before, after = parse("2026-12-26T14:59:59Z"), parse("2026-12-26T15:00:00Z")
+    times = iter([before, after, after, after, after])
+    monkeypatch.setattr(
+        storage, "time_of", lambda value=None: parse(value) if value is not None else next(times)
+    )
+    mock_client(db, success, daily_limit=1).generate("x")
+    (row,) = calls(db)
+    assert row["started_at"] == storage.stamp(after)
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("RNGD_DAILY_LIMIT", "-1"),
+        ("RNGD_DAILY_LIMIT", "1.5"),
+        ("RNGD_MAX_RETRIES", "4"),
+        ("RNGD_MAX_RETRIES", "-1"),
+        ("RNGD_QUOTA_SCOPE", " "),
+        ("RNGD_QUOTA_SCOPE", KEY),
+        ("RNGD_RESET_UTC", "24:00"),
+        ("RNGD_RESET_UTC", "09:60"),
+    ],
+)
+def test_bad_budget_config(name, value, monkeypatch):
+    monkeypatch.setenv(name, value)
+    with pytest.raises(RngdError):
+        RngdSettings.load()
+
+
+def test_retry_after_is_not_ignored(db, monkeypatch):
+    monkeypatch.setattr(rngd, "sleep", lambda _: pytest.fail("must defer"))
+    client = mock_client(db, lambda _: httpx.Response(503, headers={"Retry-After": "60"}), max_retries=2)
+    with pytest.raises(RngdError, match="retry_deferred"):
+        client.generate("x")
+    (row,) = calls(db)
+    assert row["error_code"] == "http_503"
+
+
+@pytest.mark.parametrize(
+    "method,code", [("reserve_call", "reservation_failed"), ("finish_call", "recording_failed")]
+)
+def test_database_failure_stops_sending(db, monkeypatch, method, code):
+    sent = []
+
+    def fail(*args, **kwargs):
+        raise sqlite3.OperationalError(KEY)
+
+    def send(request):
+        sent.append(request.url.path)
+        return httpx.Response(503)
+
+    monkeypatch.setattr(db, method, fail)
+    client = mock_client(db, send, max_retries=2, daily_limit=1)
+    with pytest.raises(RngdError, match=code) as exc:
+        client.generate("x")
+    assert KEY not in "".join(traceback.format_exception(exc.value))
+    if method == "finish_call":
+        assert calls(db)[0]["outcome"] == "started"
+        with pytest.raises(RngdError, match="quota_exhausted"):
+            client.generate("x")
+        assert len(sent) == 1
+    else:
+        assert sent == calls(db) == []
+
+
+def test_legacy_config_uses_team_defaults(config):
+    lines = config.read_text(encoding="utf-8").splitlines()[:6]
+    config.write_text("\n".join(lines), encoding="utf-8")
+    cfg = RngdSettings.load()
+    assert (cfg.daily_limit, cfg.quota_scope, cfg.reset_utc, cfg.max_retries) == (
+        5000,
+        "team",
+        "15:00",
+        1,
+    )
