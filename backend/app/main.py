@@ -180,4 +180,17 @@ def create_demo_app() -> FastAPI:
     return create_app(demo=True)
 
 
+def create_rngd_app() -> FastAPI:
+    """Opt in explicitly. Configuration failures affect questions only."""
+    from .rngd import RngdClient, RngdSettings
+    from .rngd_answer import RngdAnswerer
+
+    db = Database()
+
+    def answer(data):
+        return RngdAnswerer(RngdClient(RngdSettings.load(), db=db))(data)
+
+    return create_app(db, answerer=answer)
+
+
 app = create_app()

@@ -74,6 +74,7 @@ class AnswerInput:
     reason: str | None = None
     unknown: str | None = None
     company_names: tuple[str, ...] = ()
+    published_on: tuple[str, ...] = ()
 
 
 class Draft(BaseModel):
@@ -355,6 +356,7 @@ class QuestionService:
             checked.result.reason_ko,
             checked.result.unknown_ko,
             company_names=record.names,
+            published_on=tuple(item.published_on for item in public_match(checked).evidence),
         )
         result = self._generate(db, data)
         current = _company(db, body)

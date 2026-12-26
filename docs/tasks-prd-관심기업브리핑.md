@@ -76,7 +76,7 @@
 
 - [x] **5단계 전 백엔드 독립 감사** — 4.4 승인 커밋만 별도 환경에 꺼내 전체 검사와 독립 시나리오로 DB·복구·공시·호출량·판정·조회·질문을 대조한다. **검증** 재현 절차, 기대값과 실제값, 우선순위, 미측정 범위를 남긴다. 감사 중에는 서비스 코드를 수정하지 않고 5.1은 시작하지 않는다.
 
-[감사 결과와 재현 코드](백엔드-독립감사.md) · [실행 기록](개발기록.md#백엔드-독립-감사) · **승인 완료**. A·B·C·D·E·F 승인 완료. G는 5.1에서 확인한다.
+[감사 결과와 재현 코드](백엔드-독립감사.md) · [실행 기록](개발기록.md#백엔드-독립-감사) · **승인 완료**. A·B·C·D·E·F 승인 완료. G 승인 완료. 5.1의 팀 화면 실연동은 남아 있다.
 
 | 순서 | 후속 작업 제안 | 마칠 기준 |
 |---|---|---|
@@ -84,8 +84,8 @@
 | B | 대표 근거 선정 기준 합의 | 두 문단을 저장·재조회해도 핵심 제품 근거가 카드와 답변에 일치하거나 답변 보류 |
 | C·D | 예시 요약과 질문 범위 보완 | 통화·구두점 포함 기사 200, 주제 밖 질문은 보류, 공매도 설명과 매매 요청 구분 |
 | E | 공시 포함 백업과 복원 | 새 DB와 공시 폴더로 근거 2개 복구 · 승인 완료 `7b7ed38` |
-| [F](백엔드-독립감사.md#f--정정-후-실패한-판정은-별도로-다시-요청한다) | 정정 후 실패한 판정 복구 · 승인 완료 | 정정 목록에서 빠진 실패 건을 다시 찾고 최신 버전과 호출 잔량을 확인한 뒤 제한된 재시도로 새 근거만 복구 |
-| [G](백엔드-독립감사.md#g--51에서-연결해야-하는-구간) | 5.1 통합 시험에서 확인 | 일반 예시와 기업 시연 DB를 구분하고 실제 질문 생성기·인용 처리·화면 연동 검증 |
+| [F](백엔드-독립감사.md#f--정정-후-실패한-판정은-별도로-다시-요청한다) | 정정 후 실패한 판정 복구 · 승인 완료 `9d1db9d` | 정정 목록에서 빠진 실패 건을 다시 찾고 최신 버전과 호출 잔량을 확인한 뒤 제한된 재시도로 새 근거만 복구 |
+| [G](백엔드-독립감사.md#g--51에서-연결해야-하는-구간) | [5.1 검증 기록](개발기록.md#작업-g와-51-검증) · [Gemma 2판 4/4](개발기록.md#작업-514-gemma-질문-검증) · 팀 화면 미확인 | 일반 예시와 기업 시연 DB를 구분하고 실제 질문 생성기·인용 처리·화면 연동 검증 |
 
 ### 감사 후 보완
 
@@ -120,6 +120,12 @@
 
 - [ ] **5.0 품질 비교 준비와 재현 가능한 시연** · F1~F5
   - [ ] **5.1 통합 시험** — 새 임시 DB에서 자료 준비부터 화면까지 재현한다. **검증** 서버 재시작 후 결과 유지, 공시 검색 장애 중 일반 목록 200, 복구 후 중복 0건이다. 실사용 DB를 변경하지 않고 아래 전체 검사를 실행한다.
+    - [x] G 질문 연결 — RNGD 문자열을 검증하고 허용된 근거 번호만 서버 출처로 바꾼다. 미설정·잘못된 응답·보류·후속 질문을 구분한다.
+    - [x] 5.1.1 임시 시연 — 새 DB에 검증된 공시와 BIS 사건을 등록하고 검색·판정 후 동일 DB를 서버로 연다. 일반 예시와 분리한다.
+    - [x] 5.1.2 복구 — 공시 검색 실패 중 일반 목록 200, 복구와 서버 재시작 뒤 동일 카드·근거와 중복 0건을 확인한다.
+    - [x] 5.1.3 시연 DOM과 회귀 — 기업 선택·두 출처·질문·후속 보류를 확인하고 전체 검사 결과와 팀 화면에서 남은 항목을 기록한다.
+    - [x] 5.1.4 실제 Gemma 질문 검증 — [PRD F5](prd-관심기업브리핑.md)와 [사전 기준](개발기록.md#작업-514-gemma-질문-검증)에 따라 연결 이유·후속 제품·자료 밖 질문·매매 요청을 구분한다. 시연 DB는 임시로 만들고 실호출 장부만 2.5와 공유한다. 자동 재시도 없이 한 번 실행할 때 최대 3회다. 2판 검증 통과, 승인 완료.
+    - [ ] 5.1.5 팀 화면 실연동 — 지석의 4.2·4.3이 준비되면 실제 브라우저와 서버에서 선택 복원, 두 원문 열기, 이어 묻기와 장애 표시를 확인한다.
   - [ ] **5.2 평가 준비** — [평가표](검증결과.md)에 정답 작성자, 사례 ID, 두 근거, 모델과 측정 방법을 정한다. **검증** 기업 관련성 30쌍과 사건 구분 30건의 표를 분리하고 각 유형 10건의 배정과 시연 사례 제외를 확인한다. 실제 측정 전 칸은 미측정으로 둔다.
   - [ ] **5.3 인계 리허설** — [개발 기록](개발기록.md)에 실행 순서, 기준 커밋, 미완료 항목과 역할별 첫 작업을 남긴다. **검증** 새 환경에서 안내만 보고 서버·화면 실행과 시연을 재현한다. 예시와 실제 모델 구간, 막힌 번호, 다음 검증을 구분한다.
 
@@ -156,6 +162,7 @@
 | C | [문장 검증](../backend/app/matches.py), [경제 문장 시험](../backend/tests/test_economic_text.py), [서버 안내](../backend/README.md), [API 명세](API명세서.md), [개발 기록](개발기록.md#작업-c-검증) | 승인 완료 |
 | D | [질문 처리](../backend/app/ask.py), [질문 범위 시험](../backend/tests/test_question_scope.py), [대화 이력 시험](../backend/tests/test_ask.py), [서버 안내](../backend/README.md), [API 명세](API명세서.md), [개발 기록](개발기록.md#작업-d-검증) | 승인 완료 |
 | F | [복구 작업](../backend/app/match_recovery.py), [공유 판정](../backend/app/match_jobs.py), [호출량](../backend/app/db.py), [추론](../backend/app/rngd.py), [시험](../backend/tests/test_match_recovery.py), [서버 안내](../backend/README.md#실패한-기업-판정-복구), [개발 기록](개발기록.md#작업-f-검증) | 승인 완료 |
+| G·5.1 | [질문 생성](../backend/app/rngd_answer.py), [시연](../backend/app/briefing_demo.py), [응답 시험](../backend/tests/test_rngd_answer.py), [통합 시험](../backend/tests/test_briefing_flow.py), [실행 안내](../backend/README.md), [서버](../backend/app/main.py), [시연 화면](../backend/app/briefing_demo.html), [명세](API명세서.md#기업-질문-생성기), [질문 자료](../backend/app/ask.py), [질문 실험](../backend/app/answer_experiment.py), [실험 시험](../backend/tests/test_answer_experiment.py) | 검증 중 |
 | E | [공시 포함 복사](../backend/app/filing_backup.py), [복원 시험](../backend/tests/test_filing_backup.py), [서버 안내](../backend/README.md), [커밋 제외](../.gitignore), [개발 기록](개발기록.md#작업-e-검증) | 승인 완료 |
 | 2.1 | [호출 모듈](../backend/app/rngd.py), [모의 시험](../backend/tests/test_rngd.py), [설정 예시](../backend/.env.example), [실행법](../backend/README.md#rngd-설정과-연결-점검), [키 교체 절차](../backend/README.md#수업에서-새-키를-받으면), [의존성](../backend/pyproject.toml), [잠금 파일](../backend/uv.lock), [개발 기록](개발기록.md#작업-21-검증) | 승인 완료 |
 | 2.2 | [호출 기록](../backend/app/db.py), [호출 모듈](../backend/app/rngd.py), [모의 시험](../backend/tests/test_rngd.py), [설정 예시](../backend/.env.example), [실행법](../backend/README.md#모델-호출량과-재시도), [개발 기록](개발기록.md#작업-22-검증) | 승인 완료 |
@@ -166,7 +173,7 @@
 | 3.2 | [저장·조회](../backend/app/match_store.py), [시험](../backend/tests/test_match_store.py), [판정](../backend/app/matches.py), [공시](../backend/app/company_knowledge.py), [검색](../backend/app/filing_index.py), [데이터 관계](ERD.md), [처리 흐름](로직흐름도.md), [명세](API명세서.md), [서버 안내](../backend/README.md), [전체 안내](../README.md), [개발 기록](개발기록.md#작업-32-검증) | 승인 완료 |
 | 3.3 | [공유·재검토](../backend/app/match_jobs.py), [저장](../backend/app/match_store.py), [변경 시험](../backend/tests/test_match_jobs.py), [공통 시험 자료](../backend/tests/match_cases.py), [저장 시험](../backend/tests/test_match_store.py), [처리 흐름](로직흐름도.md), [데이터 관계](ERD.md), [명세](API명세서.md), [서버 안내](../backend/README.md), [전체 안내](../README.md), [개발 기록](개발기록.md#작업-33-검증) | 승인 완료 |
 | 4 | [App.jsx](../frontend/src/App.jsx), [통신](../frontend/src/api/index.js), [점수](../frontend/src/lib/score.js), [채팅](../frontend/src/components/Chat.jsx) | `frontend/src/components/Watchlist.jsx`, `frontend/src/components/Evidence.jsx` |
-| 5 | [예시 DB](../backend/app/seed_demo.py), [화면 실행법](../frontend/README.md), [검증결과](검증결과.md) | `backend/tests/test_briefing_flow.py` |
+| 5 | [예시 DB](../backend/app/seed_demo.py), [화면 실행법](../frontend/README.md), [검증결과](검증결과.md) | [통합 시험](../backend/tests/test_briefing_flow.py) |
 
 ## 상위 작업마다 할 전체 검사
 
