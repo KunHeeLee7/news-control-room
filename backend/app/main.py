@@ -1,4 +1,4 @@
-"""HTTP endpoints for the general news feed and saved company briefings."""
+"""HTTP endpoints for news, company briefings and scoped questions."""
 
 import re
 import sqlite3
@@ -9,12 +9,26 @@ from tempfile import TemporaryDirectory
 from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from .ask import Answerer, AnswerUnavailable, QuestionService, UnknownEvent
 from .briefings import UnsupportedTicker, list_briefings, list_companies
 from .db import Database, InvalidSince
-from .schemas import Briefings, Company, Error, Event, EventChanges, EventLists, Health
+from .schemas import (
+    AskRequest,
+    Briefings,
+    Company,
+    CompanyAnswer,
+    Error,
+    Event,
+    EventChanges,
+    EventLists,
+    Health,
+    NewsAnswer,
+)
 
 # Match the server cursor without silently dropping precision or accepting a naive time.
 CURSOR = re.compile(
@@ -30,6 +44,7 @@ def create_app(
     db: Database | None = None,
     *,
     demo: bool = False,
+    answerer: Answerer | None = None,
     filing_probe: Callable[[], bool] | None = None,
 ) -> FastAPI:
     """Open the live database only on startup. The demo uses an isolated snapshot."""
@@ -48,12 +63,22 @@ def create_app(
             server.state.db = db if db is not None else Database()
             yield
 
+    questions = QuestionService(answerer)
     server = FastAPI(title="미국 경제 뉴스 관제실", lifespan=lifespan)
     server.add_middleware(
         CORSMiddleware,
         allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
-        allow_methods=["GET"],
+        allow_methods=["GET", "POST"],
     )
+
+    @server.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        if request.url.path == "/ask":
+            # FastAPI's default validation detail can echo the entire submitted conversation.
+            return JSONResponse(
+                status_code=422, content={"detail": "질문과 사건·기업, 대화 형식을 확인해 주세요."}
+            )
+        return await request_validation_exception_handler(request, exc)
 
     @server.exception_handler(sqlite3.Error)
     async def database_error(request: Request, exc: sqlite3.Error):
@@ -77,6 +102,18 @@ def create_app(
             except (OSError, RuntimeError, sqlite3.Error):
                 result.filing_search = "unavailable"
         return result
+
+    @server.post("/ask", responses={404: {"model": Error}, 422: {"model": Error}, **errors})
+    def ask(body: AskRequest, request: Request, response: Response) -> CompanyAnswer | NewsAnswer:
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return questions.answer(request.app.state.db, body)
+        except UnknownEvent as exc:
+            raise HTTPException(404, detail=NOT_FOUND) from exc
+        except UnsupportedTicker as exc:
+            raise HTTPException(422, detail="지원하지 않는 티커예요.") from exc
+        except AnswerUnavailable as exc:
+            raise HTTPException(503, detail=str(exc)) from exc
 
     @server.get("/companies", responses=errors)
     def companies(request: Request, response: Response) -> list[Company]:

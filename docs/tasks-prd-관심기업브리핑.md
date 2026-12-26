@@ -62,11 +62,13 @@
 
 ## 4. 관심 기업 화면과 질문 연결
 
+12/26 민호가 4.2와 4.3을 건희의 `feature/frontend` 작업으로 배정했다. `feature/minho`에서는 4.1과 4.4 서버만 진행한다. 화면의 대화 분리·늦은 응답 폐기는 프론트 인계본 FE3.2와 함께 확인한다.
+
 - [ ] **4.0 선택부터 이어 묻기까지 연결** · F1, F4, F5
   - [x] **4.1 맞춤 조회 API** — `GET /companies`와 `GET /briefings`를 연결한다. **검증** 빈 선택은 빈 목록, 중복 티커는 한 번, 미지원 티커는 422다. 두 기업이 같은 사건에 연결돼도 카드 한 장이다. 중요도 2점의 검증된 사례는 맞춤 목록에만 나타난다.
   - [ ] **4.2 실제 서버와 예시 모드 분리** — 시안용 시계와 서버 시각을 분리하고 서버의 판정을 사용한다. **검증** 상충 뉴스가 주요 목록에 없고 1분 조회에 서버 기준 시각을 쓴다. 연결 실패 시 예시 뉴스가 실제 뉴스처럼 나오지 않는다.
   - [ ] **4.3 기업 선택과 근거 보기** — 브라우저에 티커만 보관하고 선택한 기업의 이유와 두 출처를 보여준다. **검증** 선택·새로고침·해제 후 목록이 맞고 DB의 공용 결과는 유지된다. 빈 목록·처리 중·장애가 구분된다.
-  - [ ] **4.4 질문 경로 연결** — `POST /ask`에 사건 ID, 기업, 같은 대화의 최근 3회 이내 기록을 전달한다. **검증** 고정 응답으로 출처 2개, 근거 부족 시 보류, 모델 장애 503을 재현한다. 기업 전환 시 이전 대화가 섞이지 않고 실험용 답변은 표시한다.
+  - [x] **4.4 질문 경로 연결** — `POST /ask`에 사건 ID, 기업, 같은 대화의 최근 3회 이내 기록을 전달한다. **검증** 고정 응답으로 출처 2개, 근거 부족 시 보류, 모델 장애 503을 재현한다. 기업 전환 시 이전 대화가 섞이지 않고 실험용 답변은 표시한다.
 
 **시연** — 엔비디아를 고르고 카드를 연다. “수출이 중단됐어?”라는 후속 질문에 자료가 부족하면 단정하지 않는다.
 
@@ -102,7 +104,8 @@
 | 1.4 | [서버](../backend/app/main.py), [응답 모델](../backend/app/schemas.py), [DB 점검](../backend/app/db.py), [API 시험](../backend/tests/test_api.py), [의존성](../backend/pyproject.toml), [잠금 파일](../backend/uv.lock), [프로젝트 안내](../README.md), [실행법](../backend/README.md), [API 명세](API명세서.md), [개발 기록](개발기록.md#작업-14-검증) | 승인 완료 |
 | 1.5 | [서버](../backend/app/main.py), [응답 모델](../backend/app/schemas.py), [기준 시각 검증](../backend/app/db.py), [API 시험](../backend/tests/test_api.py), [프로젝트 안내](../README.md), [실행법](../backend/README.md), [API 명세](API명세서.md), [개발 기록](개발기록.md#작업-15-검증) | 승인 완료 |
 | 4.1 | [서버](../backend/app/main.py), [응답 모델](../backend/app/schemas.py), [맞춤 조회](../backend/app/briefings.py), [판정 조회](../backend/app/match_store.py), [판정](../backend/app/matches.py), [API 시험](../backend/tests/test_briefings.py), [명세](API명세서.md), [서버 안내](../backend/README.md), [전체 안내](../README.md), [개발 기록](개발기록.md#작업-41-검증) | 승인 완료 |
-| 4.4 | [서버](../backend/app/main.py), [응답 모델](../backend/app/schemas.py), [시험](../backend/tests/test_api.py) | 질문 경로 확장 예정 |
+| 4.2·4.3 | [프론트](../frontend/README.md) | 건희 담당 · 별도 브랜치 |
+| 4.4 | [서버](../backend/app/main.py), [응답 모델](../backend/app/schemas.py), [질문 처리](../backend/app/ask.py), [공개 근거](../backend/app/briefings.py), [일반 문장 검사](../backend/app/matches.py), [질문 시험](../backend/tests/test_ask.py), [명세](API명세서.md), [흐름](로직흐름도.md), [서버 안내](../backend/README.md), [전체 안내](../README.md), [개발 기록](개발기록.md#작업-44-검증) | 승인 완료 |
 | 2.1 | [호출 모듈](../backend/app/rngd.py), [모의 시험](../backend/tests/test_rngd.py), [설정 예시](../backend/.env.example), [실행법](../backend/README.md#rngd-설정과-연결-점검), [키 교체 절차](../backend/README.md#수업에서-새-키를-받으면), [의존성](../backend/pyproject.toml), [잠금 파일](../backend/uv.lock), [개발 기록](개발기록.md#작업-21-검증) | 승인 완료 |
 | 2.2 | [호출 기록](../backend/app/db.py), [호출 모듈](../backend/app/rngd.py), [모의 시험](../backend/tests/test_rngd.py), [설정 예시](../backend/.env.example), [실행법](../backend/README.md#모델-호출량과-재시도), [개발 기록](개발기록.md#작업-22-검증) | 승인 완료 |
 | 2.3 | [공시 준비](../backend/app/company_knowledge.py), [문단 구분 정보](../backend/app/nvda_fy23.json), [검증](../backend/tests/test_knowledge.py), [실행법](../backend/README.md#엔비디아-공시-문단-준비), [공시 예시](API명세서.md), [개발 기록](개발기록.md#작업-23-검증) | 승인 완료 |

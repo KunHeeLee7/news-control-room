@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class Error(BaseModel):
@@ -117,3 +117,40 @@ class Briefings(BaseModel):
     checked_at: str
     analysis_status: Literal["ready", "partial", "unavailable"]
     items: list[BriefingCard]
+
+
+class _QuestionFields(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, str_strip_whitespace=True)
+
+    question: str = Field(min_length=1, max_length=500)
+
+
+class Turn(_QuestionFields):
+    answer: str = Field(min_length=1)
+
+
+class AskRequest(_QuestionFields):
+    event_id: str | None = Field(default=None, min_length=1)
+    ticker: str | None = Field(default=None, min_length=1)
+    history: list[Turn] = Field(default_factory=list, max_length=3)
+
+    @model_validator(mode="after")
+    def check_scope(self):
+        if self.ticker is not None and (not self.event_id or not self.ticker.isascii()):
+            raise ValueError("Expected one ticker and event ID")
+        return self
+
+
+class NewsAnswer(BaseModel):
+    answer: str
+    source: Update | None
+    event_ids: list[str] = Field(max_length=3)
+
+
+class CompanyAnswer(BaseModel):
+    event_id: str
+    revision: int
+    ticker: str
+    answer_status: Literal["answered", "insufficient_evidence"]
+    answer: str
+    evidence: tuple[EventEvidence, FilingEvidence] | tuple[()]

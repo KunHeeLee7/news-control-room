@@ -38,7 +38,7 @@ def _selection(c, values):
     return {ticker: supported[ticker] for ticker in requested}
 
 
-def _public_match(verified: VisibleMatch) -> BriefingMatch:
+def public_match(verified: VisibleMatch) -> BriefingMatch:
     # The whole set has been verified. Use one deterministic pair without exposing paragraph text.
     result, article, filing = verified.result, verified.article, verified.paragraphs[0]
     return BriefingMatch(
@@ -106,7 +106,7 @@ def list_briefings(db: Database, tickers: list[str]) -> Briefings:
                 continue
             complete += 1
             eid = row["event_id"]
-            match = _public_match(verified)
+            match = public_match(verified)
             if eid not in cards:
                 cards[eid] = BriefingCard(
                     event_id=eid, revision=row["revision"], title_ko=row["title_ko"], matches=[match]

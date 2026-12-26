@@ -208,7 +208,7 @@ uv run --frozen uvicorn app.main:create_demo_app --factory --host 127.0.0.1 --po
 - 브라우저에서 [서버 상태](http://127.0.0.1:8000/health), [GDP 카드](http://127.0.0.1:8000/events/gdp), [대화형 API 문서](http://127.0.0.1:8000/docs)를 연다. http://127.0.0.1:8000/events/missing 은 404가 정상이다.
 - 실행 시점 기준으로 예시 5건을 임시 SQLite에 준비한다. 재시작하면 예시 시각도 다시 맞춰진다. Ctrl+C로 정상 종료하면 임시 DB가 정리된다. `data/news.sqlite3`와 `data/demo.sqlite3`는 열지 않는다.
 - 상태 응답의 `mode`가 `demo`인지 확인한다. 이는 실제 HTTP 통신과 고정 뉴스 자료를 함께 쓰는 시연이다. 현재 기업 공시 연결은 `not_configured`다.
-- 프론트에서 호출할 때는 Vite 개발 주소 `http://localhost:5173` 또는 `http://127.0.0.1:5173`에서 GET을 사용한다. 포트가 바뀌면 팀과 먼저 맞춘다. 현재 React 시안은 예시 데이터로 동작한다.
+- 프론트에서 호출할 때는 Vite 개발 주소 `http://localhost:5173` 또는 `http://127.0.0.1:5173`에서 GET과 질문용 POST를 사용한다. 포트가 바뀌면 팀과 먼저 맞춘다. 현재 React 시안은 예시 데이터로 동작한다.
 
 ### 관심 기업 조회 API
 
@@ -247,6 +247,38 @@ with TemporaryDirectory() as folder:
 | [미지원 티커](http://127.0.0.1:8011/briefings?tickers=INVALID) | HTTP 422 |
 
 일반 알림의 `checked_at`과 맞춤 목록의 시각은 따로 관리한다. `partial`은 확인된 카드만 유지하고 일부 확인 중으로 표시한다. `unavailable`은 다시 시도하도록 안내한다. `GET /companies`와 티커가 있는 `GET /briefings`에서 기업 테이블이 없는 v1 DB나 SQLite 오류는 503이다. 자동 마이그레이션은 하지 않는다.
+
+### 질문 API 확인
+
+[4.4 서버 코드](app/ask.py) · [HTTP 시험](tests/test_ask.py) · [기업 질문 규격](../docs/API명세서.md#e-같은-질문을-세-가지-상황에서-확인하기)
+
+`backend` 폴더에서 `uv run --frozen pytest -q tests/test_ask.py`로 질문 경로만 시험할 수 있다. [일반 5건 서버](#처음-확인할-때는-임시-데모-서버)는 8000번, [기업 2곳 서버](#관심-기업-조회-api)는 8011번이다. 아래 예시는 기업 서버를 켠 뒤 다른 PowerShell에서 실행한다. Node.js 22 이상을 사용한다.
+
+```powershell
+@"
+async function ask(question, history = []) {
+  const response = await fetch('http://127.0.0.1:8011/ask', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({event_id: 'rule', ticker: 'CHIP', question, history})
+  })
+  const data = await response.json()
+  if (!response.ok) throw new Error(JSON.stringify(data.detail))
+  console.log(data.answer_status, data.evidence.length, data.answer)
+  return data
+}
+const question = '이 발표가 이 기업과 어떤 관련이 있어?'
+const first = await ask(question)
+const history = [{question, answer: first.answer}]
+await ask('그럼 더 확인할 점은?', history)
+await ask('그럼 수출이 중단됐어?', history)
+"@ | node --input-type=module -
+```
+
+- 처음 두 질문은 `answered`와 근거 2개, 마지막은 `insufficient_evidence`와 빈 배열을 준다. 두 서버 모두 고정 답변에 `[예시]`를 붙인다. 모델 응답 실패는 503이다. 실사용 DB에서는 모델을 연결하기 전까지 생성이 필요한 경우 503을 반환하며 예시 답변으로 대체하지 않는다.
+- 일반 5건 서버에 `event_id`와 `ticker` 없이 “물가와 성장률 소식은?”을 보내면 전체 채팅 형식으로 두 사건 ID가 나온다. `event_id`에 `pce`만 지정하면 물가 발표 원문 한 건을 반환한다. 전체 검색은 제목·요약·지표·사건 ID의 단어 일치와 최근 변경순으로 최대 3건을 사용한다.
+- 화면은 전체, 개별 사건, 사건·버전·티커별로 대화를 나눈다. 같은 대화의 최근 성공 3쌍을 시간순으로 보내고, 질문이나 답변을 편집하지 않는다. 선택이 바뀌면 이전 요청의 응답을 버린다. 판단 보류나 503은 이력에 추가하지 않는다.
+- `create_app(db, answerer=...)`에 동기 함수를 주입할 수 있다. 입력 `AnswerInput`은 질문, 확인된 대화, 현재 원문에 연결된 카드 제목·요약을 담는다. 기업 질문에는 티커, 해당 공시 문단, 연결 이유와 미확인 조건을 추가한다. 함수는 `Draft(answer=..., citations=(1, 2))` 형식으로 한국어 문장과 후보 번호를 돌려준다. 기업 답변은 두 번호가 모두 필요하다. 일반 질문의 번호는 후보 사건 순서다. 자료 부족은 `None`, 생성 장애는 예외로 구분한다. 실제 RNGD 호출과 품질 검증은 보류 상태다.
 
 ### 목록과 새 소식 확인
 
@@ -300,7 +332,7 @@ uv run python -c "from app.db import Database,DEMO; d=Database(DEMO,demo=True); 
 
 1. 수집 담당은 출처 이용 조건과 AI 허용 여부를 먼저 확인한다. source(name, kind, feed_url, interval_min)으로 출처를 등록한다. 같은 URL의 이름이나 종류를 바꾸면 오류가 난다. save_batch(source_id, items, cursor)는 새 글과 마지막 처리 위치를 함께 저장한다. 제목이나 시각이 없거나 주소가 잘못된 글이 하나라도 있으면 묶음 전체를 저장하지 않으므로 먼저 걸러낸다. 실패하면 source_error(source_id, code)로 오류를 남긴다. 수집기가 사용할 커서는 sources.cursor_value다. 같은 URL의 제목·본문 해시가 달라졌으면 반환값 changed에 담기므로 수집기가 별도 기록한다. 자동 정정과 원문 덮어쓰기는 하지 않는다.
 2. AI 담당은 claim_next()로 오래된 글부터 한 건을 선점한다. 비어 있으면 None이다. 기본 300초 안에 처리하고 모델 호출 중 DB 잠금을 유지하지 않는다. 신규·중복·후속 판정, 수치·내용 검증은 AI 파이프라인에서 먼저 수행한다. 아래 예시는 네트워크나 모델을 부르지 않는다.
-3. 서버는 GET /events에 load_lists(), GET /events/new에 changes_since(since), GET /events/{id}에 load_event(id)를 연결했다. 조회 결과는 일반 dict다. 단건 None은 404로 변환한다. POST /ask의 근거는 resolve_evidence(article_id,event_id)로 확인한다. 시간은 시간대가 필요하며 내부 UTC, 응답 한국 시간이다. since는 서버가 준 checked_at을 그대로 URL 인코딩한다. 새 알림은 changed_at 기준이며 24시간이 지난 카드는 알림에서 빠진다.
+3. 서버는 GET /events에 load_lists(), GET /events/new에 changes_since(since), GET /events/{id}에 load_event(id)를 연결했다. 조회 결과는 일반 dict다. 단건 None은 404로 변환한다. POST /ask는 카드 버전의 기사와 원문을 대조한다. 기업 질문은 read_verified_match로 공시까지 검사한다. 시간은 시간대가 필요하며 내부 UTC, 응답 한국 시간이다. since는 서버가 준 checked_at을 그대로 URL 인코딩한다. 새 알림은 changed_at 기준이며 24시간이 지난 카드는 알림에서 빠진다.
 
 ### 실행 가능한 예시
 

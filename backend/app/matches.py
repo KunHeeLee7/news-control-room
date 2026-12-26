@@ -25,10 +25,10 @@ Relation = Literal["direct", "indirect", "unrelated"]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
-def _plain_korean(value: str) -> str:
+def plain_korean(value: str) -> str:
     # Plain sentences only. Do not accept markup, URI syntax or source identifiers in prose.
     text = unicodedata.normalize("NFKC", value)
-    if not re.fullmatch(r"""[가-힣A-Za-z0-9 ,.!?%()'"“”‘’·+\-~…–—]{1,500}""", text):
+    if not re.fullmatch(r"""[가-힣A-Za-z0-9 ,.!?%()'"“”‘’·+\-~…–—]+""", text):
         raise ValueError("Expected plain text")
     if not re.search("[가-힣]", text) or re.search(
         r"[\w-]\.[a-z가-힣]{2,}|(?:\d{1,3}\.){3}\d{1,3}|(?:risk|business)-\d+"
@@ -40,7 +40,7 @@ def _plain_korean(value: str) -> str:
     return text
 
 
-KoreanProse = Annotated[Text, AfterValidator(_plain_korean)]
+KoreanProse = Annotated[Text, AfterValidator(plain_korean), Field(max_length=500)]
 
 
 class _Strict(BaseModel):
