@@ -1,5 +1,39 @@
 # ERD
 
+[데이터 설계도](diagrams/NewsControlRoom_ERD.png) · [기업 기능 요구사항](prd-관심기업브리핑.md)
+
+## 관심 기업을 위한 추가 관계 [제안]
+
+아래 관계는 검토용이다. 실제 마이그레이션과 테이블은 변경하지 않았다. 별도 계정 없이 브라우저가 선택한 기업 코드만 기억하는 것을 첫 시연안으로 둔다.
+
+```mermaid
+erDiagram
+    companies ||--o{ company_documents : "공시"
+    companies ||--o{ event_companies : "관계 판정"
+    event_versions ||--o{ event_companies : "사건 버전"
+    event_companies ||--o{ match_evidence : "두 출처 검증"
+    articles ||--o{ match_evidence : "사건 근거"
+    company_documents ||--o{ match_evidence : "공시 근거"
+```
+
+| 제안한 데이터 | 키와 보관할 값 |
+|---|---|
+| `companies` | 기업 ID, 티커, 한글·영문명, 별칭. 기업명만 언급한 글은 당사자인지 다시 확인한다. |
+| `company_documents` | 문서 ID(그림의 `doc_id`, API의 `document_id`), 기업 ID, 원문 주소, 공개 시각, 공시 버전과 내용 식별값. 과거 판단을 재현할 수 있게 허용된 문단 또는 재구성 가능한 원본 위치를 보존한다. |
+| `event_companies` | 판정 ID(`match_id`)가 기본 키다. 사건 ID·카드 버전·기업 ID 조합은 유일해야 한다. 직접·간접·무관과 처리 상태(대기·완료·보류·실패)를 구분한다. 연결 이유와 미확인 조건, 판정 시각을 둔다. |
+| `match_evidence` | 판정 ID(`match_id`)에 사건 기사 ID, 문서 ID, 항목과 문단 ID를 짝으로 연결한다. 한 판단이 여러 쌍을 가질 수 있다. |
+| Chroma의 `company_knowledge` | 문단 내용과 임베딩, 기업·문서·버전·문단 ID, 공개 시각과 항목. SQLite의 논리적 참조이며 SQL 외래 키가 아니다. |
+
+**노출 조건** — 사건 버전과 기업이 일치하고 두 원문이 확인된 직접·간접 판정만 표시한다. 기사 ID는 그 사건에 속해야 하며 공시는 해당 기업이 사건 시점까지 공개한 버전이어야 한다. 누락, 상충, 검색 실패는 무관 판정과 다르다.
+
+**갱신과 복구** — 공시를 추가·정정할 때 문서 버전별로 변경 문단을 색인한다. 재시도 시 같은 문단을 중복 저장하지 않는다. 검색 결과가 가리키는 ID를 SQLite에서 재검증한다. 카드가 바뀌면 이전 판정은 재사용하지 않는다. 같은 사건·기업·버전은 사용자 수와 무관하게 공유한다.
+
+## 현재 구현된 구조
+
+[현재 테이블 그림](diagrams/NewsControlRoom_Physical_20261224.png) · 아래의 기사·카드 벡터 저장 방식은 초기 구현 기록이다. 관심 기업 설계에서 사용하는 공시 색인과 분리한다.
+
+아래 물리 구조와 색인 상태는 기존 코드 기준이다. 기사와 카드의 `index_state`를 신규 공시의 처리 상태로 해석하면 안 된다.
+
 - [DB 실행과 연동](../backend/README.md) · [SQLite 초기 스키마](../backend/migrations/001_init.sql) · SQLite 업무 테이블 6개, 관리 테이블 1개와 Chroma 컬렉션 1개
 - 관련 문서: [기획서](prd-경제뉴스관제실.md), [API 명세서](API명세서.md), [로직 흐름도](로직흐름도.md)
 

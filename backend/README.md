@@ -1,5 +1,7 @@
 # 경제 뉴스 관제실 DB 연동 안내
 
+> 이 문서는 **현재 코드**의 사용법이다. 아래 `chroma_chunks`와 `pending_index()`는 기존 기사·카드 실험용이며 [관심 기업 목표 설계](../docs/ERD.md)의 `company_knowledge`와 다르다. 신규 공시 검색·맞춤 API·스키마 변경은 아직 구현하지 않았다.
+
 팀 저장소의 backend 폴더에서 실행한다. Python 3.12 환경에서 검증했다. SQLite는 표준 라이브러리로 실행되고 Chroma와 테스트 도구는 uv.lock으로 설치한다.
 
 ```powershell

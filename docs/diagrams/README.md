@@ -1,31 +1,27 @@
-# 24시간 경제 뉴스 관제실 구조도
+# 관심 기업 맞춤 브리핑 구조도
 
-[프로젝트 홈](../../README.md) · [프로그램 흐름도 PDF 5쪽](NewsControlRoom_Flows.pdf) · [DB 구조도 PDF 3쪽](NewsControlRoom_DB_Atlas.pdf) · [프로그램 흐름도 PNG 5장 다운로드](NewsControlRoom_Diagrams.zip?raw=true)
+[프로젝트 홈](../../README.md) · [설계 문서](../README.md) · [화면 시안과 두 원문](../화면설계.md)
 
-그림 제목을 누르면 원본 크기로 볼 수 있다. 민트색 점은 구현된 기능, 보라색은 화면 시안, 노란색은 연동할 기능이다.
+2026년 12월 26일 설계안이다. 먼저 전체 그림에서 일반 브리핑이 어느 시점에 공개되는지 확인하고, 기업 공시를 대조하는 경로를 따라가면 된다. 구현된 범위는 [기존 DB](../ERD.md)와 [검증 기록](../검증결과.md)에서 확인할 수 있다.
 
 ## 프로그램 흐름
 
-| 1. [전체 프로그램](NewsControlRoom_Overview.png) | 2. [뉴스 수집과 사건 판별](NewsControlRoom_Collection.png) |
+[PDF 5쪽](NewsControlRoom_Flows.pdf) · [같은 순서의 PNG 5장 내려받기](NewsControlRoom_Diagrams.zip?raw=true) · [알림과 새로 고침 상세 그림](../images/흐름도5_새소식알림.png)
+
+| **[1. 뉴스 한 건이 내 목록에 뜨기까지](NewsControlRoom_Overview.png)** | **[2. 수집과 사건 판별](NewsControlRoom_Collection.png)** |
 | --- | --- |
-| [![뉴스가 카드로 바뀌고 질문에 답하는 전체 경로](NewsControlRoom_Overview.png)](NewsControlRoom_Overview.png) | [![중복 URL을 거르고 사건을 신규, 중복, 후속으로 분류하는 과정](NewsControlRoom_Collection.png)](NewsControlRoom_Collection.png) |
-| **3. [카드 저장과 벡터 갱신](NewsControlRoom_Publishing.png)** | **4. [브리핑과 새 소식 알림](NewsControlRoom_Briefing.png)** |
-| [![결과 검증, 카드 발행과 검색 색인 갱신](NewsControlRoom_Publishing.png)](NewsControlRoom_Publishing.png) | [![목록 선별 기준과 새 소식 알림 처리](NewsControlRoom_Briefing.png)](NewsControlRoom_Briefing.png) |
-| **5. [질문과 이어 묻기](NewsControlRoom_Chat.png)** | **그림을 읽을 때** |
-| [![이전 대화로 질문을 보완하고 근거를 검색해 답하는 과정](NewsControlRoom_Chat.png)](NewsControlRoom_Chat.png) | 처음에는 1번에서 전체 경로를 본다. 새 기사가 들어오면 2~3번, 화면에 표시될 때는 4번, 사용자가 질문할 때는 5번을 참고한다. |
+| [![1. 뉴스 한 건이 내 목록에 뜨기까지](NewsControlRoom_Overview.png)](NewsControlRoom_Overview.png) | [![2. 수집과 사건 판별](NewsControlRoom_Collection.png)](NewsControlRoom_Collection.png) |
+| **[3. 발행과 기업별 분석](NewsControlRoom_Publishing.png)** | **[4. 전체 뉴스와 관심 기업 목록](NewsControlRoom_Briefing.png)** |
+| [![3. 발행과 기업별 분석](NewsControlRoom_Publishing.png)](NewsControlRoom_Publishing.png) | [![4. 전체 뉴스와 관심 기업 목록](NewsControlRoom_Briefing.png)](NewsControlRoom_Briefing.png) |
+| **[5. 질문과 근거 확인](NewsControlRoom_Chat.png)** | **그림에서 확인할 점** |
+| [![5. 질문과 근거 확인](NewsControlRoom_Chat.png)](NewsControlRoom_Chat.png) | 일반 목록은 사건이 저장되면 표시한다. 공시를 대조한 뒤에만 맞춤 카드에 연결 이유를 표시한다. 질문에 필요한 자료가 없으면 답변을 보류한다. [자세한 처리 규칙](../로직흐름도.md) |
 
-## DB 구조와 검증
+## 데이터 설계와 평가
 
-| 1. [시스템과 저장소](NewsControlRoom_System.png) | 2. [SQLite와 Chroma 관계도](NewsControlRoom_ERD.png) |
+[PDF 3쪽](NewsControlRoom_DB_Atlas.pdf) · [데이터 관계 명세](../ERD.md) · [평가 기준](../검증결과.md)
+
+| **[1. 뉴스와 공시의 저장 위치](NewsControlRoom_System.png)** | **[2. 사건과 기업을 연결하는 관계](NewsControlRoom_ERD.png)** |
 | --- | --- |
-| [![수집, 분석, 사용자 요청에서 DB가 맡는 역할](NewsControlRoom_System.png)](NewsControlRoom_System.png) | [![SQLite 테이블 7개와 Chroma의 연결](NewsControlRoom_ERD.png)](NewsControlRoom_ERD.png) |
-| **3. [DB 무결성 검증](NewsControlRoom_Verification.png)** | **GDP 발표 예시** |
-| [![GDP 발표 사례와 외래키 검증 결과](NewsControlRoom_Verification.png)](NewsControlRoom_Verification.png) | 같은 발표를 인용한 기사가 늘어나도 사건 카드는 한 장이다. 새 공식 발표로 카드 내용이 바뀌면 새 버전이 생긴다. |
-
-## 자료 기준
-
-2026년 12월 24일에 작성했다. 프로그램 그림은 [ac61f3c](https://github.com/KunHeeLee7/news-control-room/commit/ac61f3c4710d0fe277aee6eac292ecf63df791e8), DB 그림과 테스트 17건은 [4d94c3c](https://github.com/KunHeeLee7/news-control-room/commit/4d94c3c5d632869dd9fda37b83e3e47c8dbe6101) 기준이다.
-
-이후 [DB 수정 사항](https://github.com/KunHeeLee7/news-control-room/commit/98502566ca340e2966d610f47747b0625f983dd7)에 따라 기사만 있던 카드에 첫 공식 발표가 오면 카드를 다시 쓴다. 이미 공식 발표가 있는 카드에 더 오래된 발표가 뒤늦게 들어오면 링크만 추가한다.
-
-최신 동작은 [로직 흐름도](../로직흐름도.md), [ERD](../ERD.md), [API 명세서](../API명세서.md), [DB 실행 및 테스트 방법](../../backend/README.md)에서 확인할 수 있다.
+| [![1. 뉴스와 공시의 저장 위치](NewsControlRoom_System.png)](NewsControlRoom_System.png) | [![2. 사건과 기업을 연결하는 관계](NewsControlRoom_ERD.png)](NewsControlRoom_ERD.png) |
+| **[3. 공시 검색의 효과 확인](NewsControlRoom_Verification.png)** | **현재 구조와 비교하기** |
+| [![3. 공시 검색의 효과 확인](NewsControlRoom_Verification.png)](NewsControlRoom_Verification.png) | [기존 물리 스키마 원본](NewsControlRoom_Physical_20261224.png)은 12월 24일 구조다. 위 관계도는 관심 기업 기능에 필요한 부분을 추렸다. 평가 때는 같은 사건·기업 30쌍으로 이름 검색, 공시 없는 모델, 공시 검색을 비교한다. |
