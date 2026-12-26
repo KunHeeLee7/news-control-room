@@ -1,6 +1,41 @@
-"""Initial PRD §7 values. Article counts are not proof of independent sourcing."""
+"""Event candidate matching and scoring. Article counts do not prove independent sourcing."""
 
+import re
+import unicodedata
 from datetime import datetime, timedelta
+
+
+def topic_key(value):
+    """Missing metadata is unknown, never a positive match."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError("Expected text metadata")
+    return " ".join(unicodedata.normalize("NFKC", value).casefold().split()) or None
+
+
+def title_matcher(title):
+    """Score headlines for candidate retrieval only, never decide the event."""
+
+    def tokens(value):
+        return re.findall(r"\d+(?:\.\d+)+|[^\W_]+", topic_key(value) or "")
+
+    query = tokens(title)
+    words = set(query)
+
+    def match(value):
+        if not value or not query:
+            return 0
+        other = tokens(value)
+        if query == other:
+            return 1
+        shared = words.intersection(other)
+        # Numeric fragments alone should not turn a country name into a match.
+        if sum(any(ch.isalpha() for ch in word) for word in shared) < 2:
+            return 0
+        return len(shared) / len(words.union(other))
+
+    return match
 
 
 def place(event, now):

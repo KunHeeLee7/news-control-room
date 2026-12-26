@@ -58,11 +58,41 @@ with TemporaryDirectory() as folder:
     print(db.load_event(result["event_id"]))
 ```
 
-- 글의 body는 허용된 공식 전문만 받는다. 언론 기사 본문은 반드시 None으로 둔다. title_ko, origin_key(인용 계통), title_key(제목 묶음), priority(관련 뉴스 정렬 우선순위)는 수집·분석 담당이 제공할 수 있다. 제목 유사도나 취재 독립성을 DB가 자동으로 판정하지 않는다.
+- 글의 body는 허용된 공식 전문만 받는다. 언론 기사 본문은 반드시 None으로 둔다. title_ko, origin_key(인용 계통), title_key(제목 묶음), priority(관련 뉴스 정렬 우선순위)는 수집·분석 담당이 제공할 수 있다. 제목 유사도는 후보 정렬에만 쓴다. 취재 독립성은 별도로 확인한다.
 - create는 새 ID를 발급한다. 나머지 작업은 target_event_id가 필요하다. attach는 중복 또는 짧은 공식 후속의 링크만 붙여 카드와 알림 시각을 보존한다. update는 공식 후속 전용이며 본문이 600자 미만이거나 지금 카드보다 먼저 나온 발표면 attach로 바뀐다. 언론 기사로만 만든 카드면 길이와 시각에 상관없이 promote로 바뀌므로 card를 항상 함께 준다. promote는 언론 기사로 만든 카드를 최초 공식 자료로 다시 쓰는 경우에만 쓴다. 공식 원문 안내는 change_ko(예: 3차 발표, 없으면 발표), 번역 기사 제목은 decision의 title_ko, 카드 비교표는 card.compare에 전달한다.
 - 정상 저장은 같은 트랜잭션에서 원문 연결, 점수, 카드와 이력을 반영한다. 입력 검증이 실패하면 저장을 롤백하고 해당 글은 작업자가 계속 소유한다. 작업자는 mark_failure(article_id, tries, error_code, retry_at)로 재시도 시각을 지정한다. 생략하거나 세 번째 선점이면 failed로 끝난다. StaleWork는 다른 작업자가 이어받았거나 기한이 지났다는 뜻이다. 기존 결과를 버린다.
 - rules.py는 PRD의 초기값을 사용한다. 공식 링크 존재와 기사 수는 사실 여부를 보증하지 않는다. 확인한 상충 사례는 review(event_id,"conflict",reason,0.2)로 표시한다. clear_review로 명시적으로 해제한다. 주기적으로 refresh_scores()를 호출해 시간 경과에 따른 화제성을 갱신한다. 시연 DB에서는 점수를 바꾸지 않는다. 대표 점수·충돌 상태의 상세 이유는 내부 전용이다.
 - reserve_call(scope,start,end,limit,request)는 공통 키의 한도 구간 [start,end)에서 전송 전에 슬롯을 확보한다. request에 model, task, 선택 article_id를 준다. 반환값이 None이면 호출 보류, 그 외에는 finish_call(request_id,"ok",elapsed_ms) 등으로 마친다. 실패와 재시도도 한도에 포함한다. 서로 다른 DB나 별도 도구의 호출까지 집계하지 않는다.
+
+## 1.3 사건 후보 찾기와 버전 확인
+
+[흐름도](../docs/로직흐름도.md) · [고정 판정 시험](tests/test_candidates.py) · [개발 기록](../docs/개발기록.md#작업-13-검증)
+
+같은 분기의 GDP를 여러 매체가 보도해도 카드 한 장을 유지한다. 공식 수정 발표가 오면 같은 사건 ID로 새 버전을 발행한다. 다른 분기의 GDP는 별도 사건이다. 이 단계에서는 **비교할 후보를 찾는 일**과 **실제로 같은 사건인지 결정하는 일**을 분리한다.
+
+1. `claim_next()`로 받은 제목과 확인한 메타데이터를 `db.find_candidates(job["title"], country="US", institution="BEA", indicator="GDP", period_key="2026-Q3")`에 전달한다. 새 카드를 만들 때도 같은 키를 `decision["card"]`에 둔다. 기간은 기사 작성일이 아니라 발표 대상 기간이다. 입력에서 알 수 없는 항목은 생략한다. 이 함수가 원문에서 기관이나 분기를 자동 추출하지는 않는다.
+2. 양쪽의 국가·기관·지표·대상 기간 중 알려진 값이 하나라도 충돌하면 제외한다. 발표 차수 `release_stage`는 바뀔 수 있다. 검색 우선순위는 기관·지표·기간 일치 → 지표·기간 일치 → 지표·기관 일치 → 제목만 일치 순이다. 같은 순위에서는 제목 점수, 최근 발표 시각, 사건 ID 순으로 최대 5건을 반환한다.
+3. 제목은 현재 카드와 연결된 처리 완료 기사의 원제·한국어 제목을 비교한다. 대소문자·전각·공백을 정리하고 단어열이 같으면 1점, 문자가 포함된 공통 단어가 두 개 이상이면 교집합 크기를 합집합 크기로 나눈다. 소수는 한 덩어리로 읽고 숫자만 있는 값은 두 단어 기준에서 뺀다. 각 제목의 점수 중 가장 높은 값을 쓴다. `topic_rank`와 `title_rank`는 검색 순서용이며 신뢰도나 동일 사건 판정값이 아니다. 제목에만 기간이 적혀 있다면 분기 구분을 보장하지 못한다.
+4. 실제 연동에서는 서버가 보관한 후보 목록을 `db.apply_result(job["article_id"], job["tries"], decision, candidates=matches)`에 넘긴다. 모델이 돌려준 목록으로 바꾸지 않는다. 기존 사건을 지정할 때 후보 밖의 ID는 거절한다. 조회 후 버전이 바뀌면 `StaleCandidate`가 발생한다. 작업 소유권이 유효한지 확인하고 새 후보로 다시 판정한다. 기존 호출과의 호환을 위해 `candidates`를 생략하면 목록·버전 대조는 하지 않는다. 빈 목록 `[]`을 전달하면 기존 사건 연결은 허용하지 않는다.
+5. `create`는 버전 1로 시작한다. `attach`는 새 기사를 연결하고 점수만 갱신한다. `update`와 `promote`는 각각 새 버전을 하나 추가한다. 신규 판정을 내리는 주체는 호출자다. 후보가 있다는 이유만으로 자동 병합하지 않는다. 이번 시험은 고정 판정만 사용했다.
+
+아래 예시는 `backend`에서 실행한다. 임시 데모 DB에서 메타데이터가 없는 기존 카드도 제목으로 찾는다.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from app.seed_demo import seed
+
+with TemporaryDirectory() as folder:
+    db = seed(Path(folder) / "demo.sqlite3", "2026-12-26T07:00:00+09:00")
+    title = db.load_event("gdp", "2026-12-26T07:00:00+09:00")["title_ko"]
+    matches = db.find_candidates(title)
+    assert [row["event_id"] for row in matches] == ["gdp"]
+    print([(row["event_id"], row["revision"]) for row in matches])
+```
+
+현재는 SQLite와 파이썬 표준 라이브러리로 조회한다. 기존 기사 벡터 실험 모듈을 호출하지 않는다. 대량 누적 시 제목 비교 비용과 실제 사건 30건의 판별 정확도는 아직 측정하지 않았다.
 
 ## v1 업그레이드 전 백업과 복원
 

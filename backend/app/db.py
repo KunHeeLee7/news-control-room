@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from . import snapshots
+from .rules import title_matcher, topic_key
 
 ROOT = Path(__file__).resolve().parents[1]
 LIVE = ROOT / "data/news.sqlite3"
@@ -27,7 +28,8 @@ CARD_FIELDS = (
     "importance",
     "importance_reason",
 )
-META = ("country", "institution", "indicator", "period_key", "release_stage")
+TOPIC = ("country", "institution", "indicator", "period_key")
+META = (*TOPIC, "release_stage")
 
 
 def time_of(value=None):
@@ -71,6 +73,10 @@ def tick(c, now):
 
 class StaleWork(Exception):
     """The lease expired or a different worker has taken over."""
+
+
+class StaleCandidate(Exception):
+    """A newer card was published while the worker evaluated the candidates."""
 
 
 class Database:
@@ -249,7 +255,47 @@ class Database:
             )
             return state
 
-    def apply_result(self, article_id, expected_tries, decision, now=None, *, new_id=None):
+    def find_candidates(self, title, *, country=None, institution=None, indicator=None, period_key=None):
+        """Return up to five current cards, with no model calls or vector search."""
+        params = {
+            "country": topic_key(country),
+            "institution": topic_key(institution),
+            "indicator": topic_key(indicator),
+            "period_key": topic_key(period_key),
+        }
+        # Only fixed column names enter SQL. Unknown fields neither match nor conflict.
+        conditions = [
+            f"(topic({key}) IS NULL OR topic({key})=:{key})" for key in TOPIC if params[key] is not None
+        ]
+        where = " AND ".join(conditions) or "1"
+        with self.transaction() as c:
+            c.create_function("topic", 1, topic_key, deterministic=True)
+            c.create_function("headline", 1, title_matcher(title), deterministic=True)
+            rows = c.execute(
+                f"""WITH ranked AS (
+                    SELECT id AS event_id, revision, title_ko, summary_ko, published_at,
+                           country, institution, indicator, period_key, release_stage,
+                           CASE WHEN topic(indicator)=:indicator AND topic(period_key)=:period_key
+                                     AND topic(institution)=:institution THEN 3
+                                WHEN topic(indicator)=:indicator AND topic(period_key)=:period_key THEN 2
+                                WHEN topic(indicator)=:indicator AND topic(institution)=:institution THEN 1
+                                ELSE 0 END AS topic_rank,
+                           max(headline(e.title_ko), coalesce((
+                               SELECT max(max(headline(a.title), headline(a.title_ko)))
+                               FROM articles a WHERE a.event_id=e.id AND a.state='done'
+                           ), 0)) AS title_rank
+                    FROM events e WHERE {where}
+                )
+                SELECT * FROM ranked WHERE topic_rank>0 OR title_rank>0
+                ORDER BY topic_rank DESC, title_rank DESC, published_at DESC, event_id
+                LIMIT 5""",
+                params,
+            )
+            return [dict(row) for row in rows]
+
+    def apply_result(
+        self, article_id, expected_tries, decision, now=None, *, new_id=None, candidates=None
+    ):
         """Accept a validated decision from the pipeline, not raw LLM output."""
         with self.transaction(True) as c:
             at = stamp(now)
@@ -269,6 +315,18 @@ class Database:
                 prev = c.execute("SELECT * FROM events WHERE id=?", (target,)).fetchone()
                 if not prev:
                     raise KeyError(target)
+                if candidates is not None:
+                    # Keep the server's original candidate list separate from the decision.
+                    chosen = next((item for item in candidates if item["event_id"] == target), None)
+                    if chosen is None:
+                        raise ValueError("Target outside candidate list")
+                    if chosen["revision"] != prev["revision"]:
+                        raise StaleCandidate(target)
+                incoming = decision.get("card") or {}
+                for key in TOPIC:
+                    before, after = topic_key(prev[key]), topic_key(incoming.get(key))
+                    if before and after and before != after:
+                        raise ValueError(f"Conflicting event metadata: {key}")
                 if relation not in ("중복", "후속") or action not in ("update", "attach", "promote"):
                     raise ValueError("Invalid action")
                 if not official and (action != "attach" or relation != "중복"):
@@ -312,7 +370,12 @@ class Database:
                     for x in compare
                 ):
                     raise ValueError("Invalid comparison")
-                data.update({k: card.get(k, prev[k] if prev else None) for k in META})
+                for key in TOPIC:
+                    value = card.get(key)
+                    data[key] = value if topic_key(value) else (prev[key] if prev else None)
+                data["release_stage"] = card.get(
+                    "release_stage", prev["release_stage"] if prev else None
+                )
                 data.update(
                     compare_title=card.get("compare_title", ""),
                     compare_json=json.dumps(compare, ensure_ascii=False),
