@@ -1,6 +1,6 @@
 # 경제 뉴스 관제실 DB 연동 안내
 
-> 이 문서는 **현재 코드**의 사용법이다. 아래 `chroma_chunks`와 `pending_index()`는 기존 기사·카드 실험용이며 [관심 기업 목표 설계](../docs/ERD.md)의 `company_knowledge`와 다르다. 신규 공시 검색·맞춤 API·스키마 변경은 아직 구현하지 않았다.
+> 이 문서는 **현재 코드**의 사용법이다. 아래 `chroma_chunks`와 `pending_index()`는 기존 기사·카드 실험용이며 [관심 기업 목표 설계](../docs/ERD.md)의 `company_knowledge`와 다르다. SQLite에 기업·공시·판정·근거 구조를 추가했다. 공시 검색과 맞춤 API는 아직 구현하지 않았다.
 
 팀 저장소의 backend 폴더에서 실행한다. Python 3.12 환경에서 검증했다. SQLite는 표준 라이브러리로 실행되고 Chroma와 테스트 도구는 uv.lock으로 설치한다.
 
@@ -13,7 +13,7 @@ uv run python -m app.db --demo
 uv run pytest -q
 ```
 
-실제 수집 DB는 data/news.sqlite3, 데모는 data/demo.sqlite3다. DB가 없으면 초기화한다. 모르는 스키마나 다른 모드의 DB에 덮어쓰지 않는다. 이 브랜치 이전의 인수인계용 SQL로 만든 실험 파일은 별도 보관하고 새 경로를 쓴다. 데모는 frontend의 5건을 옮긴 시연용 스냅샷이다. 시각은 첫 실행에 맞추고 12시간 이후 시드 명령을 다시 실행하면 날짜를 옮긴다. 원문 전문과 실제 수집 결과가 없다.
+실제 수집 DB는 data/news.sqlite3, 데모는 data/demo.sqlite3다. DB가 없으면 v2로 초기화한다. 기존 v1은 열어도 v1을 유지한다. 모르는 스키마나 다른 모드의 DB에 덮어쓰지 않는다. 이 브랜치 이전의 인수인계용 SQL로 만든 실험 파일은 별도 보관하고 새 경로를 쓴다. 데모는 frontend의 5건을 옮긴 시연용 스냅샷이다. 시각은 첫 실행에 맞추고 12시간 이후 시드 명령을 다시 실행하면 날짜를 옮긴다. 원문 전문과 실제 수집 결과가 없다.
 
 ## 카드 목록을 확인하는 가장 빠른 방법
 
@@ -79,12 +79,28 @@ uv run python -m app.snapshots restore "$folder/before.sqlite3" "$folder/restore
 if ($LASTEXITCODE -ne 0) { throw "복원 실패" }
 ```
 
-1. 두 명령에서 `verified`, 모드, 7개 테이블의 행 수를 확인한다. 입력 파일이 없으면 새 DB를 만들지 않고 실패한다. 대상 폴더는 미리 준비한다.
+1. 두 명령에서 `verified`, 모드, 테이블별 행 수(v1은 7개, v2는 11개)를 확인한다. 입력 파일이 없으면 새 DB를 만들지 않고 실패한다. 대상 폴더는 미리 준비한다.
 2. 한 시점의 확정된 내용만 SQLite 백업 API로 읽는다. 임시 복사본의 무결성·외래 키, 행 수, 현재 카드와 이력의 ID·버전이 일치해야 최종 파일을 만든다. WAL 파일을 수동으로 따로 복사할 필요가 없다.
 3. 기존 대상이나 같은 이름의 `-wal`, `-shm`, `-journal`이 있으면 멈춘다. 실패 시 입력을 보존하고 원인을 확인한 뒤 다른 새 경로에서 다시 시도한다. 운영 중인 파일에 덮어쓰지 않는다.
 4. 후속 업그레이드 시험은 `restored.sqlite3` 복원본만 대상으로 한다. 실패하면 원래 백업에서 다시 새 복원본을 만든다. 서버의 DB 연결 경로는 자동 전환되지 않는다.
 
-Python에서는 `db.backup(새_경로)`가 테이블별 행 수를 반환하고 `Database.restore(백업_경로, 새_경로, demo=True)`가 검증된 새 DB를 반환한다. 비어 있지 않은 기존 DB는 앱 ID, 버전, v1의 테이블·뷰·트리거 정의와 모드를 확인한다. 수동으로 스키마를 변경한 파일은 거절될 수 있다. 현재 지원 범위는 SQLite v1이다. Chroma 데이터는 포함하지 않는다.
+Python에서는 `db.backup(새_경로)`가 테이블별 행 수를 반환하고 `Database.restore(백업_경로, 새_경로, demo=True)`가 검증된 새 DB를 반환한다. 비어 있지 않은 기존 DB는 앱 ID, 버전, 해당 버전의 테이블·뷰·트리거 정의와 모드를 확인한다. 수동으로 스키마를 변경한 파일은 거절될 수 있다. 백업과 복원은 입력의 SQLite 버전을 유지한다. Chroma 데이터는 포함하지 않는다.
+
+## 복원한 파일을 v2로 전환
+
+[작업 1.2](../docs/개발기록.md#작업-12-검증) · [추가 SQL](migrations/002_companies.sql) · [관계와 제약](../docs/ERD.md)
+
+위 두 명령이 성공한 뒤 같은 PowerShell에서 실행한다. `upgrade()`는 지정한 파일을 변경하므로 **새 복원본에만** 실행한다. 아래 예시는 데모용이다. 실사용 파일의 복원본은 모드를 `demo=False`로 맞춘다.
+
+```powershell
+$copy = Join-Path $folder 'restored.sqlite3'
+if (!(Test-Path -LiteralPath $copy -PathType Leaf)) { throw "복원본 없음" }
+uv run python -c "import sys; from app.db import Database; db=Database(sys.argv[1], demo=True); print('upgraded', db.upgrade())" $copy
+if ($LASTEXITCODE -ne 0) { throw "전환 실패" }
+```
+
+- v1이면 네 테이블과 버전 변경을 한 트랜잭션으로 처리한다. 무결성 검사와 외래 키 검사가 통과하면 `upgraded True`가 나온다. v2에서 다시 실행하면 `upgraded False`로 변경 없이 끝난다.
+- 마이그레이션 도중 실패하면 변경을 취소한다. 원인을 확인하고 새 복원본에서 다시 실행한다. 앱 연결 경로와 백업은 자동으로 바뀌지 않는다. SQL 파일만 따로 실행하면 트랜잭션과 검증을 건너뛰게 된다.
 
 ## Chroma 연결
 

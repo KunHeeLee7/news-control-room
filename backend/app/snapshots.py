@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 APP_ID = 1313034835
 V1_SQL = Path(__file__).resolve().parents[1] / "migrations" / "001_init.sql"
+V2_SQL = V1_SQL.with_name("002_companies.sql")
 V1_TABLES = (
     "sources",
     "articles",
@@ -20,6 +21,8 @@ V1_TABLES = (
     "model_calls",
     "service_state",
 )
+V2_TABLES = V1_TABLES + ("companies", "company_documents", "event_companies", "match_evidence")
+TABLES = {1: V1_TABLES, 2: V2_TABLES}
 
 
 def _schema(conn):
@@ -34,10 +37,15 @@ def _schema(conn):
 
 
 @cache
-def _v1_schema():
+def _expected_schema(version):
     with closing(sqlite3.connect(":memory:")) as ref:
         ref.executescript(V1_SQL.read_text(encoding="utf-8"))
-        return _schema(ref)
+        if version == 2:
+            ref.executescript(V2_SQL.read_text(encoding="utf-8"))
+        expected = _schema(ref)
+        if {name for kind, name in expected if kind == "table"} != set(TABLES[version]):
+            raise ValueError(f"Incomplete v{version} schema")
+        return expected
 
 
 def validate(conn, *, demo):
@@ -45,24 +53,30 @@ def validate(conn, *, demo):
     if conn.execute("PRAGMA application_id").fetchone()[0] != APP_ID:
         raise ValueError("Unrecognized database application ID")
     version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version != 1:
+    if version not in TABLES:
         raise ValueError(f"Unsupported database version: {version}")
-    if _schema(conn) != _v1_schema():
-        raise ValueError("Unexpected v1 schema")
+    if _schema(conn) != _expected_schema(version):
+        raise ValueError(f"Unexpected v{version} schema")
     state = conn.execute("SELECT mode FROM service_state WHERE id=1").fetchone()
     if state is None or state[0] != ("demo" if demo else "live"):
         raise ValueError("Demo/live database mismatch")
+    return version
+
+
+def check_integrity(conn):
+    if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+        raise ValueError("SQLite integrity check failed")
+    if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+        raise ValueError("SQLite foreign key check failed")
 
 
 def _verify_copy(src, dst, *, demo):
-    validate(dst, demo=demo)
-    if dst.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-        raise ValueError("SQLite integrity check failed")
-    if dst.execute("PRAGMA foreign_key_check").fetchone() is not None:
-        raise ValueError("SQLite foreign key check failed")
-
+    version = validate(dst, demo=demo)
+    if version != src.execute("PRAGMA user_version").fetchone()[0]:
+        raise ValueError("Database version mismatch")
+    check_integrity(dst)
     counts = {}
-    for table in V1_TABLES:
+    for table in TABLES[version]:
         query = f"SELECT count(*) FROM {table}"
         counts[table] = src.execute(query).fetchone()[0]
         if counts[table] != dst.execute(query).fetchone()[0]:

@@ -87,7 +87,29 @@ class Database:
                 c.executescript(snapshots.V1_SQL.read_text(encoding="utf-8"))
                 if demo:
                     c.execute("UPDATE service_state SET mode='demo'")
-            snapshots.validate(c, demo=demo)
+                self.upgrade()
+            else:
+                snapshots.validate(c, demo=demo)
+
+    def upgrade(self):
+        """Upgrade a restored copy explicitly. Existing v1 files stay v1 on open."""
+        with self.transaction(write=True) as c:
+            if snapshots.validate(c, demo=self.demo) == 2:
+                return False
+            # executescript() would commit before running the DDL. Execute one
+            # complete statement at a time under the same BEGIN IMMEDIATE lock.
+            statement = ""
+            for line in snapshots.V2_SQL.read_text(encoding="utf-8").splitlines(keepends=True):
+                statement += line
+                if sqlite3.complete_statement(statement):
+                    c.execute(statement)
+                    statement = ""
+            if statement.strip():
+                raise ValueError("Incomplete v2 migration")
+            c.execute("PRAGMA user_version=2")
+            snapshots.validate(c, demo=self.demo)
+            snapshots.check_integrity(c)
+            return True
 
     def _connect(self):
         c = sqlite3.connect(self.path, timeout=5, isolation_level=None)
@@ -596,6 +618,8 @@ if __name__ == "__main__":
     db = Database(DEMO if options.demo else LIVE, demo=options.demo)
     with db.transaction() as conn:
         print(db.path)
-        for table in ("sources", "articles", "events", "event_updates", "event_versions", "model_calls"):
+        version = snapshots.validate(conn, demo=options.demo)
+        print("version", version)
+        for table in snapshots.TABLES[version]:
             print(table, conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0])
         print("integrity", conn.execute("PRAGMA integrity_check").fetchone()[0])

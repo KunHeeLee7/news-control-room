@@ -1,4 +1,4 @@
-"""v1 upgrade rehearsal. Every database below lives under pytest's tmp_path."""
+"""v1 and v2 upgrade rehearsal. Every database below lives under pytest's tmp_path."""
 
 import sqlite3
 from contextlib import closing
@@ -15,12 +15,13 @@ T = time_of("2026-12-26T07:00:00+09:00")
 def contents(db):
     with db.transaction() as c:
         tables = {row[0] for row in c.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-        assert tables == set(snapshots.V1_TABLES)
+        version = snapshots.validate(c, demo=db.demo)
+        assert tables == set(snapshots.TABLES[version])
         assert c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert not c.execute("PRAGMA foreign_key_check").fetchall()
         return {
             table: [tuple(r) for r in c.execute(f"SELECT * FROM {table} ORDER BY rowid")]
-            for table in snapshots.V1_TABLES
+            for table in tables
         }
 
 
@@ -173,3 +174,169 @@ def test_destination_created_during_verification(tmp_path, monkeypatch):
         Database.restore(db.path, target)
     assert target.read_bytes() == b"concurrent file"
     assert not list(tmp_path.glob(".ncr-copy-*"))
+
+
+@pytest.mark.parametrize("demo", [False, True])
+def test_fresh_v2_reopen(tmp_path, demo):
+    db = Database(tmp_path / "new.db", demo=demo)
+    original = contents(db)
+    assert len(original) == 11
+    assert set(original) - set(snapshots.V1_TABLES) == {
+        "companies",
+        "company_documents",
+        "event_companies",
+        "match_evidence",
+    }
+    assert not db.upgrade()
+    assert contents(Database(db.path, demo=demo)) == original
+
+
+def v1(path, demo=True):
+    # Use the original SQL, independent of the current Database initializer.
+    with closing(sqlite3.connect(path)) as c, c:
+        c.executescript(snapshots.V1_SQL.read_text(encoding="utf-8"))
+        if demo:
+            c.execute("UPDATE service_state SET mode='demo'")
+        c.execute(
+            "INSERT INTO model_calls(request_id,quota_scope,model,task,started_at) "
+            "VALUES ('one','test','fake','test','2026-12-26T00:00:00Z')"
+        )
+    return seed(path, T) if demo else Database(path)
+
+
+@pytest.mark.parametrize("demo", [False, True])
+def test_upgrade_only_restored_copy(tmp_path, demo):
+    original = v1(tmp_path / "original.db", demo)
+    before = contents(original)
+    assert len(before) == 7
+    backup = tmp_path / "v1.db"
+    assert original.backup(backup) == {name: len(rows) for name, rows in before.items()}
+    db = Database.restore(backup, tmp_path / "restored.db", demo=demo)
+    assert contents(db) == before
+    assert db.upgrade()
+    after = contents(db)
+    assert len(after) == 11
+    assert {name: after[name] for name in before} == before
+    assert all(not after[t] for t in after.keys() - before.keys())
+    assert not db.upgrade()
+    assert contents(Database(db.path, demo=demo)) == after
+    assert contents(original) == contents(Database(backup, demo=demo)) == before
+
+
+@pytest.mark.parametrize("fail_at", ["event_companies", "integrity_check"])
+def test_upgrade_rollback_then_retry(tmp_path, monkeypatch, fail_at):
+    db = v1(tmp_path / "v1.db")
+    original = contents(db)
+    connect = db._connect
+    created = []
+
+    def block(action, name, arg, *unused):
+        if action == sqlite3.SQLITE_CREATE_TABLE:
+            created.append(name)
+            if name == fail_at:
+                return sqlite3.SQLITE_DENY
+        if action == sqlite3.SQLITE_PRAGMA and name == fail_at:
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    def restricted():
+        c = connect()
+        c.set_authorizer(block)
+        return c
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "_connect", restricted)
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+            db.upgrade()
+    assert created[:2] == ["companies", "company_documents"]
+    if fail_at == "integrity_check":
+        assert created[-1] == "match_evidence"
+    reopened = Database(db.path, demo=True)
+    assert contents(reopened) == original
+    assert len(original) == 7
+    assert reopened.upgrade()
+    assert len(contents(reopened)) == 11
+
+
+def test_upgrade_rechecks_mode_and_schema(tmp_path):
+    db = v1(tmp_path / "v1.db", demo=False)
+    with db.transaction(write=True) as c:
+        c.execute("UPDATE service_state SET mode='demo'")
+    with pytest.raises(ValueError, match="mismatch"):
+        db.upgrade()
+    with db.transaction(write=True) as c:
+        c.execute("PRAGMA user_version=2")
+    with pytest.raises(ValueError, match="schema"):
+        db.upgrade()
+
+
+def test_v2_evidence_bound_to_event_company_and_version(tmp_path):
+    db = seed(tmp_path / "demo.db", T)
+    with db.transaction(write=True) as c:
+        first, other = c.execute(
+            "SELECT event_id, revision, article_id FROM event_versions ORDER BY event_id LIMIT 2"
+        )
+        event, revision, article = first
+        c.executemany(
+            "INSERT INTO companies(company_id, ticker, name_ko, name_en) VALUES (?,?,?,?)",
+            [("nvda", "NVDA", "엔비디아", "NVIDIA"), ("aapl", "AAPL", "애플", "Apple")],
+        )
+        c.executemany(
+            "INSERT INTO company_documents(doc_id, document_version, company_id, url, published_at, "
+            "content_hash) VALUES (?,?,?,'https://example.org/doc','2023-02-24T22:30:00Z',?)",
+            [("n", 1, "nvda", "v1"), ("n", 2, "nvda", "v2"), ("a", 1, "aapl", "v1")],
+        )
+        match = (
+            "INSERT INTO event_companies(event_id,revision,company_id,state,relation) VALUES (?,?,?,?,?)"
+        )
+        key = (event, revision, "nvda")
+        for state, relation in [
+            ("done", None),
+            ("done", "unknown"),
+            ("held", "direct"),
+            ("pending", "unrelated"),
+            ("failed", "indirect"),
+        ]:
+            with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+                c.execute(match, (*key, state, relation))
+        with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+            c.execute(match, (event, 999, "nvda", "pending", None))
+        mid = c.execute(match, (*key, "done", "indirect")).lastrowid
+        with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
+            c.execute(match, (*key, "held", None))
+        evidence = (
+            "INSERT INTO match_evidence(match_id,event_id,company_id,article_id,doc_id,document_version,"
+            "section,part_id) VALUES (?,?,?,?,?,?,'Item 1A',?)"
+        )
+        for bad in [
+            (event, "nvda", other[2], "n", 1),
+            (other[0], "nvda", other[2], "n", 1),
+            (event, "nvda", article, "a", 1),
+            (event, "aapl", article, "a", 1),
+            (event, "nvda", article, "n", 3),
+        ]:
+            with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+                c.execute(evidence, (mid, *bad, "risk-01"))
+        pair = (mid, event, "nvda", article, "n", 1)
+        c.execute(evidence, (*pair, "risk-01"))
+        c.execute(evidence, (*pair, "risk-02"))
+        with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
+            c.execute(evidence, (*pair, "risk-01"))
+    before = contents(db)
+    assert not db.upgrade()
+    assert contents(db) == before
+    backup = tmp_path / "v2.db"
+    assert db.backup(backup) == {name: len(rows) for name, rows in before.items()}
+    assert contents(Database.restore(backup, tmp_path / "restore.db", demo=True)) == before
+
+
+def test_v1_foreign_key_error_blocks_upgrade(tmp_path):
+    db = v1(tmp_path / "bad.db")
+    with closing(sqlite3.connect(db.path)) as c, c:
+        c.execute("PRAGMA foreign_keys=OFF")
+        c.execute("UPDATE articles SET source_id=99999")
+    with pytest.raises(ValueError, match="foreign key"):
+        db.upgrade()
+    with Database(db.path, demo=True).transaction() as c:
+        assert snapshots.validate(c, demo=True) == 1
+        assert c.execute("PRAGMA foreign_key_check").fetchone() is not None

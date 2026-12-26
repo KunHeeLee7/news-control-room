@@ -33,7 +33,7 @@
 
 - [ ] **1.0 일반 브리핑과 사건 이력 유지** · F2, F4
   - [x] **1.1 DB 업그레이드 준비** — v1 복사본의 백업과 복원 절차, 버전 분기와 실패 처리를 준비한다. **검증** 복원본의 행 수와 카드 ID·버전이 원본과 같다. 모르는 DB와 데모·실사용 모드 불일치는 쓰기 전에 거절한다.
-  - [ ] **1.2 기업 관련 네 테이블 추가** — [ERD](ERD.md)의 기업·공시·판정·근거 테이블을 v2에 추가한다. **검증** 빈 DB와 v1 복사본 모두 11개 테이블이 된다. 재실행해도 행 수가 같고 외래 키 위반 0건, 무결성 검사 `ok`다. 중간 오류를 내면 v1을 다시 열 수 있다.
+  - [x] **1.2 기업 관련 네 테이블 추가** — [ERD](ERD.md)의 기업·공시·판정·근거 테이블을 v2에 추가한다. **검증** 빈 DB와 v1 복사본 모두 11개 테이블이 된다. 재실행해도 행 수가 같고 외래 키 위반 0건, 무결성 검사 `ok`다. 중간 오류를 내면 v1을 다시 열 수 있다.
   - [ ] **1.3 사건 후보와 버전 검증** — SQLite에서 기관·지표·기간·제목으로 후보를 찾는다. 고정 판정으로 신규·중복·공식 후속을 순서대로 적용한다. **검증** 같은 사건은 카드 1장, 단순 중복은 버전 유지, 유효한 후속은 버전 1 증가다. 다른 분기는 분리하고 Chroma를 호출하지 않는다.
   - [ ] **1.4 FastAPI 시작과 단건 조회** — 의존성과 실행법을 고정하고 `GET /health`, `GET /events/{id}`를 연결한다. **검증** 정상 200, 없는 ID 404, 공시 검색 중단 중에도 기존 카드 200이다. 오류 응답에 키와 내부 경로가 없다.
   - [ ] **1.5 목록과 새 소식 연결** — `GET /events`와 `GET /events/new`를 연결한다. **검증** 예시 5건이 새 소식과 지난 소식으로 나뉜다. 24시간 경계는 지난 소식이다. `checked_at` 이후 바뀐 카드만 한 번 나오고 잘못된 시각은 422다. `new`가 상세 ID로 처리되지 않는다.
@@ -97,7 +97,8 @@
 |---|---|---|
 | 0 | [DB 함수](../backend/app/db.py), [기업 관계](ERD.md), [화면 통신](../frontend/src/api/index.js), [기존 테스트](../backend/tests/test_db.py), [예시 생성](../backend/app/seed_demo.py), [화면 검사](../frontend/package.json), [AGENTS.md](../AGENTS.md), [기획서](prd-관심기업브리핑.md), [API 명세](API명세서.md), [개발 기록](개발기록.md) | 기존 문서에 기록 |
 | 1.1 | [백업과 복원](../backend/app/snapshots.py), [DB 연결](../backend/app/db.py), [복구 시험](../backend/tests/test_migration.py), [후속 이력 시험](../backend/tests/test_db.py), [사용법](../backend/README.md), [개발 기록](개발기록.md#작업-11-검증) | 승인 완료 |
-| 1.2~1.3 | [db.py](../backend/app/db.py), [초기 SQL](../backend/migrations/001_init.sql), [규칙](../backend/app/rules.py), [테스트](../backend/tests/test_db.py) | `backend/migrations/002_companies.sql`, [기존 복구 시험](../backend/tests/test_migration.py) 확장 |
+| 1.2 | [추가 SQL](../backend/migrations/002_companies.sql), [전환](../backend/app/db.py), [백업 검증](../backend/app/snapshots.py), [시험](../backend/tests/test_migration.py), [안내](../README.md), [실행법](../backend/README.md), [ERD](ERD.md), [개발 기록](개발기록.md#작업-12-검증) | 승인 완료 |
+| 1.3 | [db.py](../backend/app/db.py), [초기 SQL](../backend/migrations/001_init.sql), [규칙](../backend/app/rules.py), [테스트](../backend/tests/test_db.py) | 사건 후보와 버전 시험 확장 |
 | 1.4~1.5, 4.1, 4.4 | [의존성](../backend/pyproject.toml), [잠금 파일](../backend/uv.lock), [실행법](../backend/README.md) | `backend/app/main.py`, `backend/app/schemas.py`, `backend/tests/test_api.py` |
 | 2.1~2.2 | [호출 기록](../backend/app/db.py) | `backend/app/rngd.py`, `backend/tests/test_rngd.py` |
 | 2.3~2.5 | [기존 벡터 모듈](../backend/app/vectors.py), [ERD](ERD.md) | `backend/app/company_knowledge.py`, `backend/tests/test_knowledge.py` |
