@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { getEvent } from '../api'
 import { useScrollToNewTalk, useTalks } from '../lib/hooks'
 import { companyKey, hasSource } from '../lib/talk'
-import { dotDate, evidenceKey, nameOf, RELATIONS, withAnd } from '../lib/watchlist'
+import { companyLabel, dotDate, evidenceKey, nameOf, RELATIONS, withAnd } from '../lib/watchlist'
 import { AskBox, Talk } from './Chat'
 import DetailPane from './DetailPane'
 import Evidence from './Evidence'
@@ -57,7 +57,7 @@ export default function BriefingDetail({ card, companies, backLabel, onClose, on
           <div className="chips tabs" role="group" aria-label="관련 기업">
             {card.matches.map((m) => (
               <button key={m.ticker} type="button" aria-pressed={m === match} onClick={() => setTicker(m.ticker)}>
-                {nameOf(companies, m.ticker)}
+                {companyLabel(companies, m.ticker)}
               </button>
             ))}
           </div>

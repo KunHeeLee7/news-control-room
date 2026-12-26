@@ -1,7 +1,7 @@
-:root{--k:#191f28;--g7:#4e5968;--g5:#6b7684;--g3:#d1d6db;--g2:#e5e8eb;--g1:#f2f4f6;--g0:#f9fafb;--blue:#6e8cfb;--bluet:#50589c;--side:260px;--list:400px;--ease:.36s cubic-bezier(.3,.7,.2,1)}
+:root{--k:#191f28;--g7:#4e5968;--g5:#6b7684;--g3:#d1d6db;--g2:#e5e8eb;--g1:#f2f4f6;--g0:#f9fafb;--blue:#6e8cfb;--bluet:#50589c;--side:clamp(208px,18vw,300px);--list:clamp(302px,29vw,500px)}
 *{box-sizing:border-box}
 html,body,#root{height:100%}
-.app{height:100%;display:flex}
+.app{height:100%;height:100dvh;display:flex}
 body{margin:0;overflow:hidden;background:#fff;color:var(--k);font:16px/1.6 Pretendard,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;letter-spacing:-.01em;word-break:keep-all;overflow-wrap:anywhere}
 button,textarea{font:inherit;letter-spacing:inherit;color:inherit}
 button{background:none;border:0;padding:0;cursor:pointer;text-align:left}
@@ -25,11 +25,16 @@ p{color:var(--g7)}
 .demo button{border:1px dashed var(--g3);border-radius:8px;padding:5px 8px;text-align:center}
 .demo [aria-pressed=true]{border:1px solid var(--blue);color:var(--bluet);font-weight:600}
 main{flex:1;min-width:0;display:flex;overflow:hidden;position:relative}
-.pane{height:100%;overflow-y:auto;display:flex;flex-direction:column;flex:none}
-.list{width:100%;transition:width var(--ease),margin-left var(--ease);container-type:inline-size}
-.detail{width:calc(100% - var(--list));border-left:1px solid var(--g2);background:#fff}
-.on .list{width:var(--list)}
-main:not(.on) .detail{visibility:hidden;transition:visibility 0s .36s}
+.pane{min-width:0;min-height:0;display:flex;flex-direction:column;flex:1}
+.list{container-type:inline-size}
+.detail{border-left:1px solid var(--g2);background:#fff}
+.on .list{flex:0 0 var(--list)}
+main:not(.on) .detail{display:none}
+/* 질문창과 제목줄은 스크롤 영역 밖에 둔다. */
+.pane>.in{min-height:0;overflow-y:auto;overscroll-behavior:contain;scroll-padding-block:12px}
+main>.in{overflow-y:auto}
+.pane>.bar,.pane>.dock{flex:none}
+.in>*{min-width:0}
 .detail:focus{outline:0}
 .in{flex:1;width:100%;max-width:808px;margin:0 auto;padding:56px 24px 36px}
 h1{font-size:30px;line-height:1.38;font-weight:700;letter-spacing:-.025em}
@@ -84,7 +89,7 @@ h1{font-size:22px}
 .on .rel{display:none}
 }
 .on .list .dock{display:none}
-.bar{position:sticky;top:0;background:#fff;z-index:2;height:56px;flex:none;display:flex;align-items:center;padding:0 16px;border-bottom:1px solid var(--g1)}
+.bar{background:#fff;height:56px;flex:none;display:flex;align-items:center;padding:0 16px;border-bottom:1px solid var(--g1)}
 .bar button{height:40px;padding:0 12px;border-radius:10px;font-size:15px;font-weight:600;color:var(--g7);display:flex;align-items:center;gap:8px}
 .bar button:hover{background:var(--g1)}
 .detail .in{padding-top:36px;max-width:768px}
@@ -109,7 +114,8 @@ h1{font-size:22px}
 .a>a{display:block;font-size:14px;margin-top:6px}
 .a .links{margin-top:12px}
 .held{display:block;font-size:13px;font-weight:600;color:var(--g5)}
-.dock{position:sticky;bottom:0;background:linear-gradient(transparent,#fff 26px);padding:26px 24px 16px}
+.dock{background:#fff;border-top:1px solid var(--g1);padding:12px clamp(12px,2vw,24px) max(12px,env(safe-area-inset-bottom))}
+.dock .chips:empty{display:none}
 .dock>div{max-width:760px;margin:auto}
 .detail .dock>div{max-width:720px}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
@@ -119,7 +125,7 @@ h1{font-size:22px}
 .tabs [aria-pressed=true]{border-color:var(--blue);color:var(--bluet);font-weight:600}
 form{display:flex;align-items:flex-end;gap:8px;background:#fff;border:1px solid var(--g3);border-radius:20px;padding:9px 9px 9px 18px;box-shadow:0 4px 18px rgba(25,31,40,.07)}
 form:focus-within{border-color:var(--blue)}
-textarea{flex:1;min-width:0;border:0;outline:0;resize:none;background:none;height:38px;padding:6px 0}
+textarea{flex:1;min-width:0;border:0;outline:0;resize:none;background:none;min-height:38px;max-height:clamp(38px,12dvh,115px);padding:6px 0;field-sizing:content;overflow-y:auto}
 textarea:focus-visible{outline:0}
 textarea::placeholder{color:var(--g5)}
 form button{width:38px;height:38px;border-radius:12px;background:var(--blue);display:grid;place-items:center;flex:none}
@@ -132,11 +138,9 @@ form button:hover{background:var(--bluet)}
 .toast button:first-child{background:var(--blue);color:#fff}
 .mob{display:none}
 .shade{display:none}
-@media(max-width:1180px){
-.on .list{width:100%;margin-left:-100%;visibility:hidden;transition:margin-left var(--ease),visibility 0s .36s}
-.detail{width:100%;border:0}
-}
-@media(max-width:800px){
+/* 중간 창에서는 메뉴만 접고, 좁은 창에서는 상세와 목록을 번갈아 표시한다. */
+@media(max-width:999px){
+:root{--list:clamp(280px,36vw,340px);--side:min(290px,86vw)}
 .app{flex-direction:column}
 .mob{display:flex;align-items:center;gap:4px;height:54px;flex:none;padding:0 10px;font-weight:700}
 .mob button{width:44px;height:44px;display:grid;place-items:center}
@@ -144,13 +148,36 @@ main{width:100%;min-height:0}
 .side{position:fixed;inset:0 auto 0 0;visibility:hidden;transform:translateX(-100%)}
 .open .side{visibility:visible;transform:none}
 .open .shade{display:block;position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:4}
-.detail .in{padding:24px 20px}
+.detail .in{padding:24px clamp(14px,3vw,20px)}
 .big{font-size:44px}
 .detail h1{font-size:22px}
-.dock{padding:22px 14px 12px}
-.chips{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
-.chips button{flex:none}
+.dock .chips{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin}
+.dock .chips button{flex:none;max-width:100%}
+.on .list .in{padding-inline:14px}
+.on .news{padding:14px}
 .toast{right:16px;top:64px}
+}
+@media(max-width:719px){
+.on .list{display:none}
+.detail{border:0}
+.picker{padding:14px}
+.picker .pick{max-width:100%;padding:7px 10px}
+}
+@media(max-height:560px){
+.mob,.bar{height:42px}
+.mob button{height:40px}
+.dock{padding-block:6px}
+.dock .chips{margin-bottom:5px;flex-wrap:nowrap;overflow-x:auto}
+.dock .chips button{flex:none;padding-block:4px}
+.dock form{padding-block:4px}
+.fine{margin-top:4px}
+}
+@media(max-height:410px){
+.dock .chips{display:none}
+}
+@media(max-height:300px){
+.pane{overflow-y:auto}
+.pane>.in{flex:none;overflow:visible}
 }
 @media(prefers-reduced-motion:reduce){
 *{transition:none!important}

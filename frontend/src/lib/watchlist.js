@@ -27,6 +27,12 @@ export const dotDate = (day) => day.replaceAll('-', '.')
 
 export const nameOf = (companies, ticker) => companies.find((c) => c.ticker === ticker)?.name_ko ?? ticker
 
+// 표시명이 같은 기업은 티커로 구분한다. 질문에는 원래 회사명을 사용한다.
+export function companyLabel(companies, ticker) {
+  const name = nameOf(companies, ticker)
+  return companies.some((c) => c.ticker !== ticker && c.name_ko === name) ? `${name} (${ticker})` : name
+}
+
 // '엔비디아' → '엔비디아와', '애플' → '애플과'. 영문과 숫자는 읽는 소리로 받침을 본다. (ASML → 엘 → '과')
 export function withAnd(name) {
   const last = name.at(-1)

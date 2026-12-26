@@ -121,8 +121,10 @@ export function useScrollToNewTalk(ref, talk, key) {
     const before = seen.current
     seen.current = { talk, key }
     if (!talk?.length || before.talk === talk || before.key !== key) return
-    const pane = ref.current
-    const last = pane.querySelector('.talk').lastElementChild
-    pane.scrollTop += last.getBoundingClientRect().top - pane.getBoundingClientRect().top - 72 // 72는 맨 위 '뒤로' 줄과 여백
+    const body = ref.current.querySelector('.in')
+    const last = body?.querySelector('.talk')?.lastElementChild
+    if (!last) return
+    const panel = body.scrollHeight > body.clientHeight ? body : ref.current
+    panel.scrollBy?.(0, last.getBoundingClientRect().top - panel.getBoundingClientRect().top - 16)
   }, [ref, talk, key])
 }

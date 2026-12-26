@@ -49,6 +49,15 @@ export default function App() {
     }
   }, [clock])
 
+  // 접힌 메뉴에서 데스크톱으로 전환하면 다음 축소 때 메뉴가 다시 튀어나오지 않게 한다.
+  useEffect(() => {
+    const wide = window.matchMedia?.('(min-width: 1000px)')
+    if (!wide) return
+    const close = () => { if (wide.matches) setMenuOpen(false) }
+    wide.addEventListener('change', close)
+    return () => wide.removeEventListener('change', close)
+  }, [])
+
   // 새 소식 확인. 서버에는 1분마다 묻고, 시안에서는 밤 시간대를 고르면 한 번만 묻는다.
   useEffect(() => {
     if (!feed?.checkAfter) return
@@ -240,7 +249,7 @@ export default function App() {
       </Sidebar>
       <div className="shade" onClick={() => setMenuOpen(false)} />
 
-      <main className={isOpen ? 'on' : undefined}>
+      <main className={isOpen ? 'on' : undefined} inert={menuOpen}>
         {feed || view === 'watch' ? (
           <ListPane
             view={view}

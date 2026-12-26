@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { confirmed, loadPicked, savePicked, withAnd } from './watchlist.js'
+import { companyLabel, confirmed, loadPicked, savePicked, withAnd } from './watchlist.js'
+
+test('이름이 겹치는 기업만 티커를 붙여 구분한다', () => {
+  const companies = [
+    { ticker: 'CARS', name_ko: '반도체' },
+    { ticker: 'CHIP', name_ko: '반도체' },
+    { ticker: 'NVDA', name_ko: '엔비디아' },
+  ]
+  assert.equal(companyLabel(companies, 'CARS'), '반도체 (CARS)')
+  assert.equal(companyLabel(companies, 'CHIP'), '반도체 (CHIP)')
+  assert.equal(companyLabel(companies, 'NVDA'), '엔비디아')
+  assert.equal(companyLabel(companies, 'MSFT'), 'MSFT')
+})
 
 const setStorage = (storage) =>
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, ...storage })

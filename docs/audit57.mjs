@@ -67,7 +67,7 @@ async function until(fn, label) {
 function open({demo=false,picks=[],hash='',mock=()=>null}={}) {
   const dir = demo?demoDir:apiDir
   const html = readFileSync(join(dir,'index.html'),'utf8')
-  const bundle = html.match(/src="\/assets\/([\w.-]+\.js)"/)[1]
+  const bundle = html.match(/src="\/(?:(?:demo|nvda)\/)?assets\/([\w.-]+\.js)"/)[1]
   const dom = new JSDOM(html,{url:'http://127.0.0.1:5173/'+hash,
     runScripts:'outside-only',pretendToBeVisual:true})
   const w = dom.window

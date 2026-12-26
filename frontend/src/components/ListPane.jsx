@@ -33,7 +33,7 @@ export default function ListPane({
   const { now, fresh, past, major } = feed
   const pane = useRef(null)
   useEffect(() => {
-    pane.current.scrollTop = 0
+    pane.current.querySelector('.in')?.scrollTo?.(0, 0)
   }, [view])
   useScrollToNewTalk(pane, view === 'chat' ? talk : undefined, view)
 
