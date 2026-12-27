@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { evidenceKey } from './watchlist.js'
-import { checkAnswer, companyKey, historyOf } from './talk.js'
+import { checkAnswer, companyKey, historyOf, unanswered } from './talk.js'
 
 const evidence = [
   { kind: 'event', article_id: 1, url: 'https://example.org/event' },
@@ -26,6 +26,18 @@ test('출처가 있는 최근 문답 3개만 오래된 순으로 보낸다', () 
     { question: '4', answer: 'd' },
   ])
   assert.deepEqual(historyOf([]), [])
+})
+
+test('소식이 바뀌면 답을 받지 못한 질문만 남기고 저절로 다시 묻지 않는다', () => {
+  const left = unanswered([
+    { id: 1, question: '답을 받음', answer: 'a', evidence },
+    { id: 2, question: '보류', answer: '근거가 없어요', answer_status: 'insufficient_evidence', evidence: [] },
+    { id: 3, question: '버려진 답', stale: true, error: '그사이 소식이 바뀌었어요' },
+    { id: 4, question: '기다리는 중', waiting: true },
+  ])
+  assert.deepEqual(left.map((m) => [m.id, m.question]), [[3, '버려진 답'], [4, '기다리는 중']])
+  assert.ok(left.every((m) => m.error && !m.waiting && !m.stale)) // '다시 시도'를 눌러야 묻는다
+  assert.deepEqual(historyOf(left), [])
 })
 
 test('물어본 소식, 버전, 기업의 답만 받는다', () => {

@@ -12,6 +12,12 @@ export const historyOf = (talk) =>
     .slice(-3)
     .map(({ question, answer }) => ({ question, answer }))
 
+// 보던 소식이나 근거가 바뀌면 답은 버린다. 답을 받지 못한 질문만 남겨 다시 물을 수 있게 한다.
+export const unanswered = (talk) =>
+  talk
+    .filter((m) => !m.answer)
+    .map(({ id, question }) => ({ id, question, error: '내용이 바뀌어 답을 받지 못했어요.' }))
+
 // 기업 질문에 온 답을 확인한다. 물어본 소식·버전·기업의 답이 아니거나 근거 두 개가 없으면 보여주지 않는다.
 export function checkAnswer(reply, key, expectedEvidence) {
   if (companyKey(reply, reply.ticker) !== key) {

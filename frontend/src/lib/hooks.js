@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { askQuestion, getBriefings, getCompanies } from '../api'
 import { MINUTE, poll } from './poll'
-import { checkAnswer, historyOf } from './talk'
+import { checkAnswer, historyOf, unanswered } from './talk'
 import { confirmed, loadPicked, savePicked } from './watchlist'
 
 // 메뉴에 보이는 순서와 이름
@@ -95,15 +95,18 @@ export function useWatch(open) {
 }
 
 // 질문과 답. key와 대화를 나누는 기준은 talk.js에 있다. target은 { event_id, ticker }이고 전체 채팅이면 비어 있다.
-export function useTalks(activeKey = null, expectedEvidence = null) {
+// 기업 상세는 보고 있는 기업(ticker)의 대화 하나만 유지한다. 기업을 바꾸면 비우고, 돌아와도 이전 요청을 복원하지 않는다.
+// 같은 기업에서 소식이나 근거가 바뀌면(changed) 답은 비운다(cleared).
+export function useTalks(activeKey = null, expectedEvidence = null, ticker = null) {
   const scope = JSON.stringify([activeKey, expectedEvidence])
-  // 기업 상세는 활성 대화 하나만 유지한다. 탭을 떠났다가 돌아와도 이전 요청을 복원하지 않는다.
-  const [activeScope, setActiveScope] = useState(scope)
+  const [active, setActive] = useState({ scope, ticker, changed: false, cleared: false })
   const [talks, setTalks] = useState({})
   const nextId = useRef(0)
-  if (activeScope !== scope) {
-    setActiveScope(scope)
-    setTalks({})
+  if (active.scope !== scope) {
+    const changed = active.ticker === ticker
+    const talk = changed ? Object.values(talks).flat() : []
+    setActive({ scope, ticker, changed, cleared: changed && (active.cleared || talk.some((m) => m.answer)) })
+    setTalks({ [activeKey]: unanswered(talk) })
   }
 
   // 다시 물을 때는 실패한 문답(old)을 빼고 맨 아래에 새로 묻는다. 답은 번호로 찾아 물어본 자리에 넣는다.
@@ -115,12 +118,12 @@ export function useTalks(activeKey = null, expectedEvidence = null) {
       .then((r) => (target.ticker ? checkAnswer(r, key, expectedEvidence) : r))
       .catch((e) => ({ error: typeof e.detail === 'string' ? e.detail : '답변을 가져오지 못했어요.' }))
     setTalks((t) => {
-      if (!t[key]?.some((m) => m.id === id)) return t
+      if (!t[key]?.some((m) => m.id === id && m.waiting)) return t // 그사이 바뀐 소식에는 늦은 답을 넣지 않는다
       return { ...t, [key]: t[key].map((m) => (m.id === id ? { ...m, ...reply, waiting: false } : m)) }
     })
   }
 
-  return { talks, ask }
+  return { talks, ask, changed: active.changed, cleared: active.cleared }
 }
 
 // 대화에 새 말이 붙으면 마지막 질문까지 내린다. 답이 길어도 첫 줄부터 읽을 수 있게 질문을 맨 위에 둔다.

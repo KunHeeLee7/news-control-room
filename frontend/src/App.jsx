@@ -181,19 +181,21 @@ export default function App() {
 
     if (shownAt.view === 'watch') {
       if (!watch.result?.items) return null
-      const card = watch.result.items.find((c) => c.event_id === shownId)
-      if (card) {
-        return (
-          <BriefingDetail
-            key={JSON.stringify([shownId, card.revision, isOpen])}
-            {...frame}
-            card={card}
-            companies={watch.companies}
-            onReload={watch.retry}
-          />
-        )
-      }
-      return notice('고른 기업의 소식 목록에는 없는 소식이에요.', { '전체 뉴스에서 열기': () => go(`home/${shownId}`) })
+      const inNews = { '전체 뉴스에서 열기': () => go(`home/${shownId}`) }
+      const checked = watch.result.analysis_status === 'ready'
+      const later = checked ? '' : ' 아직 확인 중인 소식이 있어 나중에 나올 수도 있어요.'
+      return (
+        <BriefingDetail
+          key={JSON.stringify([shownId, isOpen])}
+          {...frame}
+          card={watch.result.items.find((c) => c.event_id === shownId)}
+          checked={checked}
+          companies={watch.companies}
+          inNews={inNews}
+          missing={notice('고른 기업의 소식 목록에는 없는 소식이에요.' + later, inNews)}
+          onReload={watch.retry}
+        />
+      )
     }
 
     if (!feed || !shownId) return null
