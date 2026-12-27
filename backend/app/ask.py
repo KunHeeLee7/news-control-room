@@ -15,8 +15,9 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PositiveInt
 
 from .briefings import UnsupportedTicker, public_match
 from .db import Database, release_label, safe_url, stamp
-from .match_store import VisibleMatch, read_verified_match
+from .match_store import VisibleMatch, load_match_input, read_verified_match
 from .matches import Text, plain_korean
+from .quality import enrich
 from .schemas import AskRequest, CompanyAnswer, NewsAnswer, Turn, Update
 
 NO_EVIDENCE = "수집한 자료에서 근거를 찾을 수 없어요."
@@ -226,11 +227,17 @@ def _company(db, body):
             (body.event_id, event["revision"], co["company_id"]),
         ).fetchone()
         checked = None
+        text = event["summary_ko"]
         if row and row["state"] == "failed":
             raise AnswerUnavailable(UNAVAILABLE)
         if row and row["state"] == "done" and row["relation"] in ("direct", "indirect"):
             try:
                 checked = read_verified_match(db, c, row)
+                # The summary often leaves the company out. Add the official sentence the judge read.
+                key = body.event_id, event["revision"], co["company_id"]
+                said = enrich(db, load_match_input(db, *key)).official_context
+                if said:
+                    text = f"{text} 원문 발췌: {said}"
             except OSError as exc:
                 raise AnswerUnavailable(UNAVAILABLE) from exc
             except (LookupError, ValueError, OverflowError):
@@ -238,7 +245,7 @@ def _company(db, body):
         return _Company(
             co["ticker"],
             event["revision"],
-            Fact(event["title_ko"], event["summary_ko"]),
+            Fact(event["title_ko"], text),
             checked,
             (co["name_ko"], co["name_en"]),
         )

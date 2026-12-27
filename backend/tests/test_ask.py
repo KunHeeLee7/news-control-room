@@ -11,6 +11,7 @@ from test_briefings import save_result
 
 from app.ask import Draft, demo_answer
 from app.db import Database
+from app.demo_matches import EVENT
 from app.main import create_app, create_demo_app
 from app.match_store import visible_match
 
@@ -102,6 +103,30 @@ def test_missing_and_failed_evidence_do_not_generate(db, state):
             assert data["answer_status"] == "insufficient_evidence" and not data["evidence"]
         provider.assert_not_called()
         assert client.get("/events/rule").status_code == 200
+
+
+@pytest.mark.parametrize(
+    "ticker,name,line,card,passed",
+    [
+        ("CHIP", "Chip Works", "Chip Works pledged 1 billion dollars.", "news-card-v4", True),
+        ("META", "Meta Platforms", "The founding partners include Meta.", "news-card-v4", True),
+        ("CHIP", "Chip Works", "Another company pledged 1 billion dollars.", "news-card-v4", False),
+        ("CHIP", "Chip Works", "Chip Works pledged 1 billion dollars.", "older-card", False),
+    ],
+)
+def test_company_answer_gets_the_official_sentence_the_judge_read(db, ticker, name, line, card, passed):
+    with db.transaction(True) as c:
+        c.execute("UPDATE companies SET ticker=?,name_en=?", (ticker, name))
+        c.execute("UPDATE articles SET body_text=?", (f"Policy.\n{line}\nNobody else acted.",))
+        c.execute("UPDATE event_versions SET prompt_version=?", (card,))
+    save_result(db)
+    provider = Mock(return_value=Draft(answer="확인한 근거입니다.", citations=(1, 2)))
+    with TestClient(create_app(db, answerer=provider)) as client:
+        assert reply(client, BODY | {"ticker": ticker})["answer_status"] == "answered"
+    event, filing = provider.call_args.args[0].facts
+    assert event.title == EVENT.title_ko
+    assert event.text == EVENT.summary_ko + (f" 원문 발췌: {line}" if passed else "")
+    assert filing.text == "Exports chip v1"
 
 
 @pytest.mark.parametrize(
