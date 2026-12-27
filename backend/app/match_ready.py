@@ -1,0 +1,150 @@
+"""Resume only current pending judgments. One analysis process per DB, as in match_jobs."""
+
+from .company_knowledge import load_version
+from .db import time_of
+from .filing_index import IndexUnavailable
+from .match_jobs import _lock_for, _plan
+from .match_store import _write_match
+from .matches import judge
+
+
+def enqueue(db, event_id, revision, companies):
+    """Record the interruption point before any external calls, never reset a prior decision."""
+    if not companies:
+        return
+    with db.transaction(write=True) as c:
+        c.executemany(
+            """INSERT INTO event_companies(event_id,revision,company_id,state,evidence_count)
+               SELECT id,revision,?,'pending',0 FROM events WHERE id=? AND revision=?
+               ON CONFLICT(event_id,revision,company_id) DO NOTHING""",
+            [(company, event_id, revision) for company in companies],
+        )
+
+
+def candidates(db, companies, prompt_version):
+    if not companies:
+        return []
+    marks = ",".join("?" for _ in companies)
+    with db.transaction() as c:
+        return [
+            tuple(row)
+            for row in c.execute(
+                f"""SELECT m.event_id,m.revision,m.company_id FROM event_companies m
+                JOIN events e ON e.id=m.event_id AND e.revision=m.revision
+                JOIN event_versions v ON v.event_id=m.event_id AND v.revision=m.revision
+                WHERE m.state='pending' AND m.company_id IN ({marks}) AND v.prompt_version=?
+                ORDER BY m.match_id""",
+                (*companies, prompt_version),
+            )
+        ]
+
+
+def pending(c, key):
+    """A pending row is bound to one revision. Never infer retry intent from held/failed."""
+    current = c.execute(
+        """SELECT 1 FROM event_companies m JOIN events e
+           ON e.id=m.event_id AND e.revision=m.revision
+           WHERE m.event_id=? AND m.revision=? AND m.company_id=? AND m.state='pending'""",
+        key,
+    ).fetchone()
+    if not current:
+        return None
+    return _plan(c, key, False)
+
+
+def readiness(db, index, key, cache):
+    from chromadb.errors import ChromaError
+
+    try:
+        with db.transaction() as c:
+            plan = pending(c, key)
+            if not plan:
+                return None, "stale"
+            if not plan.versions:
+                dates = [
+                    r[0]
+                    for r in c.execute(
+                        "SELECT published_at FROM company_documents WHERE company_id=?", (key[2],)
+                    )
+                ]
+                if not dates:
+                    return None, "missing_filing"
+                at = time_of(plan.event.published_at)
+                if all(time_of(d) > at for d in dates):
+                    return None, "future_only"
+                return None, "tracking_pending"
+    except (LookupError, ValueError, TypeError, OverflowError):
+        return None, "invalid_source_or_time"
+    if index is None:
+        return None, "index_unavailable"
+    for doc, row in plan.versions.items():
+        signature = (
+            key[2],
+            doc,
+            row["document_version"],
+            row["content_hash"],
+            row["url"],
+            row["published_at"],
+        )
+        if signature not in cache:
+            try:
+                parts = load_version(db, row["document_version"], company_id=key[2], document_id=doc)
+                _, errors = index.inspect_parts(parts)
+                cache[signature] = "index_incomplete" if errors else "ready"
+            except (ChromaError, IndexUnavailable, LookupError, ValueError, OSError):
+                cache[signature] = "index_unavailable"
+        if cache[signature] != "ready":
+            return None, cache[signature]
+    return plan, "ready"
+
+
+def run_pending(worker, keys, *, only_one=False):
+    """An idle tick or explicit ready signal processes at most one event revision."""
+    cache = {}
+    vector = None
+    states = {}
+    db = worker.db
+    selected = None
+    for key in keys:
+        company = key[2]
+        if selected and selected != key[:2]:
+            continue
+        with _lock_for(db, key):
+            plan, reason = readiness(db, worker.index, key, cache)
+            if not plan:
+                if not only_one and reason != "stale":
+                    states[company] = "pending"
+                continue
+            selected = key[:2]
+            event = plan.event
+            index_lost = False
+
+            def lookup(*, company_id, event_at, snapshot=event):
+                nonlocal vector, index_lost
+                if vector is None:
+                    vector = worker.client.embed(f"{snapshot.title_ko} {snapshot.summary_ko}")
+                try:
+                    return worker.index.search(vector, company_id=company_id, event_at=event_at, limit=5)
+                except IndexUnavailable:
+                    index_lost = True
+                    raise
+
+            def generate(prompt, target=key, expected=plan):
+                with db.transaction() as c:
+                    if pending(c, target) != expected:
+                        raise RuntimeError("Obsolete judgment")
+                return worker.client.generate(prompt)
+
+            result = judge(event, lookup=lookup, generate=generate)
+            # Only a verifiable loss of readiness may wait for another signal.
+            # A search engine error with an intact index must not loop on every idle tick.
+            if index_lost and readiness(db, worker.index, key, {})[1] != "ready":
+                states[company] = "pending"
+                continue
+            with db.transaction(write=True) as c:
+                if pending(c, key) != plan:
+                    states[company] = "stale"
+                    continue
+                _write_match(db, c, result, replace_id=plan.match_id)
+                states[company] = result.state
+    return selected, states

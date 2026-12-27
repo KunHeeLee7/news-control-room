@@ -20,7 +20,7 @@ erDiagram
 |---|---|
 | `companies` | 기업 ID, 티커, 한글·영문명, 별칭. 기업명만 언급한 글은 당사자인지 다시 확인한다. |
 | `company_documents` | 문서 ID(그림의 `doc_id`, API의 `document_id`), 기업 ID, 원문 주소, 공개 시각, 공시 버전과 내용 식별값. 과거 판단을 재현할 수 있게 허용된 문단 또는 재구성 가능한 원본 위치를 보존한다. |
-| `event_companies` | `evidence_count`는 저장 당시의 근거 쌍 수다. 판정 ID(`match_id`)가 기본 키다. 사건 ID·카드 버전·기업 ID 조합은 유일해야 한다. 직접·간접·무관과 처리 상태(대기·완료·보류·실패)를 구분한다. 연결 이유와 미확인 조건, 판정 시각을 둔다. |
+| `event_companies` | `evidence_count`는 저장 당시의 근거 쌍 수다. 판정 ID(`match_id`)가 기본 키다. 사건 ID·카드 버전·기업 ID 조합은 유일해야 한다. 직접·간접·무관과 처리 상태(대기·완료·보류·실패)를 구분한다. [6.4-A](../backend/README.md#64-a-공시-준비-후-기업-판정-재개)에서는 공시 준비 대기 중인 같은 pending 행을 갱신하며, 대기 사유는 원문과 색인으로 다시 확인한다. 연결 이유와 미확인 조건, 판정 시각을 둔다. |
 | `match_evidence` | 판정 ID(`match_id`)에 사건 기사 ID, 문서 ID, 항목과 문단 ID를 짝으로 연결한다. 여러 쌍의 우선순위를 `evidence_rank`에 1부터 저장한다. 한 판정에서 같은 순위를 반복할 수 없다. |
 | Chroma의 [`company_knowledge`](../backend/app/filing_index.py) | 문단 내용과 임베딩, 기업·문서·버전·문단 ID, 공개 시각과 항목. SQLite의 논리적 참조이며 SQL 외래 키가 아니다. |
 

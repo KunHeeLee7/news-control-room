@@ -141,7 +141,12 @@ def no_filing(db, event_id, cfg):
     with control.transaction() as c:
         calls = c.execute("SELECT count(*) FROM model_calls").fetchone()[0]
     return {
-        "held": bool(state and state["companies"] == {ck.COMPANY: "held"}),
+        "waiting_for_filing": bool(
+            state
+            and state["companies"] == {ck.COMPANY: "pending"}
+            and worker.waiting() == {(event_id, state["revision"], ck.COMPANY): "missing_filing"}
+            and worker.filings_ready() is None
+        ),
         "feed_kept": any(card["id"] == event_id for card in feed["past"]),
         "no_briefing": not cards,
         "abstained": reply["answer_status"] == "insufficient_evidence" and not reply["evidence"],
@@ -152,9 +157,7 @@ def no_filing(db, event_id, cfg):
 def check_card(api, saved, top5, report):
     eid = saved["event_id"]
     card = api.get(f"/events/{eid}").raise_for_status().json()
-    report["card"] = {
-        k: card[k] for k in ("id", "title_ko", "summary_ko", "importance", "published_at")
-    }
+    report["card"] = {k: card[k] for k in ("id", "title_ko", "summary_ko", "importance", "published_at")}
     require(card["id"] == eid and time_of(card["published_at"]) == time_of(FILED), "event")
     items = api.get("/briefings?tickers=NVDA").raise_for_status().json()["items"]
     require(len(items) == 1 and len(items[0]["matches"]) == 1, "briefing_count")

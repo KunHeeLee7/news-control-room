@@ -10,9 +10,8 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from .classify import Label, apply_classified, label_article
-from .company_knowledge import versions_at
 from .db import Database, StaleCandidate, StaleWork, time_of
-from .match_jobs import ensure_match
+from .match_ready import candidates, enqueue, readiness, run_pending
 from .matches import KoreanProse, plain_korean
 from .rngd import RngdClient, RngdError, RngdSettings
 
@@ -127,45 +126,34 @@ class NewsWorker:
             raise ValueError("Index does not match database and embedding settings")
 
     def _analyze(self, event_id, revision):
-        vector = None
-        states = {}
-        for company in self.companies:
-            with self.db.transaction() as c:
-                event = c.execute(
-                    "SELECT title_ko,summary_ko FROM events WHERE id=? AND revision=?",
-                    (event_id, revision),
-                ).fetchone()
-                if not event:
-                    break
-                if c.execute(
-                    """SELECT 1 FROM event_companies
-                          WHERE event_id=? AND revision=? AND company_id=?""",
-                    (event_id, revision, company),
-                ).fetchone():
-                    continue
+        enqueue(self.db, event_id, revision, self.companies)
+        keys = [(event_id, revision, company) for company in self.companies]
+        return run_pending(self, keys)[1]
 
-            def lookup(*, company_id, event_at, current=event):
-                nonlocal vector
-                with self.db.transaction() as c:
-                    if not versions_at(c, company_id, time_of(event_at)):
-                        return []
-                if self.index is None:
-                    raise RuntimeError("Filing search unavailable")
-                if vector is None:
-                    vector = self.client.embed(f"{current['title_ko']} {current['summary_ko']}")
-                return self.index.search(vector, company_id=company_id, event_at=event_at, limit=5)
+    def waiting(self):
+        """Read current reasons without model calls. Do not expose raw source text."""
+        cache = {}
+        return {
+            key: readiness(self.db, self.index, key, cache)[1]
+            for key in candidates(self.db, self.companies, PROMPT_VERSION)
+        }
 
-            ensure_match(
-                self.db, event_id, revision, company, lookup=lookup, generate=self.client.generate
-            )
-            with self.db.transaction() as c:
-                row = c.execute(
-                    """SELECT state FROM event_companies
-                             WHERE event_id=? AND revision=? AND company_id=?""",
-                    (event_id, revision, company),
-                ).fetchone()
-                states[company] = row["state"] if row else "stale"
-        return states
+    def filings_ready(self, company_id=None):
+        """Check durable pending rows on notification or restart, even if no new article arrives."""
+        if company_id is not None and company_id not in self.companies:
+            raise ValueError("Unknown company")
+        companies = (company_id,) if company_id is not None else self.companies
+        selected, states = run_pending(
+            self, candidates(self.db, companies, PROMPT_VERSION), only_one=True
+        )
+        if selected is None:
+            return None
+        return {
+            "state": "resumed",
+            "event_id": selected[0],
+            "revision": selected[1],
+            "companies": states,
+        }
 
     def resume_one(self):
         """Recover a committed current version missing a decision, without replaying the article."""
@@ -184,7 +172,7 @@ class NewsWorker:
                 (PROMPT_VERSION, *self.companies),
             ).fetchone()
         if not row:
-            return None
+            return self.filings_ready()
         return {
             "state": "resumed",
             "event_id": row["id"],

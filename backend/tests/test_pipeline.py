@@ -205,7 +205,8 @@ def test_corrected_card_scope_and_company_policy(db):
     assert rows(db, "SELECT country,institution,key_value FROM events") == [
         ("US", "issuer:chip", "3.2%")
     ]
-    assert result["companies"] == {"chip": "failed"}  # no filing index
+    assert result["companies"] == {"chip": "pending"}  # wait for the missing index
+    assert list(worker.waiting().values()) == ["index_unavailable"]
     assert not worker.resume_one()
     assert rows(db, "SELECT relation FROM event_companies") == [(None,)]
     with TestClient(create_app(db)) as api:
@@ -256,13 +257,14 @@ def test_commit_interruption_and_shared_embedding(db, index, monkeypatch):
     assert rows(db, "SELECT count(*) FROM events") == [(1,)]
 
 
-def test_no_eligible_filing_or_retry_on_held(db):
+def test_no_eligible_filing_waits_without_model_calls(db):
     register(db, "cars", "car-doc", when="2026-12-20T00:00:00Z")
     stub = Stub()
     worker = stub.worker(db, companies=["cars"])
     add(db, "Export rules")
     stub.replies.extend([LABEL, CARD])
-    assert worker.run_once(now=T)["companies"] == {"cars": "held"}
+    assert worker.run_once(now=T)["companies"] == {"cars": "pending"}
+    assert list(worker.waiting().values()) == ["future_only"]
     assert worker.run_once(now=T) is None and len(stub.requests) == 2
 
 
