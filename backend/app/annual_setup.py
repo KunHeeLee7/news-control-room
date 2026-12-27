@@ -3,16 +3,19 @@
 import argparse
 import json
 import math
+import os
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
 from time import monotonic
 
+from dotenv import dotenv_values
+
 from .annual_parts import extract, register
 from .db import LIVE, Database, stamp, time_of
-from .filing_index import FilingIndex, _id, _metadata
-from .rngd import RngdClient, RngdError, RngdSettings
+from .filing_index import FilingIndex, _id
+from .rngd import ENV_FILE, RngdClient, RngdError, RngdSettings
 from .rngd_experiment import DIM, GENERATOR, MODEL, timer
 from .sec_annual import COMPANIES, HOME, Problem, capture, record, secret
 
@@ -62,22 +65,9 @@ def prepare(db, folder, report):
 
 
 def expected(index, parts, verify=False):
-    ids = [_id(p) for p in parts]
-    fields = ["documents", "metadatas"]
-    if verify:
-        fields.append("embeddings")
-    rows = index.collection.get(ids=ids, include=fields)
-    positions = {key: i for i, key in enumerate(rows["ids"])}
-    missing = 0
-    for key, part in zip(ids, parts, strict=True):
-        i = positions.get(key)
-        if i is None or rows["documents"][i] != part.text or rows["metadatas"][i] != _metadata(part):
-            missing += 1
-        elif verify:
-            v = rows["embeddings"][i]
-            if len(v) != index.dimension or not math.isclose(math.hypot(*v), 1, abs_tol=1e-5):
-                raise Problem("bad_embedding")
-    return missing
+    # Both planning and verification must include corrupt vectors.
+    _, errors = index.inspect_parts(parts)
+    return len(errors)
 
 
 def no_call(_):
@@ -106,7 +96,20 @@ def verify_one(index, parts, row):
     row.update(verified=len(parts), probe=part.part_id, before=0, status="verified")
 
 
+def check_embedding_config():
+    """Never let partial environment overrides silently select the fallback model."""
+    try:
+        values = dotenv_values(ENV_FILE, interpolate=False, encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        raise Problem("unreadable_config") from None
+    for key, expected_value in (("RNGD_EMBEDDING_MODEL", MODEL), ("RNGD_EMBEDDING_DIM", str(DIM))):
+        value = os.environ.get(key, values.get(key, expected_value))
+        if not value or value.strip() != expected_value:
+            raise Problem("unexpected_configuration")
+
+
 def live_client():
+    check_embedding_config()
     key = secret("RNGD project key: ")
     try:
         config = RngdSettings.load(api_key=key)

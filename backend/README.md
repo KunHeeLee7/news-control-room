@@ -573,6 +573,33 @@ with TemporaryDirectory() as folder:
 
 현재는 SQLite와 파이썬 표준 라이브러리로 조회한다. 기존 기사 벡터 실험 모듈을 호출하지 않는다. 대량 누적 시 제목 비교 비용과 실제 사건 30건의 판별 정확도는 아직 측정하지 않았다.
 
+## 6.4 공시 색인 점검과 복구
+
+[판정 기준과 실측](../docs/검증결과.md#64-색인-복구와-재개) · [복구 명령](app/index_repair.py) · [색인](app/filing_index.py) · [회귀 검사](tests/test_index_repair.py)
+
+**등록된 공시의 색인만 점검한다.** 먼저 6.3에서 같은 대상 DB에 공시와 문단 파일을 준비한다. 일반 피드 조회에는 색인이 필요하지 않다. 같은 경로에서 공시 추적기·색인 구축·복구 작업을 동시에 실행하지 않는다. 아래 명령은 `backend`에서 실행한다.
+
+| 목적 | 명령 |
+|---|---|
+| 실험 DB의 남은 문단과 예상 요청 상한 확인 | `uv run --frozen python -m app.index_repair --plan` |
+| 실험 DB의 복구 요청을 최대 2회까지 허용 | `uv run --frozen python -m app.index_repair --repair --budget 2` |
+| 서비스 DB 점검 | `uv run --frozen python -m app.index_repair --plan --service` |
+| 서비스 DB 복구 또는 재개 | `uv run --frozen python -m app.index_repair --repair --service --budget 20` |
+
+- **먼저 확인** · `--plan`은 모델을 호출하지 않는다. Chroma 경로가 비어 있으면 빈 색인이 생성될 수 있다. 보고서에는 판별로 최초 오류 집계(`errors`), 완료 문단 수(`done`), 전체 수(`total`), 예상 호출 상한(`max_calls`)과 현재 상태가 남는다. 보고서는 실험용 `data/check63/` 또는 서비스용 `data/annual/`의 `repair-*.json`이다.
+- **실행** · 한 배치에 최대 16개다. `--budget`은 이 명령의 요청 상한(0~200, 기본 200)이다. 실제 요청이 필요할 때만 터미널에서 키를 받는다. 전송 시도 전 공용 장부의 일일 한도도 검사한다. 보고서의 `attempts`에는 장부에서 거절된 시도도 포함될 수 있다. 실제 전송 수는 장부와 대조한다.
+- **재개** · `ready`이면 종료 코드 0이다. `empty`나 `incomplete`이면 1이다. `round_budget`은 회차 상한, `quota_exhausted`는 로컬 장부 한도다. 한도 회복 후 같은 DB에 복구 명령을 다시 실행한다. 제공자가 재시도를 미루도록 요청하면 즉시 재전송하지 않는다. 저장과 검증이 끝난 배치는 건너뛴다. 전송 직후 기록 전에 강제 종료되면 해당 배치를 다시 요청할 수 있다.
+- **설정 오류** · 지정한 모델·차원이 맞지 않으면 복구를 중단한다. 기존 폴더를 삭제하지 말고 구축 당시의 모델과 차원으로 맞춘다. 새 모델을 사용하려면 별도 경로에 새 색인을 구축해야 한다. 이 명령은 모델을 자동 교체하지 않는다.
+- **원문과 기준값** · 색인 폴더의 `verified/`에는 문서 판별로 저장된 벡터 값의 SHA-256이 들어간다. 기존 6.3 색인에는 이 기록이 없다. 신뢰할 수 있는 기존 자료를 확인한 뒤 `--repair --budget 0`으로 정상 판의 기준값을 기록할 수 있다. 기록 이전이나 기준 파일 전체가 사라진 경우에는 길이·크기가 정상인 잘못된 벡터를 구분할 수 없다. 기준값이 손상됐거나 원문이 맞지 않으면 `source_or_receipt_error`로 보류한다. 원문과 기준 파일부터 확인한다. Chroma 저장소 자체가 열리지 않는 상황은 백업 복원 범위다.
+
+### 격리 재현
+
+6.3의 검증된 10개사 실험 DB(2,450행)가 있을 때만 실행한다. 원본 작업을 멈추고 여유 공간을 확인한다. 실행할 때마다 `data/check63/repair-trials/`에 새 사본을 만들며 원본에는 손상을 만들지 않는다.
+
+- `uv run --frozen python -m app.repair_trial --offline`은 저장된 벡터로 처리한다.
+- `uv run --frozen python -m app.repair_trial --live`는 실제 Qwen3로 복구 2회와 한국어 검색 10회, 최대 12회 요청한다. 공용 DB에는 사용량이 남는다. 장부 대조를 위해 다른 모델 실험은 함께 실행하지 않는다.
+- `uv run --frozen python ../docs/audit64.py <실험폴더> <6.3의_실제_색인_보고서.json>`으로 입력 해시, 색인, 장부와 검색 순위를 다시 확인한다. 기준 보고서는 6.3의 한국어 검색 결과가 있는 파일을 사용한다. `matched_at_rank`는 상위 5개씩 50개 중 동일 순위로 다시 검색된 문단 수다.
+
 ## 6.3-A 연차보고서 변경 추적
 
 [기준과 결과](../docs/검증결과.md#63-a-신규정정-추적과-재임베딩) · [목록](app/sec_watch.py) · [반영](app/annual_sync.py) · [검사](tests/test_sec_watch.py)

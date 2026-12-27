@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from itertools import batched
@@ -11,6 +12,7 @@ from pathlib import Path
 
 from .company_knowledge import Paragraph, load_version, versions_at
 from .db import Database, time_of
+from .sec_annual import record
 from .vectors import default_folder
 
 
@@ -89,6 +91,53 @@ class FilingIndex:
             raise ValueError("Expected a finite nonzero vector")
         return [x / norm for x in vector]
 
+    def _receipt(self, part):
+        name = hashlib.sha256(
+            json.dumps([part.company_id, part.document_id, part.document_version]).encode()
+        ).hexdigest()
+        return self.path / "verified" / (name + ".json")
+
+    def inspect_parts(self, parts):
+        """Return verified rows and per-ID failures for one registered version."""
+        wanted = {_id(p): p for p in parts}
+        path = self._receipt(parts[0])
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            if (
+                not isinstance(saved, dict)
+                or not saved
+                or not saved.keys() <= wanted.keys()
+                or any(
+                    not isinstance(s, str) or not re.fullmatch("[0-9a-f]{64}", s) for s in saved.values()
+                )
+            ):
+                raise ValueError
+        except FileNotFoundError:
+            saved = None  # Original 6.3 index. Establish a baseline on first verified write.
+        except (ValueError, OSError) as exc:
+            raise IndexUnavailable("Unreadable vector checksums") from exc
+        rows = self.collection.get(ids=list(wanted), include=["documents", "metadatas", "embeddings"])
+        valid = {}
+        errors = dict.fromkeys(wanted, "missing")
+        for key, text, meta, vector in zip(
+            rows["ids"], rows["documents"], rows["metadatas"], rows["embeddings"], strict=True
+        ):
+            part = wanted[key]
+            if text != part.text or meta != _metadata(part):
+                errors[key] = "evidence"
+            elif len(vector) != self.dimension or not math.isclose(math.hypot(*vector), 1, abs_tol=1e-5):
+                errors[key] = "vector"
+            elif saved is not None and saved.get(key) != self._digest(vector):
+                errors[key] = "checksum"
+            else:
+                valid[key] = vector
+                del errors[key]
+        return valid, errors
+
+    @staticmethod
+    def _digest(vector):
+        return hashlib.sha256(vector.astype("<f4", copy=False).tobytes()).hexdigest()
+
     def index_version(
         self,
         company_id: str,
@@ -99,53 +148,27 @@ class FilingIndex:
         embed_batch: Callable[[list[str]], Sequence[Sequence[float]]] | None = None,
         batch_size: int = 32,
         reuse_from: tuple[str, int] | None = None,
+        progress: Callable[[int], None] | None = None,
     ) -> int:
         """Write one complete registered version. Return the number of rows written."""
         if type(batch_size) is not int or not 1 <= batch_size <= 32:
             raise ValueError("Expected batch size 1..32")
         parts = load_version(self.db, version, company_id=company_id, document_id=document_id)
-        ids = [_id(p) for p in parts]
-        present = self.collection.get(ids=ids, include=["documents", "metadatas"])
-        existing = {
-            key: (text, meta)
-            for key, text, meta in zip(
-                present["ids"], present["documents"], present["metadatas"], strict=True
-            )
-        }
-        pending = [
-            (key, p)
-            for key, p in zip(ids, parts, strict=True)
-            if existing.get(key) != (p.text, _metadata(p))
-        ]
-        if not pending:
+        valid, errors = self.inspect_parts(parts)
+        receipt = self._receipt(parts[0])
+        sums = {key: self._digest(v) for key, v in valid.items()}
+        if not errors:
+            if not receipt.exists():
+                record(receipt, sums)
             return 0
-
-        # Unchanged text can reuse a vector, but citations still need the new version and URL.
+        pending = [(_id(p), p) for p in parts if _id(p) in errors]
         cache = {}
         prior = (document_id, version - 1) if version > 1 else reuse_from
         if prior:
             old_parts = load_version(self.db, prior[1], company_id=company_id, document_id=prior[0])
-            trusted = {_id(p): p for p in old_parts}
-            previous = self.collection.get(
-                ids=list(trusted), include=["documents", "metadatas", "embeddings"]
-            )
-            for key, text, meta, vector in zip(
-                previous["ids"],
-                previous["documents"],
-                previous["metadatas"],
-                previous["embeddings"],
-                strict=True,
-            ):
-                if text == trusted[key].text and meta == _metadata(trusted[key]):
-                    cache[text] = self._vector(vector.tolist())
-        # On resume a repeated paragraph may already be in a completed batch of this revision.
-        done = [
-            key for key, p in zip(ids, parts, strict=True) if existing.get(key) == (p.text, _metadata(p))
-        ]
-        if done:
-            partial = self.collection.get(ids=done, include=["documents", "embeddings"])
-            for text, vector in zip(partial["documents"], partial["embeddings"], strict=True):
-                cache[text] = self._vector(vector.tolist())
+            previous, _ = self.inspect_parts(old_parts)
+            cache.update({p.text: previous[_id(p)].tolist() for p in old_parts if _id(p) in previous})
+        cache.update({p.text: valid[_id(p)].tolist() for p in parts if _id(p) in valid})
         # Keep completed batches if the provider stops mid-filing. Search requires every ID.
         for batch in batched(pending, batch_size):
             missing = list(dict.fromkeys(p.text for _, p in batch if p.text not in cache))
@@ -154,12 +177,25 @@ class FilingIndex:
                 for text, vector in zip(missing, new, strict=True):
                     cache[text] = self._vector(vector)
             vectors = [cache[p.text] for _, p in batch]
+            # Chroma merges metadata on update. Replace damaged evidence completely.
+            dirty = [key for key, _ in batch if errors[key] == "evidence"]
+            if dirty:
+                self.collection.delete(ids=dirty)
             self.collection.upsert(
                 ids=[key for key, _ in batch],
                 documents=[p.text for _, p in batch],
                 metadatas=[_metadata(p) for _, p in batch],
                 embeddings=vectors,
             )
+            stored = self.collection.get(ids=[key for key, _ in batch], include=["embeddings"])
+            actual = dict(zip(stored["ids"], stored["embeddings"], strict=True))
+            for (key, _), vector in zip(batch, vectors, strict=True):
+                if key not in actual or not math.dist(actual[key], vector) < 1e-5:
+                    raise IndexUnavailable("Vector readback mismatch")
+                sums[key] = self._digest(actual[key])
+            record(receipt, sums)
+            if progress:
+                progress(len(sums))
         return len(pending)
 
     def _versions(self, company_id, at):
@@ -190,15 +226,16 @@ class FilingIndex:
         eligible = {}
         try:
             for doc_id, row in versions.items():
-                for p in load_version(
+                parts = load_version(
                     self.db, row["document_version"], company_id=company_id, document_id=doc_id
-                ):
-                    eligible[_id(p)] = p
+                )
+                _, errors = self.inspect_parts(parts)
+                if errors:
+                    raise IndexUnavailable("Incomplete or damaged filing index")
+                eligible.update({_id(p): p for p in parts})
         except (OSError, ValueError, LookupError) as exc:
             raise IndexUnavailable("Cannot verify filing snapshot") from exc
         ids = list(eligible)
-        if set(self.collection.get(ids=ids, include=[])["ids"]) != set(ids):
-            raise IndexUnavailable("Missing filing paragraphs")
         result = self.collection.query(
             query_embeddings=[query],
             ids=ids,
