@@ -1,18 +1,21 @@
 """6.4-A: persistent readiness, event time boundaries and duplicate notifications."""
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import timedelta
 from threading import Barrier
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from match_cases import register
-from test_pipeline import CARD, FOLLOW, JUDGE, LABEL, VECTOR, Stub, T, add, rows
+from test_pipeline import CARD, CFG, FOLLOW, JUDGE, LABEL, VECTOR, Stub, T, add, rows
 
 from app.db import Database, stamp
 from app.filing_index import FilingIndex
 from app.main import create_app
+from app.pipeline import NewsWorker
 
 
 @pytest.fixture
@@ -232,3 +235,44 @@ def test_correction_arrives_during_generation(db):
         assert worker.resume_one()["companies"] == {"chip": "done"}
         assert rows(db, "select document_version from match_evidence") == [(2,)]
         assert worker.resume_one() is None
+
+
+@pytest.mark.parametrize("broken", ["embeddings", "completions"])
+@pytest.mark.parametrize("failure", [httpx.ConnectError, httpx.ReadTimeout, 401, 503])
+def test_outage_fails_only_the_company_that_was_asked(db, failure, broken):
+    """A failed request stays failed. Nobody asked about the other companies, so they wait."""
+    names = ("chip", "cars", "food", "bank")
+    asked = []
+    down = [True]
+    replies = [LABEL, CARD]
+
+    def send(request):
+        asked.append(request.url.path.rpartition("/")[2])
+        if down[0] and asked[-1] == broken and not replies:
+            if isinstance(failure, int):
+                return httpx.Response(failure)
+            raise failure("away", request=request)
+        if asked[-1] == "embeddings":
+            return httpx.Response(200, json={"data": [{"embedding": VECTOR}]})
+        content = json.dumps(replies.pop(0) if replies else JUDGE)
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    with open_index(db) as idx:
+        for name in names:
+            register(db, name, name + "-report")
+            idx.index_version(name, name + "-report", 1, embed=lambda _: VECTOR)
+        worker = NewsWorker(db, CFG, company_ids=names, index=idx, transport=httpx.MockTransport(send))
+        add(db, "Export policy")
+        first = worker.run_once(now=T)["companies"]
+        assert first == {"chip": "failed"} | dict.fromkeys(names[1:], "pending")
+        assert asked.count(broken) == (1 if broken == "embeddings" else 3)
+        down[0] = False
+        assert worker.resume_one()["companies"] == dict.fromkeys(names[1:], "done")
+        assert worker.resume_one() is None
+    assert rows(db, "SELECT company_id,state FROM event_companies ORDER BY company_id") == [
+        ("bank", "done"),
+        ("cars", "done"),
+        ("chip", "failed"),
+        ("food", "done"),
+    ]
+    assert rows(db, "SELECT count(*) FROM event_versions") == [(1,)]

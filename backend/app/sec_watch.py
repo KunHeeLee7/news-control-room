@@ -12,6 +12,9 @@ import httpx
 from .db import LIVE, stamp, time_of
 from .sec_annual import COMPANIES, HOME, UNCHANGED_ITEMS, Problem, download, record, secret, url_for
 
+# No connection was made, so the other companies would only wait for the same answer.
+UNREACHED = {"ConnectError", "ConnectTimeout"}
+
 
 def annual_rows(key, doc, at):
     if key not in doc["tickers"] or int(doc["cik"]) != COMPANIES[key]:
@@ -123,7 +126,7 @@ def scan(folder, manifest, client, *, pause=time.sleep, at=None, keys=None):
         except (Problem, httpx.HTTPError, KeyError, ValueError, TypeError, OSError) as exc:
             code = str(exc) if isinstance(exc, Problem) else type(exc).__name__
             results[key] = {"status": code}
-            if code in ("http_403", "http_429", "http_503"):
+            if code in ("http_403", "http_429", "http_503") or code in UNREACHED:
                 break
     return {"utc": stamp(at), "results": results}
 

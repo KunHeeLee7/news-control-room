@@ -19,7 +19,7 @@ import traceback
 import warnings
 from contextlib import closing, redirect_stdout, suppress
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from functools import partial
 from getpass import GetPassWarning
 from pathlib import Path
@@ -45,6 +45,8 @@ from .vectors import default_folder
 HOST = "127.0.0.1"
 PORT = 8321
 PAUSE = 5
+# This process looks every few seconds. A longer hole means the computer slept.
+NAP = timedelta(minutes=1)
 SITE = ROOT.parent / "frontend" / "dist"
 HOME = LIVE.parent
 RUNNING = HOME / "service.json"
@@ -389,7 +391,7 @@ class Worker:
         self.process = self.log = None
         self.failures = 0
         self.why = ""
-        self.began = stamp()
+        self.began = self.since = stamp()
         self.started = self.retry_at = time.monotonic()
 
     def start(self):
@@ -398,7 +400,8 @@ class Worker:
         folder = HOME / "diagnostics"
         folder.mkdir(exist_ok=True)
         self.log = folder / f"worker-{date.today()}.log"
-        self.began, self.started = stamp(), time.monotonic()
+        self.began = self.since = stamp()
+        self.started = time.monotonic()
         # Ctrl+C reaches only this process. The worker is then asked to stop in order.
         own = (
             {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
@@ -419,6 +422,10 @@ class Worker:
 
     def alive(self):
         return self.process is not None and self.process.poll() is None
+
+    def woke(self):
+        """What it did before a sleep says nothing about now. Judge it by its next round."""
+        self.since, self.started = stamp(), time.monotonic()
 
     def keep(self):
         """Start it, and restart after an unexpected end. Wait longer each time it ends quickly."""
@@ -485,8 +492,16 @@ def watch(stop, server, worker, view, url):
     if asks:
         threading.Thread(target=on_enter, args=(view,), daemon=True).start()
     seen = {}
+    looked = time_of()
     while True:
+        before, looked = looked, time_of()
         with suppress(OSError, ValueError, KeyError, sqlite3.Error):
+            if looked - before > NAP:
+                say(
+                    f"\n[{clock(looked)}] {clock(before)}부터 멈춰 있었습니다. 그동안 나온 발표를 확인합니다."
+                )
+                worker.woke()
+                seen = {}
             worker.keep()
             if not settling(worker):
                 parts = view()

@@ -25,6 +25,8 @@ LINK = re.compile(
 )
 INTERVAL = 15
 REFRESH = timedelta(days=1)
+# Shorter than the worker's one-minute round, so a source without a connection is asked every round.
+RECONNECT = timedelta(seconds=30)
 LIMIT = 2_000_000
 
 
@@ -211,6 +213,11 @@ def save_entries(db, sid, clock, position, items, now, *, detail=None):
     """Commit a feed snapshot only after all changed inputs have been preserved."""
     recent = position.get("recent", {})
     latest = position.get("through", "")
+    gap = position.get("gap")
+    oldest = min((item["published_at"] for item in items), default="")
+    if latest and oldest > latest:
+        # The list no longer reaches the last release seen. What came between may already be gone.
+        gap = [latest, oldest]
     updated = dict(recent) if not items else {}
     fetched = []
     corrections = 0
@@ -237,7 +244,8 @@ def save_entries(db, sid, clock, position, items, now, *, detail=None):
             corrections += int(_archive(db, item))
         updated[url] = {"meta": meta, "checked": stamp(now)}
         fetched.append(item)
-    cursor = json.dumps({"through": latest, "recent": updated}, sort_keys=True)
+    place = {"through": latest, "recent": updated} | ({"gap": gap} if gap else {})
+    cursor = json.dumps(place, sort_keys=True)
     result = db.save_batch(sid, fetched, cursor, now=clock())
     return {
         "status": "ok",
@@ -289,6 +297,9 @@ def poll_source(db, name, feed_url, interval, collect, *, now=None):
         code, retry = exc.code, exc.retry
     except httpx.HTTPError as exc:
         code, retry = ("timeout" if isinstance(exc, httpx.TimeoutException) else "network"), None
+        # Nothing reached the site, or it broke off for the first time. Do not wait a whole interval.
+        if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)) or not row["last_error"]:
+            delay = RECONNECT
     except (sqlite3.Error, OSError):
         code, retry = "storage", None
     except Exception:

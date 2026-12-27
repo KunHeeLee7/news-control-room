@@ -2,6 +2,7 @@
 
 import importlib.util
 import io
+import json
 import os
 import signal
 import socket
@@ -11,6 +12,8 @@ import sys
 import threading
 import time
 from contextlib import closing
+from datetime import datetime, timedelta
+from functools import partial
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,8 +22,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import annual_setup, launch, news_loop, project_key, rngd, sec_annual, service_status, snapshots
+from app import db as storage_db
 from app import storage_policy as storage
-from app.db import Database, stamp
+from app.db import Database, stamp, time_of
 from app.main import create_app
 from app.rngd import RngdError
 
@@ -481,7 +485,7 @@ def cycle(**kw):
 def test_each_part_is_reported_separately(home, monkeypatch, last, part, state):
     db = launch.open_data()
     worker = SimpleNamespace(
-        alive=lambda: True, began=stamp(), started=time.monotonic(), log="log", why=""
+        alive=lambda: True, began=stamp(), since="2026", started=time.monotonic(), log="log", why=""
     )
     monkeypatch.setattr(service_status, "server_part", lambda _: ("정상", ""))
     assert service_status.settling(worker)
@@ -500,7 +504,7 @@ def test_old_report_stuck_worker_and_sources(home, monkeypatch, capsys):
         c.execute("UPDATE sources SET last_error='http_503|2026-01-02T03:19:05Z' WHERE id=1")
     sec_annual.record(home / "worker.json", {"start": stamp(), "cycles": [cycle(stop="budget")]})
     worker = SimpleNamespace(
-        alive=lambda: True, began=stamp(), started=time.monotonic(), log="log", why=""
+        alive=lambda: True, began=stamp(), since="2026", started=time.monotonic(), log="log", why=""
     )
     monkeypatch.setattr(service_status, "server_part", lambda _: ("정상", "응답"))
     parts = service_status.look(db, worker, 10, "")
@@ -513,6 +517,74 @@ def test_old_report_stuck_worker_and_sources(home, monkeypatch, capsys):
     service_status.show(parts)
     out = capsys.readouterr().out
     assert "작업자: 이유" in out and "http_503)" in out and "1월 2일" in out and "None" not in out
+
+
+@pytest.mark.parametrize("steady", [False, True])
+def test_waking_up_is_not_reported_as_a_stuck_worker(home, monkeypatch, capsys, steady):
+    """After a sleep the last round is old for a moment. The next round speaks for the worker."""
+    clock_now = {"wall": time_of(), "steady": 5000.0}
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock_now["wall"].astimezone(tz)
+
+    def pass_time(minutes, awake=True):
+        clock_now["wall"] += timedelta(minutes=minutes)
+        clock_now["steady"] += 60 * minutes if awake else 0
+
+    db = launch.open_data()
+    fake = SimpleNamespace(monotonic=lambda: clock_now["steady"])
+    monkeypatch.setattr(storage_db, "datetime", Clock)
+    monkeypatch.setattr(launch, "time", fake)
+    monkeypatch.setattr(service_status, "time", fake)
+    monkeypatch.setattr(service_status, "server_part", lambda _: ("정상", "응답"))
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+    worker = launch.Worker()
+    monkeypatch.setattr(worker, "alive", lambda: True)
+    monkeypatch.setattr(worker, "keep", lambda: None)
+    start = stamp()
+
+    def finish_round():
+        sec_annual.record(home / "worker.json", {"start": start, "cycles": [cycle(end=stamp())]})
+
+    finish_round()
+    turns = [
+        lambda: pass_time(20 / 60),
+        lambda: pass_time(75, awake=steady),
+        lambda: pass_time(5 / 60),
+        lambda: (pass_time(5 / 60), finish_round()),
+        lambda: pass_time(5 / 60),
+    ]
+    stop = SimpleNamespace(wait=lambda _: not turns or bool(turns.pop(0)()) and False)
+    worker.started -= 3600  # It ran for an hour before the sleep.
+    launch.watch(
+        stop, SimpleNamespace(started=True), worker, partial(service_status.look, db, worker, 10, ""), ""
+    )
+    out = capsys.readouterr().out
+    assert out.count("부터 멈춰 있었습니다. 그동안 나온 발표를 확인합니다.") == 1
+    assert out.count("지금 상태") == 2 and "째 소식이 없습니다" not in out
+
+
+@pytest.mark.parametrize(("days", "state"), [(3, "빈 구간"), (31, "정상")])
+def test_releases_that_left_the_list_are_told(days, state):
+    end = time_of() - timedelta(days=days)
+    row = {
+        "last_success_at": stamp(),
+        "last_error": None,
+        "cursor_value": json.dumps({"gap": [stamp(end - timedelta(days=9)), stamp(end)]}),
+    }
+    found, text = service_status.source_part(row)
+    assert found == state and ("목록에서 이미 빠졌을 수 있습니다" in text) == (state == "빈 구간")
+    assert service_status.source_part(row | {"last_error": f"network|{stamp()}"})[0] == "오류"
+    assert service_status.source_part(row | {"last_success_at": None})[1] == "처음 확인하는 중입니다."
+
+
+def test_sec_without_a_connection_is_not_said_to_wait_six_hours():
+    lost = cycle(maintenance={"index": "ready", "sec": {"AAPL": "ConnectError"}})
+    slow = cycle(maintenance={"index": "ready", "sec": {"AAPL": "http_503"}})
+    assert "연결되면 바로 다시 확인합니다" in service_status.filing_part([lost], 10)[1]
+    assert "6시간 안에 다시 확인합니다" in service_status.filing_part([slow], 10)[1]
 
 
 def test_server_answer_is_really_requested(monkeypatch):
@@ -542,7 +614,7 @@ def test_whole_run_and_stop(home, monkeypatch, tmp_path, capsys, name):
     save(f"RNGD_API_KEY={KEY}\nSEC_CONTACT_EMAIL={MAIL}\n")
     answers(monkeypatch)
     build(monkeypatch, sec_annual.COMPANIES, ())
-    report = f"{{'start': db.stamp(), 'cycles': [{cycle()!r}]}}"
+    report = f"{{'start': db.stamp(), 'cycles': [{cycle()!r} | {{'end': db.stamp()}}]}}"
     child = CHILD.replace(
         "print('ready'",
         f"sec_annual.record(Path({str(home / 'worker.json')!r}), {report}); print('ready'",

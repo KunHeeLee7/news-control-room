@@ -3,11 +3,13 @@
 import json
 import shutil
 import time
+from datetime import timedelta
 
 import httpx
 
 from .db import LIVE, stamp, time_of
 from .fed_feed import FEED
+from .sec_watch import UNREACHED
 from .storage_policy import WARN
 from .us_feeds import FEEDS
 
@@ -39,8 +41,11 @@ def rounds(worker):
 
 
 def settling(worker):
-    """A new worker proves itself by finishing one round, not by merely being alive."""
-    return worker.alive() and time.monotonic() - worker.started < STUCK and not rounds(worker)
+    """A worker proves itself by finishing one round after it started or the computer woke up."""
+    if not worker.alive() or time.monotonic() - worker.started >= STUCK:
+        return False
+    cycles = rounds(worker)
+    return not cycles or cycles[-1]["end"] < worker.since
 
 
 def server_part(url):
@@ -102,7 +107,8 @@ def filing_part(cycles, ready):
     good = sum(status == "ok" for status in result.values())
     if not result or good < len(result):
         some = f"{good}개 기업만 확인했습니다" if good else "확인하지 못했습니다"
-        return "확인 못 함", f"{text} SEC 새 공시는 {some}. 6시간 안에 다시 확인합니다."
+        when = "연결되면 바로" if UNREACHED & set(result.values()) else "6시간 안에"
+        return "확인 못 함", f"{text} SEC 새 공시는 {some}. {when} 다시 확인합니다."
     return "정상", f"{text} SEC 새 공시는 {clock(seen[-1]['end'])}에 확인했습니다."
 
 
@@ -111,6 +117,14 @@ def source_part(row):
     if row["last_error"]:
         code, _, until = row["last_error"].partition("|")
         return "오류", f"확인하지 못했습니다({code}). 마지막 성공 {at}, 다음 시도 {clock(until)}."
+    if not row["last_success_at"]:
+        return "처음", "처음 확인하는 중입니다."
+    gap = json.loads(row["cursor_value"] or "{}").get("gap")
+    if gap and time_of(gap[1]) > time_of() - timedelta(days=30):
+        lost = (
+            f"{clock(gap[0])}부터 {clock(gap[1])} 사이에 나온 발표는 목록에서 이미 빠졌을 수 있습니다."
+        )
+        return "빈 구간", f"{at}에 확인했습니다. {lost}"
     return "정상", f"{at}에 확인했습니다."
 
 
@@ -124,7 +138,9 @@ def look(db, worker, ready, url):
     """One state and one sentence per part. Leave out what the current worker has not checked yet."""
     cycles = rounds(worker)
     with db.transaction() as c:
-        sources = c.execute("SELECT feed_url,last_success_at,last_error FROM sources").fetchall()
+        sources = c.execute(
+            "SELECT feed_url,last_success_at,last_error,cursor_value FROM sources"
+        ).fetchall()
         waiting = c.execute(
             "SELECT count(*) FROM articles WHERE state IN ('pending','processing')"
         ).fetchone()[0]

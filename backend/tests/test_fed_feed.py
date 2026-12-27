@@ -164,8 +164,6 @@ def test_storage_rollback_and_resume(board, monkeypatch):
         (feed(item(url=A + "?other")), "invalid_item"),
         (feed(item(url="https://example.org/")), "invalid_item"),
         (feed(item(), item(title="Changed")), "conflicting_items"),
-        (httpx.ReadTimeout("late"), "timeout"),
-        (httpx.ConnectError("down"), "network"),
         (httpx.Response(503), "http_503"),
         (httpx.Response(302, headers={"location": "https://example.org/"}), "http_302"),
     ],
@@ -251,3 +249,27 @@ def test_failed_flush_leaves_no_partial_correction(board, monkeypatch):
     assert board.poll(15)["error"] == "storage"
     assert board.checkpoint() == before
     assert not list(board.path.parent.glob("*.corrections/*"))
+
+
+@pytest.mark.parametrize(
+    ("error", "code", "second"),
+    [
+        (httpx.ConnectError("down"), "network", 0.5),
+        (httpx.ConnectTimeout("down"), "timeout", 0.5),
+        (httpx.ReadTimeout("late"), "timeout", 15),
+        (httpx.RemoteProtocolError("cut"), "network", 15),
+    ],
+)
+def test_lost_connection_is_retried_in_the_next_round(board, error, code, second):
+    """Nothing reached the site, so ask again soon. A site that keeps breaking off gets its full wait."""
+    board.poll()
+    before = board.checkpoint()
+    board.data[fed.FEED] = error
+    first = board.poll(15)
+    assert first["error"] == code and first["retry_at"] == stamp(NOW + timedelta(minutes=15.5))
+    assert board.poll(15.4)["status"] == "waiting"
+    again = board.poll(15.5)
+    assert again["retry_at"] == stamp(NOW + timedelta(minutes=15.5 + second))
+    assert board.checkpoint() == before
+    board.data[fed.FEED] = feed(item(), item(B))
+    assert board.poll(15.5 + second)["new"] == 1

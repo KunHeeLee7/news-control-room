@@ -226,3 +226,25 @@ def test_scan_apply_and_reopen(tmp_path, monkeypatch):
     with closing(FilingIndex(db, model="stub", dimension=16)) as idx:
         hits = idx.search([1.0] * 16, company_id="aapl", event_at=new["accepted"])
         assert hits and all(p.url == new["url"] for p in hits)
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ConnectTimeout])
+def test_scan_stops_at_once_without_a_connection(tmp_path, error):
+    base = dict(watch.annual_rows("AAPL", listing(), AT)[-1], status="saved")
+    asked = []
+
+    def respond(request):
+        asked.append(request.url)
+        raise error("away", request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        report = watch.scan(
+            tmp_path,
+            {"companies": {"AAPL": base, "AMD": base}},
+            client,
+            at=AT,
+            keys=["AAPL", "AMD"],
+            pause=lambda _: None,
+        )
+    assert report["results"] == {"AAPL": {"status": error.__name__}} and len(asked) == 1
+    assert not list(tmp_path.iterdir())

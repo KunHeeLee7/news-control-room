@@ -9,6 +9,8 @@ import time
 from collections import Counter
 from concurrent.futures import wait
 from contextlib import closing, contextmanager, suppress
+from datetime import timedelta
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -27,12 +29,11 @@ from .pipeline import NewsWorker, SourceScope
 from .quality import VERSION as SERVICE_VERSION
 from .rngd import RngdClient, RngdError
 from .sec_annual import EMAIL, Problem, record, saved_contact, secret
-from .sec_watch import scan
+from .sec_watch import UNREACHED, scan
 from .us_feeds import FEEDS, Collectors
 
 TRIAL = ("msft", "nvda", "amzn")
-# The server was away or refused everyone. Nothing here says that the article itself is at fault.
-AWAY = ("timeout", "connection_error") + tuple(f"http_{n}" for n in (401, 403, 429, 502, 503, 504))
+CHECK_EVERY = timedelta(hours=6)
 INSTITUTIONS = {
     FEED: "FED",
     **{v.url: ("WH" if k in ("wh", "facts") else k.upper()) for k, v in FEEDS.items()},
@@ -75,23 +76,34 @@ class Meter(RngdClient):
         super().__init__(settings, db=ledger, transport=transport, purpose=purpose)
         self.cap = cap
         self.ids = []
-        self.trouble = self.answered = None
+        self.trouble = self.answered = self.lost = None
 
     def _request(self, path, payload=None):
         try:
             result = super()._request(path, payload)
         except RngdError as exc:
             code = exc.code if exc.status is None else f"http_{exc.status}"
-            self.trouble = code if code in AWAY else None
+            self.trouble, self.lost = (code, path) if exc.away else (None, None)
             raise
         self.trouble, self.answered = None, stamp()
         return result
 
     def reachable(self):
-        """After an outage, ask for the free model list before claiming more work."""
+        """After an outage, ask for the free model list before claiming more work.
+
+        The list can answer while a model still does not. Then one word is asked first, so that
+        no article spends its three tries on a server that is only half back.
+        """
         if self.trouble:
+            lost = self.lost
             with suppress(RngdError):
                 self.check_models()
+                if lost == "embeddings":
+                    self.embed("1")
+                else:
+                    self._run(
+                        "generate", self.settings.model, "1", partial(self._generate_once, max_tokens=1)
+                    )
         return self.trouble is None
 
     def left(self):
@@ -284,9 +296,10 @@ def run(
         "requests": meter.ids,
     }
     offset = 0
-    next_check = 0
+    checked = None
     next_poll = 0
     window = None
+    unreached = False
     with feeds_factory(db, include_facts=True) as feeds:
         number = 0
         while rounds is None or number < rounds:
@@ -294,25 +307,29 @@ def run(
             storage_policy.check_usage(db.path)
             number += 1
             maintenance = {}
-            current = meter.settings.window(time_of())[0]
-            due = time.monotonic() >= next_check or current != window
+            now = time_of()
+            current = meter.settings.window(now)[0]
+            # A Mac's steady clock stands still while it sleeps. The wall clock counts those hours too.
+            due = current != window or not timedelta() <= now - checked < CHECK_EVERY
             window = current
             if due:
-                next_check = time.monotonic() + 21600
-                if contact:
-                    try:
-                        with meter.maintenance():
-                            maintenance["sec"] = sync_sec(db, meter, contact)
-                    except (
-                        Problem,
-                        ValueError,
-                        OSError,
-                        KeyError,
-                        httpx.HTTPError,
-                        ChromaError,
-                        IndexUnavailable,
-                    ) as exc:
-                        maintenance["sec_error"] = type(exc).__name__
+                checked = now
+            if contact and (due or unreached):
+                try:
+                    with meter.maintenance():
+                        maintenance["sec"] = sync_sec(db, meter, contact)
+                except (
+                    Problem,
+                    ValueError,
+                    OSError,
+                    KeyError,
+                    httpx.HTTPError,
+                    ChromaError,
+                    IndexUnavailable,
+                ) as exc:
+                    maintenance["sec_error"] = type(exc).__name__
+                # Without a connection nothing was asked. Try again next round, not in six hours.
+                unreached = bool(UNREACHED & set(maintenance.get("sec", {}).values()))
             with db.batch_connection(), available_index(db) as index:
                 if index is None:
                     maintenance["index"] = "unavailable"
