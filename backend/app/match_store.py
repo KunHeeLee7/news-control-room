@@ -1,6 +1,7 @@
 """SQLite persistence for contract C. Only verified, related judgments may be displayed."""
 
 import json
+import re
 from dataclasses import dataclass
 
 from .company_knowledge import Paragraph, read_version, versions_at
@@ -32,9 +33,26 @@ class VisibleMatch:
         return self.paragraphs[0]
 
 
+def _mention(body, name):
+    """One contiguous passage from the linked official revision. No inference by name."""
+    if not body or not name:
+        return None
+    m = re.search(r"(?<![A-Za-z0-9])" + re.escape(name) + r"(?![A-Za-z0-9])", body, re.IGNORECASE)
+    if not m:
+        return None
+    start = max(body.rfind("\n", 0, m.start()) + 1, m.start() - 300)
+    stop = body.find("\n", m.end())
+    text = body[start : min(stop if stop >= 0 else len(body), m.end() + 400)].strip()
+    if re.search(r"https?://|www\.|[\w.+-]+@[\w.-]+", text, re.IGNORECASE):
+        return None
+    return text[:800]
+
+
 def _snapshot(c, event_id, revision, company_id):
     row = c.execute(
-        """SELECT v.snapshot_json, v.article_id, a.published_at, a.publisher, a.title, a.url, co.ticker
+        """SELECT v.snapshot_json, v.article_id, a.published_at, a.publisher, a.title, a.url, co.ticker,co.name_en,
+               CASE WHEN v.prompt_version='news-card-v4' AND a.source_kind='official'
+                    THEN a.body_text END AS official_text
            FROM event_versions v
            JOIN articles a ON a.id=v.article_id AND a.event_id=v.event_id AND a.state='done'
            JOIN companies co ON co.company_id=?
@@ -58,6 +76,7 @@ def _snapshot(c, event_id, revision, company_id):
         title_ko=card["title_ko"],
         summary_ko=card["summary_ko"],
         article_id=row["article_id"],
+        official_context=_mention(row["official_text"], row["name_en"]),
         published_at=stamp(row["published_at"]),
     )
     article = ArticleSource(

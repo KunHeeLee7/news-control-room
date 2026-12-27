@@ -364,10 +364,15 @@
     - 12/27 순서 · SQLite v4의 기존 pending으로 새 준비 대기를 구분한다. 현재 판·회사·사건 시각과 색인을 대조하고 작업자 유휴 실행 및 명시적 준비 확인에서 재개한다. held·failed 이력은 기다린 원인을 알 수 없어 자동 전환하지 않는다. 단일 작업자에서 시각 경계·경합·중단·재시작을 시험한다.
     - 관련 파일 · [작업자](../backend/app/pipeline.py), [준비 확인](../backend/app/match_ready.py), [공유 판정](../backend/app/match_jobs.py), [실패 복구](../backend/app/match_recovery.py), [시험](../backend/tests/test_match_ready.py), [기존 작업자 시험](../backend/tests/test_pipeline.py), [이전 대조 실험](../backend/app/live55.py), [실험](../backend/app/readiness_trial.py), [검산](audit64a.py)
     - [6.4-A 검증 결과](검증결과.md#64-a-기업-판정-재개) · 실제 NPU 2/2회 성공. 대기·완료 후 중복 호출 0회. 시험용 기사와 실제 엔비디아 공시를 사용했다. 6.5의 서버 자동 기동과 6.6의 브라우저 반영은 미확인이다. 12/27 민호 승인.
-- [ ] **6.5 수집에서 기업별 카드까지 자동 처리** · F2~F4·F7·F9
+- [x] **6.5 수집에서 기업별 카드까지 자동 처리** · F2~F4·F7·F9
   - 6.1~6.4를 같은 영속 DB에 연결한다. 작업자 단일 실행, 대기열, 중단 복구, 처리량과 호출 예산을 관리한다. 발생 시점 기준 검색과 판별, 발행 후 기업 분석 실패만 재시도하는 절차를 검증한다.
   - 검증 · 화면을 닫고도 2주기 이상 동작하고 실제 수집 입력이 수동 삽입 없이 모델 요청과 카드로 이어진다. 관련 사건 최소 1건의 원문과 공시를 카드에서 대조한다. 두 번째 프로세스·재수집·처리 중단 때 중복 발행 0건, 오류 시 무한 호출 0건. 검색 장애 때 일반 카드 유지.
-  - 파일 · [작업자](../backend/app/pipeline.py), [복구](../backend/app/match_recovery.py), [목록](../backend/app/briefings.py), 실행 예약 및 장애 검사 예정
+  - 파일 · [작업자](../backend/app/pipeline.py), [복구](../backend/app/match_recovery.py), [목록](../backend/app/briefings.py), [예약 실행](../backend/app/news_loop.py), [선점](../backend/app/db.py), [공시 대기](../backend/app/match_ready.py), [기사 발췌](../backend/app/match_store.py), [판정](../backend/app/matches.py), [실행 설정](../backend/app/annual_setup.py), [호출 한도](../backend/app/rngd.py), [예약 시험](../backend/tests/test_news_loop.py), [단건 시험](../backend/tests/test_pipeline.py), [검산](audit65.py), [실행 안내](../backend/README.md#65-뉴스-자동-처리-작업자), [전체 안내](../README.md), [동작 흐름](로직흐름도.md)
+  - 순서 · 단일 실행과 처리 상한 설정 → 출처별 수집, 공시 준비 확인 → 새 기사와 중단 작업 처리 → 수집·발행·판정·장부·조회 API 대조. [6.5 기준과 결과](검증결과.md#65-수집부터-기업별-카드까지)
+  - 최종 실측 · 공식 발표 103건 중 4건 발행, 세 기업 관련 6쌍 조회. 23회 응답 성공, 판정 이유 형식 실패 3건. 아래 보완과 함께 승인.
+  - [x] **6.5 보완 판정 비교** · 민호가 진행 승인. 최초 결과 보존 → 실패 유형 분리 및 근거 규칙 보완 → 기존 실패만 재시도 → 원문 4개·공시 3개사·동일 검색 후보로 판정 비교 → 대조군의 제품명·당사자 구별 보완 → API와 장부 독립 검산. [사전 기준](검증결과.md#65-보완-판정-비교)
+    - 파일 · [판정](../backend/app/matches.py), [근거 검사](../backend/app/grounding.py), [작업자](../backend/app/pipeline.py), [재개](../backend/app/match_ready.py), [복구](../backend/app/match_recovery.py), [예약](../backend/app/news_loop.py), [모델 전송](../backend/app/rngd.py), [재실험](../backend/app/recheck65.py), [시험](../backend/tests/test_grounding.py), [자동 실행 시험](../backend/tests/test_news_loop.py), [검산](audit65plus.py), [실행 안내](../backend/README.md#65-뉴스-자동-처리-작업자)
+    - 12/27 보완 실측 · 최초 실패 3건만 재처리한 뒤 동일 후보 대조와 별도 합성 대조까지 45회 호출했다. 9판은 실제 12쌍 중 형식 실패 0, 직접 4, 간접 0, 무관 1, 보류 6, 공시 대기 1이다. 공시 문단의 구체성과 보류율은 6.5-A에서 검토한다. 12/27 승인.
   - [ ] **6.5-A 기업 10개 실제 NPU 호출 예산** · F5·F6·F9 · [판정 기준](검증결과.md#65-a)
     - 구축·자동 분석·질문별 예약과 지출을 분리하고 사업자 한도 범위·초기화 시각을 확인한다. 사용량 소진 시 대기와 재개를 작업별로 검증한다.
     - 검증 · 실제 기업 10개의 실측표와 장부 차이를 대조하고 예산 초과 전송 0회를 확인한다. 초기화 후 대기 작업 자동 재개와 질문 가용성 회복을 각각 확인한다.

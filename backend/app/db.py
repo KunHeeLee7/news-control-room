@@ -237,7 +237,7 @@ class Database:
             )
         return {"new": new, "changed": changed}
 
-    def claim_next(self, now=None, lease_seconds=300):
+    def claim_next(self, now=None, lease_seconds=300, *, prefer=()):
         """Keep scheduled articles pending without consuming a try before publication."""
         if lease_seconds <= 0:
             raise ValueError("Invalid lease")
@@ -249,12 +249,19 @@ class Database:
                        WHERE state='processing' AND lease_until<=? AND tries>=3""",
                 (at,),
             )
+            order = "published_at,id"
+            if prefer:
+                # Values come from the company registry. Mentions only affect queue order.
+                marks = ",".join("?" for _ in prefer)
+                order = f"""EXISTS (SELECT 1 FROM companies co WHERE co.company_id IN ({marks})
+                    AND instr(lower(title || ' ' || coalesce(body_text,'')),lower(co.name_en)) > 0)
+                    DESC, published_at DESC, id"""
             job = c.execute(
-                """SELECT * FROM articles WHERE published_at<=? AND (
+                f"""SELECT * FROM articles WHERE published_at<=? AND (
                     (state='pending' AND (next_try_at IS NULL OR next_try_at<=?))
                     OR (state='processing' AND lease_until<=?)
-                ) ORDER BY published_at,id LIMIT 1""",
-                (at, at, at),
+                ) ORDER BY {order} LIMIT 1""",
+                (at, at, at, *prefer),
             ).fetchone()
             if not job:
                 return None

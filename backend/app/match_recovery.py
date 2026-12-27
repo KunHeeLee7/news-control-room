@@ -6,9 +6,10 @@ from typing import TYPE_CHECKING, Literal
 import httpx
 
 from .db import Database
+from .grounding import VERSION as SERVICE_VERSION
 from .match_jobs import Key, _lock_for, _plan
 from .match_store import _write_match
-from .matches import Relation, judge
+from .matches import PROMPT_VERSION, Relation, judge
 from .rngd import RngdClient, RngdError, RngdSettings
 
 if TYPE_CHECKING:
@@ -52,8 +53,17 @@ def retry_failed(
     index: "FilingIndex",
     settings: RngdSettings,
     transport: httpx.BaseTransport | None = None,
+    match_version=PROMPT_VERSION,
 ) -> Recovery:
     """Retry only the selected failure, using the worker DB for both evidence and quota."""
+    client = RngdClient(
+        replace(settings, max_retries=0), db=db, transport=transport, recovery_match_id=target.match_id
+    )
+    return _retry(db, target, index, client, match_version)
+
+
+def _retry(db, target, index, client, match_version):
+    settings = client.settings
     if (
         index.db.path != db.path
         or index.dimension != settings.dimension
@@ -71,12 +81,6 @@ def retry_failed(
         if not plan.versions:
             return Recovery("failed")
 
-        client = RngdClient(
-            replace(settings, max_retries=0),
-            db=db,
-            transport=transport,
-            recovery_match_id=target.match_id,
-        )
         event = plan.event
         limited = False
 
@@ -96,12 +100,14 @@ def retry_failed(
                 if _plan(c, key, True, failed_at=token) != plan:
                     raise RuntimeError("Obsolete recovery")
             try:
+                if match_version == SERVICE_VERSION:
+                    return client.generate_match(prompt)
                 return client.generate(prompt)
             except RngdError as exc:
                 limited = exc.code == "quota_exhausted"
                 raise
 
-        result = judge(event, lookup=lookup, generate=generate)
+        result = judge(event, lookup=lookup, generate=generate, prompt_version=match_version)
         if limited:
             return Recovery("limited")
         with db.transaction(write=True) as c:

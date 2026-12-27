@@ -3,6 +3,7 @@
 from .company_knowledge import load_version
 from .db import time_of
 from .filing_index import IndexUnavailable
+from .grounding import VERSION as SERVICE_VERSION
 from .match_jobs import _lock_for, _plan
 from .match_store import _write_match
 from .matches import judge
@@ -32,7 +33,7 @@ def candidates(db, companies, prompt_version):
                 f"""SELECT m.event_id,m.revision,m.company_id FROM event_companies m
                 JOIN events e ON e.id=m.event_id AND e.revision=m.revision
                 JOIN event_versions v ON v.event_id=m.event_id AND v.revision=m.revision
-                WHERE m.state='pending' AND m.company_id IN ({marks}) AND v.prompt_version=?
+                WHERE m.state='pending' AND m.company_id IN ({marks}) AND v.prompt_version IN ('news-card-v1','news-card-v2','news-card-v3',?)
                 ORDER BY m.match_id""",
                 (*companies, prompt_version),
             )
@@ -102,6 +103,7 @@ def run_pending(worker, keys, *, only_one=False):
     """An idle tick or explicit ready signal processes at most one event revision."""
     cache = {}
     vector = None
+    embed_failed = False
     states = {}
     db = worker.db
     selected = None
@@ -120,9 +122,13 @@ def run_pending(worker, keys, *, only_one=False):
             index_lost = False
 
             def lookup(*, company_id, event_at, snapshot=event):
-                nonlocal vector, index_lost
+                nonlocal vector, index_lost, embed_failed
+                if embed_failed:
+                    raise RuntimeError("Query embedding failed")
                 if vector is None:
+                    embed_failed = True
                     vector = worker.client.embed(f"{snapshot.title_ko} {snapshot.summary_ko}")
+                    embed_failed = False
                 try:
                     return worker.index.search(vector, company_id=company_id, event_at=event_at, limit=5)
                 except IndexUnavailable:
@@ -133,9 +139,35 @@ def run_pending(worker, keys, *, only_one=False):
                 with db.transaction() as c:
                     if pending(c, target) != expected:
                         raise RuntimeError("Obsolete judgment")
+                if worker.match_version == SERVICE_VERSION:
+                    return worker.client.generate_match(prompt)
                 return worker.client.generate(prompt)
 
-            result = judge(event, lookup=lookup, generate=generate)
+            codes = []
+            fields = {}
+
+            def explain(info, details=fields):
+                details.update({k: info[k] for k in ("reason_ko", "unknown_ko")})
+
+            result = judge(
+                event,
+                lookup=lookup,
+                generate=generate,
+                on_hold=codes.append,
+                on_rejection=codes.append,
+                on_invalid_fields=explain,
+                prompt_version=worker.match_version,
+            )
+            if result.state in ("held", "failed"):
+                worker.diagnostics.append(
+                    {
+                        "article_id": event.article_id,
+                        "company": company,
+                        "stage": "match",
+                        **fields,
+                        "code": codes[0] if codes else "lookup_error",
+                    }
+                )
             # Only a verifiable loss of readiness may wait for another signal.
             # A search engine error with an intact index must not loop on every idle tick.
             if index_lost and readiness(db, worker.index, key, {})[1] != "ready":

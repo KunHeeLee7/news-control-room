@@ -143,8 +143,8 @@ def test_pipeline_uses_real_filing_index_and_public_api(db, index):
     assert len([p for p in stub.requests if "input" in p]) == 2
     assert index.collection.count() == 2
     assert rows(db, "SELECT action,model,prompt_version FROM event_versions ORDER BY revision") == [
-        ("create", "gen", "news-card-v1"),
-        ("update", "gen", "news-card-v1"),
+        ("create", "gen", "news-card-v4"),
+        ("update", "gen", "news-card-v4"),
     ]
     assert not stub.replies
 

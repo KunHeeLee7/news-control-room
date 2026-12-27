@@ -43,14 +43,16 @@ class RngdSettings:
     max_retries: int = 1
 
     @classmethod
-    def load(cls, *, api_key: str | None = None) -> "RngdSettings":
+    def load(
+        cls, *, api_key: str | None = None, defaults: dict[str, str] | None = None
+    ) -> "RngdSettings":
         try:
             values = dotenv_values(ENV_FILE, interpolate=False, encoding="utf-8-sig")
         except (OSError, UnicodeError):
             raise RngdError("unreadable_config") from None
 
         def read(name: str, default: str = "") -> str:
-            value = os.environ.get(name, values.get(name, default))
+            value = os.environ.get(name, values.get(name, (defaults or {}).get(name, default)))
             if not value or not value.strip():
                 raise RngdError(f"missing_{name}")
             return value.strip()
@@ -232,6 +234,16 @@ class RngdClient:
 
     def generate(self, prompt: str) -> str:
         return self._run("generate", self.settings.model, prompt, self._generate_once)
+
+    def generate_match(self, prompt: str) -> str:
+        """Return the untouched JSON response for strict duplicate-key and schema checks."""
+
+        def send(text):
+            return self._generate_once(
+                text, temperature=0, max_tokens=900, response_format={"type": "json_object"}
+            )
+
+        return self._run("generate", self.settings.model, prompt, send)
 
     def generate_json(
         self, system: str, user: str, *, max_tokens: int = 1000, temperature: float = 0

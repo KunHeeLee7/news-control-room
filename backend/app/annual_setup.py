@@ -111,12 +111,17 @@ def check_embedding_config():
 def live_client():
     check_embedding_config()
     key = secret("RNGD project key: ")
-    try:
-        config = RngdSettings.load(api_key=key)
-    except RngdError as exc:
-        if exc.code != "missing_RNGD_EMBEDDING_DIM":
-            raise
-        config = RngdSettings(ENDPOINT, key, GENERATOR, MODEL, DIM, 60, max_retries=0)
+    # Default only missing model fields. A partial config can still impose a smaller quota.
+    config = RngdSettings.load(
+        api_key=key,
+        defaults={
+            "RNGD_BASE_URL": ENDPOINT,
+            "RNGD_MODEL": GENERATOR,
+            "RNGD_EMBEDDING_MODEL": MODEL,
+            "RNGD_EMBEDDING_DIM": str(DIM),
+            "RNGD_TIMEOUT_SECONDS": "60",
+        },
+    )
     if (config.base_url, config.embedding_model, config.dimension) != (ENDPOINT, MODEL, DIM):
         raise Problem("unexpected_configuration")
     return RngdClient(replace(config, max_retries=0), db=Database(LIVE))

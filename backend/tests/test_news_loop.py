@@ -1,0 +1,328 @@
+"""Headless pipeline tests. Outbound calls are confined to mock transports."""
+
+import subprocess
+import sys
+from dataclasses import replace
+from datetime import timedelta
+from pathlib import Path
+
+import httpx
+import pytest
+import test_pipeline
+from fastapi.testclient import TestClient
+from test_pipeline import CFG, JUDGE, LABEL, VECTOR, Stub, T, add, rows
+from test_us_feeds import AT, URLS, item, rss
+
+from app import news_loop as loop
+from app.main import create_app
+from app.pipeline import card_source
+from app.rngd import RngdError
+
+db = test_pipeline.db
+index = test_pipeline.index
+CARD = dict(test_pipeline.CARD, title_ko="미국 반도체 수출 규정 변경")
+LINKED = dict(
+    JUDGE,
+    link="regulation",
+    candidate_numbers=[2],
+    news_span="반도체 수출 규정",
+    filing_span="Exports chip",
+)
+
+
+class NoFeeds:
+    def submit(self, **kwargs):
+        return {}
+
+
+def metered(db, stub, cap=56, settings=CFG):
+    return loop.Meter(settings, db, cap, httpx.MockTransport(stub.send))
+
+
+def tick(db, m, index=None, now=T, **kw):
+    return loop.cycle(db, NoFeeds(), m, index, ("chip",), jobs=1, now=now, **kw)
+
+
+def test_other_process_blocked_and_released(tmp_path):
+    path = tmp_path / "example.db"
+    script = """import sys
+from app.news_loop import exclusive,Problem
+try:
+    with exclusive(sys.argv[1]):
+        pass
+except Problem as e:
+    sys.exit(3 if str(e)=='worker_locked' else 4)
+"""
+
+    def enter():
+        return subprocess.run(
+            [sys.executable, "-c", script, str(path)],
+            cwd=Path(__file__).resolve().parents[1],
+            timeout=40,
+            check=False,
+        ).returncode
+
+    with loop.exclusive(path):
+        assert enter() == 3
+        with loop.exclusive(tmp_path / "other.db"):
+            pass
+    assert enter() == 0
+
+
+def test_new_feed_to_api_and_repoll(db, index):
+    seen = []
+
+    def send(req):
+        seen.append(str(req.url))
+        if str(req.url) == URLS["facts"]:
+            return httpx.Response(200, content=rss("facts", item("facts", 1, "US export rule")))
+        return httpx.Response(503)
+
+    stub = Stub()
+    stub.replies = [LABEL, CARD, VECTOR, LINKED]
+    m = metered(db, stub)
+    with loop.Collectors(db, transport=httpx.MockTransport(send), include_facts=True) as feeds:
+
+        def once(at):
+            return loop.cycle(db, feeds, m, index, ("chip",), jobs=2, now=at)
+
+        first = once(AT)
+        assert first["matches"] == {"indirect": 1} and first["calls"] == 4
+        assert first["sources"]["facts"]["new"] == 1
+        assert once(AT + timedelta(seconds=60))["calls"] == 0
+        assert len(seen) == 5
+        last = once(AT + timedelta(minutes=61))
+        assert last["sources"]["facts"]["new"] == 0
+        assert last["events"] == 1 and last["calls"] == 0 and len(seen) == 10
+    with TestClient(create_app(db)) as api:
+        assert len(api.get("/briefings?tickers=CHIP").json()["items"]) == 1
+    assert rows(db, "select count(*) from event_versions") == [(1,)]
+
+
+def test_low_budget_and_meter(db):
+    add(db, "low")
+    stub = Stub()
+    stub.replies = [LABEL]
+    m = metered(db, stub, cap=1)
+    assert tick(db, m)["stop"] == "budget"
+    assert rows(db, "select tries from articles") == [(0,)]
+    m.generate_json("한국어", "입력")
+    with pytest.raises(RngdError, match="run_budget"):
+        m.generate_json("한국어", "입력")
+    daily = metered(db, stub, settings=replace(CFG, daily_limit=1))
+    assert tick(db, daily)["stop"] == "budget"
+    assert len(stub.requests) == 1
+
+
+def test_lease_and_interrupted_company_resume(db, index, monkeypatch):
+    add(db, "crash")
+    db.claim_next(T)
+    stub = Stub()
+    stub.replies = [LABEL, CARD, VECTOR, LINKED]
+    m = metered(db, stub)
+    assert tick(db, m, index)["calls"] == 0
+
+    def interrupt(*_):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(loop.NewsWorker, "_analyze", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            tick(db, m, index, T + timedelta(minutes=6))
+    assert rows(db, "select tries,state from articles") == [(2, "done")]
+    assert len(m.ids) == 2
+    result = tick(db, m, index, T + timedelta(minutes=7))
+    assert result["resumed"]["companies"] == {"chip": "done"}
+    assert result["calls"] == 2 and not result["processed"]
+    assert tick(db, m, index, T + timedelta(minutes=8))["calls"] == 0
+    assert rows(db, "select count(*) from event_versions") == [(1,)]
+
+
+def test_v1_pending_recovers_without_republishing(db, index):
+    add(db, "later")
+    stub = Stub()
+    stub.replies = [LABEL, CARD, VECTOR, LINKED]
+    m = metered(db, stub)
+    assert tick(db, m)["matches"] == {"pending": 1}
+    with db.transaction(True) as c:
+        c.execute("update event_versions set prompt_version='news-card-v1'")
+    assert tick(db, m, index)["matches"] == {"indirect": 1}
+    assert len(m.ids) == 4
+
+
+def test_search_failure_only_target_retried(db, index, monkeypatch):
+    add(db, "failed")
+    stub = Stub()
+    stub.replies = [LABEL, CARD, VECTOR, VECTOR, LINKED]
+    m = metered(db, stub)
+
+    def broken(*a, **kw):
+        raise RuntimeError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(index, "search", broken)
+        assert tick(db, m, index)["matches"] == {"failed": 1}
+    assert tick(db, m, index)["calls"] == 0
+    (target,) = loop.failed_targets(db)
+    assert db.load_event(target.key[0])
+
+    def retry():
+        return loop.retry_failed(
+            db,
+            target,
+            index=index,
+            settings=CFG,
+            match_version=loop.SERVICE_VERSION,
+            transport=httpx.MockTransport(stub.send),
+        )
+
+    assert retry().state == "done"
+    assert retry().state == "stale"
+    assert len(stub.requests) == 5 and rows(db, "select count(*) from event_versions") == [(1,)]
+    assert loop.status(db)["matches"] == {"indirect": 1}
+
+
+def test_invalid_responses_stop_at_three(db):
+    add(db, "broken")
+    stub = Stub()
+    stub.replies = [500] * 3
+    m = metered(db, stub)
+    for n in range(5):
+        tick(db, m, now=T + timedelta(minutes=n))
+    assert len(stub.requests) == 3 and rows(db, "select state,tries from articles") == [("failed", 3)]
+
+
+def test_priority_and_fifo(db):
+    name = rows(db, "select name_en from companies where company_id='chip'")[0][0]
+    add(db, "older", when=T - timedelta(hours=2))
+    add(db, "middle", body=name + " role", when=T - timedelta(hours=1))
+    add(db, "newest")
+    stub = Stub()
+    stub.replies = [dict(LABEL, us_economy=False)] * 3
+    m = metered(db, stub)
+    assert [tick(db, m, offset=i)["processed"][0]["article_id"] for i in (0, 3, 4)] == [2, 1, 3]
+    result = card_source(
+        {"title": "intro", "body": "a" * 5200 + "Example Corp", "companies": ("Example",)}
+    )
+    assert "Example Corp" in result["excerpt"] and len(result["body"] + result["excerpt"]) <= 4000
+
+
+def test_slow_origin_does_not_block_jobs(db):
+    from concurrent.futures import Future
+
+    slow = Future()
+
+    class Feeds:
+        @staticmethod
+        def submit(**kw):
+            return {"fed": slow}
+
+    add(db, "available")
+    stub = Stub()
+    stub.replies = [dict(LABEL, us_economy=False)]
+    result = loop.cycle(db, Feeds(), metered(db, stub), None, ("chip",), jobs=1, now=T, feed_timeout=0)
+    assert result["sources"]["fed"]["status"] == "collecting" and not slow.done()
+    assert result["articles"] == {"excluded": 1}
+
+
+def test_service_cycles_do_not_require_open_browser(db, index, monkeypatch, tmp_path):
+    from contextlib import nullcontext
+
+    stub = Stub()
+    stub.replies = [LABEL, CARD, VECTOR, LINKED]
+    add(db, "service")
+    m = metered(db, stub)
+    calls = []
+
+    def sync(*args):
+        calls.append("sync")
+        raise OSError("unavailable")
+
+    def repair(idx, embed, *, budget):
+        calls.append("repair")
+        assert idx is index and budget == 20
+        return {"status": "ready", "attempts": 0}
+
+    monkeypatch.setattr(loop, "sync_sec", sync)
+    monkeypatch.setattr(loop, "repair", repair)
+    monkeypatch.setattr(loop, "available_index", lambda db: nullcontext(index))
+    report = loop.run(
+        db,
+        m,
+        ("chip",),
+        rounds=2,
+        jobs=1,
+        interval=60,
+        output=tmp_path / "worker.json",
+        contact="test@example.org",
+        sleep=calls.append,
+        feeds_factory=lambda *a, **kw: nullcontext(NoFeeds()),
+    )
+    assert calls == ["sync", "repair", 60]
+    first, second = report["cycles"]
+    assert first["maintenance"]["sec_error"] == "OSError" and first["calls"] == 4
+    assert second["matches"] == {"indirect": 1} and second["calls"] == 0
+    output = (tmp_path / "worker.json").read_text()
+    assert "test@example.org" not in output and CFG.api_key not in output
+
+
+def test_quota_config_without_dimension(monkeypatch, tmp_path):
+    from app import annual_setup, rngd
+
+    monkeypatch.setattr(rngd, "ENV_FILE", tmp_path / "absent")
+    monkeypatch.setattr(annual_setup, "ENV_FILE", tmp_path / "absent")
+    monkeypatch.setattr(annual_setup, "LIVE", tmp_path / "ledger.db")
+    monkeypatch.setattr(annual_setup, "secret", lambda _: CFG.api_key)
+    for k in list(loop.os.environ):
+        if k.startswith("RNGD_"):
+            monkeypatch.delenv(k)
+    monkeypatch.setenv("RNGD_DAILY_LIMIT", "0")
+    monkeypatch.setenv("RNGD_QUOTA_SCOPE", "shared")
+    monkeypatch.setenv("RNGD_RESET_UTC", "10:30")
+    cfg = annual_setup.live_client().settings
+    assert (cfg.daily_limit, cfg.quota_scope, cfg.reset_utc) == (0, "shared", "10:30")
+
+
+def test_card_retry_uses_safe_specific_feedback(db, index):
+    add(db, "policy")
+    stub = Stub()
+    stub.replies = [
+        LABEL,
+        dict(CARD, summary_ko="근거 없는 수치 9234명"),
+        CARD,
+        VECTOR,
+        dict(LINKED, unknown_ko=None),
+    ]
+    result = tick(db, metered(db, stub), index)
+    first, second = result["diagnostics"]
+    assert first["code"] == "unsupported_number" and second["code"] == "invalid_unknown_ko"
+    assert "9234" not in str(stub.requests[2]) and "unsupported_number" in str(stub.requests[2])
+    assert result["events"] == 1 and result["matches"] == {"failed": 1}
+
+
+def test_no_model_supplied_field_in_report(db):
+    add(db, "policy")
+    stub = Stub()
+    stub.replies = [LABEL, dict(CARD, sensitiveField="untrusted"), CARD]
+    result = tick(db, metered(db, stub))
+    assert result["diagnostics"] == [{"article_id": 1, "stage": "card", "code": "invalid_schema"}]
+    assert "sensitiveField" not in str(stub.requests[2])
+
+
+def test_company_context_from_this_revision_only(db, index):
+    from app.match_store import _mention
+
+    name = rows(db, "select name_en from companies where company_id='chip'")[0][0]
+    assert _mention("Pineapple", "Apple") is None
+    assert _mention("Microsoft contact test@example.org", "Microsoft") is None
+    assert _mention("Microsoft https://example.org", "Microsoft") is None
+    assert _mention("before\nMicrosoft acted.\nafter", "Microsoft") == "Microsoft acted."
+    sentence = name + " signed an export contract."
+    add(db, "new contract", body="US trade. " * 500 + "\n" + sentence)
+    stub = Stub()
+    stub.replies = [LABEL, dict(CARD, key_value="ABC"), CARD, VECTOR, LINKED]
+    result = tick(db, metered(db, stub), index)
+    assert result["events"] == 1 and result["diagnostics"][0]["code"] == "invalid_key_value"
+    assert "순수 한글" in str(stub.requests[2])
+    prompt = stub.requests[-1]["messages"][-1]["content"]
+    assert "official_context" in prompt and sentence in prompt and "US trade" not in prompt
