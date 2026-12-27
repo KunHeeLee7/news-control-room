@@ -12,11 +12,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import httpx
+from dotenv import dotenv_values
 
+from . import rngd
 from .db import LIVE, stamp, time_of
 from .supply_audit import COMPANIES
 
 HOME = LIVE.parent / "check63"
+CONTACT = "SEC_CONTACT_EMAIL"
+EMAIL = r"[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
 NAMES = {
     "AAPL": ("애플", "Apple", ["Apple Inc."]),
     "MSFT": ("마이크로소프트", "Microsoft", ["Microsoft Corporation"]),
@@ -39,6 +43,12 @@ def secret(prompt):
     with warnings.catch_warnings():
         warnings.simplefilter("error", GetPassWarning)
         return getpass(prompt).strip()
+
+
+def saved_contact():
+    """SEC asks automated clients for a contact. The local value goes to SEC only, never to a log."""
+    values = dotenv_values(rngd.ENV_FILE, interpolate=False, encoding="utf-8-sig")
+    return (os.environ.get(CONTACT, values.get(CONTACT)) or "").strip()
 
 
 def save(file, data):
@@ -121,13 +131,15 @@ def download(client, url):
 
 
 def capture(folder, contact, *, transport=None, pause=time.sleep, accept=None):
-    if not re.fullmatch(r"[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", contact):
+    if not re.fullmatch(EMAIL, contact):
         raise Problem("invalid_contact")
     at = time_of()
     cached = {}
-    prior = folder / "manifest.json"
-    if prior.exists():
-        cached = json.loads(prior.read_text(encoding="utf-8"))["companies"]
+    # An interrupted first run leaves only the progress file. Its checked downloads count too.
+    for prior in (folder / "manifest.json", folder / "progress.json"):
+        if prior.exists():
+            rows = json.loads(prior.read_text(encoding="utf-8"))["companies"]
+            cached |= {key: row for key, row in rows.items() if row.get("sha256")}
     report = {"utc": stamp(at), "requests": 0, "companies": {}}
     stop = False
     with httpx.Client(

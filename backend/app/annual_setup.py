@@ -108,7 +108,7 @@ def check_embedding_config():
             raise Problem("unexpected_configuration")
 
 
-def live_client(*, service=False):
+def live_settings():
     check_embedding_config()
     key = project_key()
     # Default only missing model fields. A partial config can still impose a smaller quota.
@@ -124,9 +124,11 @@ def live_client(*, service=False):
     )
     if (config.base_url, config.embedding_model, config.dimension) != (ENDPOINT, MODEL, DIM):
         raise Problem("unexpected_configuration")
-    return RngdClient(
-        replace(config, max_retries=0), db=Database(LIVE), purpose="setup" if service else None
-    )
+    return replace(config, max_retries=0)
+
+
+def live_client(*, service=False):
+    return RngdClient(live_settings(), db=Database(LIVE), purpose="setup" if service else None)
 
 
 def build(index, groups, report, output, client_factory=live_client):
@@ -172,26 +174,21 @@ def build(index, groups, report, output, client_factory=live_client):
         record(output, report)
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    mode = p.add_mutually_exclusive_group(required=True)
-    for flag in ("prepare", "index", "verify", "run"):
-        mode.add_argument("--" + flag, action="store_true")
-    p.add_argument("--service", action="store_true", help="Use service DB instead of separate trial")
-    args = p.parse_args()
-    home = LIVE.parent / "annual" if args.service else HOME
-    if args.run:
-        capture(home / "sec", secret("SEC contact email: "), accept=extract)
-    db = Database(LIVE if args.service else home / "trial.sqlite3")
+def setup(mode, *, service=False, contact=None):
+    """Run one pass. The returned report carries the failure code for the caller to explain."""
+    home = LIVE.parent / "annual" if service else HOME
+    if mode == "run":
+        capture(home / "sec", contact or secret("SEC contact email: "), accept=extract)
+    db = Database(LIVE if service else home / "trial.sqlite3")
     report = {
         "utc": stamp(),
-        "scope": "service" if args.service else "trial",
+        "scope": "service" if service else "trial",
         "model": MODEL,
         "dimension": DIM,
         "batch": BATCH,
         "companies": {},
         "calls": [],
-        "mode": next(k for k in ("prepare", "index", "verify", "run") if getattr(args, k)),
+        "mode": mode,
     }
     output = home / ("report-" + time_of().strftime("%Y%m%dT%H%M%S%fZ") + ".json")
     start = monotonic()
@@ -199,13 +196,13 @@ def main():
     try:
         groups = prepare(db, home / "sec", report)
         record(output, report)
-        if not args.prepare:
+        if mode != "prepare":
             with closing(FilingIndex(db, model=MODEL, dimension=DIM)) as index:
-                if args.verify:
+                if mode == "verify":
                     for key, parts in groups.items():
                         verify_one(index, parts, report["companies"][key])
                 else:
-                    factory = (lambda: live_client(service=True)) if args.service else live_client
+                    factory = (lambda: live_client(service=True)) if service else live_client
                     build(index, groups, report, output, client_factory=factory)
                 report["index_rows"] = index.collection.count()
         if len(groups) == len(COMPANIES):
@@ -216,7 +213,17 @@ def main():
         report["elapsed_ms"] = round((monotonic() - start) * 1000)
         record(output, report)
         print(output, report["status"], report.get("error", ""), len(report["calls"]), "requests")
-    return int(report["status"] != "ok")
+    return report
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    group = p.add_mutually_exclusive_group(required=True)
+    for flag in ("prepare", "index", "verify", "run"):
+        group.add_argument("--" + flag, dest="mode", action="store_const", const=flag)
+    p.add_argument("--service", action="store_true", help="Use service DB instead of separate trial")
+    args = p.parse_args()
+    return int(setup(args.mode, service=args.service)["status"] != "ok")
 
 
 if __name__ == "__main__":

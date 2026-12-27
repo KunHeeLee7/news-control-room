@@ -125,6 +125,34 @@ def test_collect_and_repeat(tmp_path):
     assert sum(bool(v.get("reused")) for v in again["companies"].values()) == 9
 
 
+def test_interrupted_download_continues(tmp_path):
+    def handler(req):
+        key = next(
+            k
+            for k, v in sec.COMPANIES.items()
+            if f"{v:010d}" in req.url.path or f"/data/{v}/" in req.url.path
+        )
+        if req.url.host == "data.sec.gov":
+            return httpx.Response(200, json=listing(key))
+        return httpx.Response(200, content=html(key))
+
+    waits = iter([None] * 6)
+
+    def pause(_):
+        # Three companies are complete when the fourth listing would be requested.
+        if next(waits, "stop") == "stop":
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        sec.capture(
+            tmp_path, CONTACT, transport=httpx.MockTransport(handler), pause=pause, accept=extract
+        )
+    assert (tmp_path / "progress.json").exists() and not (tmp_path / "manifest.json").exists()
+    again = capture(tmp_path, handler)
+    assert [bool(row["reused"]) for row in again["companies"].values()] == [True] * 3 + [False] * 7
+    assert again["requests"] == 17 and {r["status"] for r in again["companies"].values()} == {"saved"}
+
+
 def sample(folder, db):
     raw = html()
     entry = sec.candidates("AAPL", listing(), AT)[0]

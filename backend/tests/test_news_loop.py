@@ -1,5 +1,6 @@
 """Headless pipeline tests. Outbound calls are confined to mock transports."""
 
+import json
 import subprocess
 import sys
 from dataclasses import replace
@@ -192,6 +193,47 @@ def test_invalid_responses_stop_at_three(db):
     assert len(stub.requests) == 3 and rows(db, "select state,tries from articles") == [("failed", 3)]
 
 
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        (401, "http_401"),
+        (503, "http_503"),
+        (httpx.ConnectError, "connection_error"),
+        (httpx.ReadTimeout, "timeout"),
+    ],
+)
+def test_outage_keeps_the_queue_and_the_allowance(db, failure, code):
+    for name in ("one", "two", "three"):
+        add(db, name)
+    paths = []
+    state = {"failure": failure}
+
+    def send(request):
+        paths.append(request.url.path.rpartition("/")[2])
+        if isinstance(state["failure"], int):
+            return httpx.Response(state["failure"])
+        if state["failure"]:
+            raise state["failure"]("away", request=request)
+        if paths[-1] == "models":
+            return httpx.Response(200, json={"data": [{"id": "gen"}, {"id": "emb"}]})
+        content = json.dumps(dict(LABEL, us_economy=False))
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    m = loop.Meter(CFG, db, None, httpx.MockTransport(send))
+    for minute in range(4):
+        result = loop.cycle(db, NoFeeds(), m, None, ("chip",), jobs=3, now=T + timedelta(minutes=minute))
+        assert result["stop"] == "offline" and result["model"] == {"trouble": code, "answered": None}
+    # One try found the outage. After that only the free model list was requested.
+    assert paths == ["completions", "models", "models", "models"] and len(m.ids) == 1
+    assert rows(db, "select state,tries from articles order by tries") == [("pending", 0)] * 2 + [
+        ("pending", 1)
+    ]
+    state["failure"] = None
+    result = loop.cycle(db, NoFeeds(), m, None, ("chip",), jobs=3, now=T + timedelta(minutes=5))
+    assert result["articles"] == {"excluded": 3} and result["stop"] == "batch"
+    assert result["model"]["trouble"] is None and result["model"]["answered"]
+
+
 def test_priority_and_fifo(db):
     name = rows(db, "select name_en from companies where company_id='chip'")[0][0]
     add(db, "older", when=T - timedelta(hours=2))
@@ -225,13 +267,15 @@ def test_slow_origin_does_not_block_jobs(db):
     assert result["articles"] == {"excluded": 1}
 
 
-def test_service_cycles_do_not_require_open_browser(db, index, monkeypatch, tmp_path):
+@pytest.mark.parametrize("cap", [56, None])
+def test_service_cycles_do_not_require_open_browser(db, index, monkeypatch, tmp_path, cap):
     from contextlib import nullcontext
 
     stub = Stub()
     stub.replies = [LABEL, CARD, VECTOR, LINKED]
     add(db, "service")
-    m = metered(db, stub)
+    m = metered(db, stub, cap=cap)
+    assert m.snapshot()["run_remaining"] == cap
     calls = []
 
     def sync(*args):
@@ -264,6 +308,17 @@ def test_service_cycles_do_not_require_open_browser(db, index, monkeypatch, tmp_
     assert second["matches"] == {"indirect": 1} and second["calls"] == 0
     output = (tmp_path / "worker.json").read_text()
     assert "test@example.org" not in output and CFG.api_key not in output
+
+
+def test_command_line_ends_with_a_reason(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(loop, "LIVE", tmp_path / "news.sqlite3")
+    assert loop.cli(["--service", "--sync", "--daily"]) == 2
+    assert "Worker stopped prepare_annual_setup_first" in capsys.readouterr().out
+    monkeypatch.setattr(loop, "main", lambda _: (_ for _ in ()).throw(KeyboardInterrupt))
+    assert loop.cli([]) == 0
+    monkeypatch.undo()
+    with pytest.raises(SystemExit):
+        loop.cli(["--live", "--daily"])
 
 
 def test_quota_config_without_dimension(monkeypatch, tmp_path):

@@ -1,5 +1,9 @@
 """Never load real .env files in these tests."""
 
+import os
+import stat
+from pathlib import Path
+
 import pytest
 
 from app import annual_setup, project_key, rngd
@@ -7,8 +11,6 @@ from app import annual_setup, project_key, rngd
 
 @pytest.fixture(autouse=True)
 def path(tmp_path, monkeypatch):
-    import os
-
     for k in list(os.environ):
         if k.startswith("RNGD_"):
             monkeypatch.delenv(k)
@@ -37,6 +39,32 @@ def test_persist_once(path, monkeypatch, capsys):
     monkeypatch.setenv("RNGD_API_KEY", "session-test")
     assert rngd.project_key() == rngd.RngdSettings.load().api_key == "session-test"
     assert path.read_bytes() == data
+
+
+def test_settings_file_is_created_once_for_the_owner(path):
+    project_key.prepare()
+    example = Path(project_key.__file__).resolve().parents[1] / ".env.example"
+    assert path.read_bytes() == example.read_bytes()
+    if os.name != "nt":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    path.write_text("RNGD_DAILY_LIMIT=7\n", encoding="utf-8")
+    project_key.prepare()
+    assert path.read_text(encoding="utf-8") == "RNGD_DAILY_LIMIT=7\n"
+
+
+def test_rejected_key_is_not_saved(path, monkeypatch):
+    monkeypatch.setattr(project_key, "secret", lambda _: "typed-for-local-testing")
+    seen = []
+
+    def check(settings):
+        seen.append(settings.api_key)
+        raise rngd.RngdError("http_error", 401)
+
+    with pytest.raises(rngd.RngdError):
+        project_key.configure(check=check)
+    assert seen == ["typed-for-local-testing"]
+    assert rngd.project_key(required=False) is None or not rngd.project_key(required=False)
+    assert "typed-for-local-testing" not in path.read_text(encoding="utf-8")
 
 
 def test_cancel_and_custom_limit(path, monkeypatch):
