@@ -80,7 +80,7 @@ function open({demo=false,picks=[],hash='',mock=()=>null}={}) {
   const clear = w.clearTimeout.bind(w)
   let n=0
   w.setTimeout = (fn,ms,...args)=>{
-    if(ms!==60000) return setTimer(fn,ms,...args)
+    if(ms!==60000&&ms!==2500) return setTimer(fn,ms,...args) // 2500 is the demo clock's single check
     timers.set(--n,fn)
     return n
   }
@@ -132,6 +132,16 @@ function open({demo=false,picks=[],hash='',mock=()=>null}={}) {
       await fn()
       await delay(35)
     },
+    // One minute passes: fire every registered 60s timer without waiting for slow replies.
+    minute:async ()=>{
+      await until(()=>timers.size>0,'60s timer registered')
+      await delay(35)
+      const due=[...timers.values()]
+      timers.clear()
+      due.forEach(fn=>fn())
+      await delay(35)
+    },
+    timers:()=>timers.size,
     count:path=>requests.filter(x=>x.path===path).length,
     asks:()=>requests.filter(x=>x.path==='/ask').map(x=>x.body),
   }
@@ -158,8 +168,8 @@ if (localPort) {
    await until(()=>u.one('.list .news'),'card')
    await u.click('.list .news h3 button')
    await until(()=>u.one('.detail textarea'),'detail')
-   await u.tick()
-   await until(()=>evidence.some(r=>r.path==='/companies')&&evidence.some(r=>r.path==='/briefings'),'local fixtures')
+   await u.minute()
+   await until(()=>['/companies','/briefings','/events/new'].every(p=>evidence.some(r=>r.path===p)),'local fixtures')
    assert.deepEqual(evidence.find(r=>r.path==='/companies').result.map(c=>c.ticker).sort(),[...picks].sort())
    await u.submit('이 발표가 이 회사와 어떤 관련이 있어?')
    await until(()=>evidence.some(r=>r.path==='/ask'),'reply')
@@ -360,13 +370,14 @@ await test('R4 pending watchlist can recover in place',async()=>{
     response({checked_at:at,analysis_status:'partial',items:[]}):null})
   await until(()=>u.text('.list').includes('아직 확인 중'),'pending')
   ready=true
-  await u.tick()
-  await u.tick()
+  await u.minute()
+  await u.minute()
   const retry=u.all('.list button').find(b=>b.textContent==='다시 시도')
   assert.ok(u.count('/briefings')>1||retry,'after 2 polls: briefings='+u.count('/briefings')+', retry='+!!retry)
   if(retry) retry.click()
   await until(()=>u.text('.list').includes('NVDA 이유'),'pending recovered')
-  assert.equal(u.count('/briefings'),2)
+  // Open + click, or open + one automatic refresh per minute (6.6.2).
+  assert.equal(u.count('/briefings'),retry?2:3)
 })
 await test('R5 distinguish HTTP/network failure from filing outage',async()=>{
   const u=open({picks:['NVDA'],mock:p=>p==='/briefings'?response({detail:'서버 오류'},503):null})
@@ -498,6 +509,135 @@ await test('C5 source change: suppress result, reload pair, start clean',async()
   await u.submit('재확인')
   await until(()=>u.text('.talk').includes('새 문단 답변'),'new answer')
   assert.deepEqual(u.asks().at(-1).history,[])
+})
+// 6.6.1-6.6.2: the open watch tab refreshes by itself.
+await test('W1 judgement finished later appears in the open tab without a new event',async()=>{
+  let done=false
+  const u=open({picks:['NVDA','AAPL'],mock:p=>p==='/briefings'&&!done?
+    response({...cards(['NVDA']),analysis_status:'partial'}):null})
+  await until(()=>u.text('.list').includes('아직 확인 중'),'one company judged')
+  assert.ok(!u.text('.list .news').includes('애플'))
+  done=true
+  await u.minute()
+  await until(()=>u.text('.list .news').includes('애플'),'second company in the open tab')
+  assert.ok(!u.text('.list').includes('아직 확인 중')&&!u.one('.toast'))
+  assert.equal(u.all('.list .news').length,1)
+  assert.equal(u.count('/events'),1)
+})
+await test('W2 failed refresh keeps card, detail and draft, then recovers by itself',async()=>{
+  let state='ok'
+  const u=await watch((p,_,ts)=>{
+    if(p!=='/briefings'||state==='ok') return
+    if(state==='network') throw Error('offline')
+    return state==='server'?response({detail:'장애'},503):response({...cards(ts),checked_at:later})
+  })
+  await u.type('쓰던 질문')
+  for(const [next,msg] of [['server','서버에서'],['network','네트워크']]){
+    state=next
+    await u.minute()
+    await until(()=>u.text('.list').includes(msg),msg)
+    assert.equal(u.all('.list .news').length,1)
+    assert.ok(u.one('main.on .detail')&&u.text('.detail').includes('NVDA 이유'),'detail stays open')
+    assert.equal(u.one('.detail textarea').value,'쓰던 질문')
+    assert.ok(u.text('.list').includes('12월 26일 오후 8:00'),'last refresh time')
+    assert.ok(u.all('.list button').some(b=>b.textContent==='다시 시도'))
+  }
+  state='back'
+  await u.minute()
+  await until(()=>u.text('.list').includes('12월 26일 오후 8:01'),'new refresh time')
+  assert.ok(!/서버에서|네트워크/.test(u.text('.list')))
+  assert.equal(u.one('.detail textarea').value,'쓰던 질문')
+})
+await test('W3 returning to the tab while the server is down keeps the last cards',async()=>{
+  let down=false
+  const u=open({picks:['NVDA'],mock:p=>p==='/briefings'&&down?response({detail:'장애'},503):null})
+  await until(()=>u.text('.list').includes('NVDA 이유'),'cards')
+  u.w.location.hash='home'
+  await until(()=>u.text('.list').includes('일반 기사'),'home')
+  down=true
+  u.w.location.hash='watch'
+  await until(()=>u.text('.list').includes('서버에서'),'failure shown')
+  assert.ok(u.text('.list').includes('NVDA 이유'),'cards were wiped by a failed refresh')
+  down=false
+  u.all('.list button').find(b=>b.textContent==='다시 시도').click()
+  await until(()=>!u.text('.list').includes('서버에서'),'retry')
+  assert.ok(u.text('.list').includes('NVDA 이유'))
+})
+await test('W4 slow refresh never overlaps or replaces a newer selection',async()=>{
+  const slow=deferred()
+  let hold=false
+  const u=open({picks:['NVDA','AAPL'],mock:(p,_,ts)=>p==='/briefings'&&hold&&ts.length===2?slow.promise:null})
+  await until(()=>u.text('.list .news').includes('애플'),'both')
+  hold=true
+  await u.minute();await u.minute()
+  assert.equal(u.count('/briefings'),2,'open + one refresh still waiting')
+  await u.click('.side .pick:nth-child(2)')
+  await until(()=>u.one('.list .news')&&!u.text('.list .news').includes('애플'),'NVDA only')
+  slow.resolve(response(cards(['NVDA','AAPL'])))
+  await delay(60)
+  assert.ok(!u.text('.list .news').includes('애플'))
+  assert.equal(u.count('/briefings'),3)
+})
+await test('W5 one timer per loop after switching tabs, companies and retrying',async()=>{
+  const u=open({picks:['NVDA','AAPL'],mock:(p,_,ts)=>p==='/briefings'?
+    response({...cards(ts),analysis_status:'partial'}):null})
+  for(let i=0;i<3;i++){
+    u.w.location.hash='watch'
+    await until(()=>u.text('.list').includes('아직 확인 중'),'watch')
+    await u.click('.side .pick:nth-child(2)');await u.click('.side .pick:nth-child(2)')
+    u.all('.list button').find(b=>b.textContent==='다시 시도').click()
+    await delay(60)
+    assert.equal(u.timers(),2,'new events + open watch tab')
+    u.w.location.hash='home'
+    await until(()=>u.text('.list').includes('일반 기사'),'home')
+    assert.equal(u.timers(),1,'new events only')
+  }
+  u.w.location.hash='watch'
+  await until(()=>u.text('.list').includes('아직 확인 중'),'watch again')
+  await delay(35)
+  const before=['/briefings','/events/new'].map(u.count)
+  await u.minute()
+  assert.deepEqual(['/briefings','/events/new'].map(u.count),before.map(n=>n+1))
+})
+await test('W6 same version again keeps turns, draft and the waiting answer',async()=>{
+  const slow=deferred()
+  const u=await watch((p,b)=>p==='/ask'&&b.question==='둘'?slow.promise:null)
+  await u.submit('하나')
+  await until(()=>u.text('.talk').includes('NVDA 응답'),'first answer')
+  await u.submit('둘')
+  await u.type('쓰던 질문')
+  await u.minute()
+  assert.equal(u.count('/briefings'),2)
+  assert.equal(u.one('.detail textarea').value,'쓰던 질문')
+  slow.resolve(response({...answer('NVDA'),answer:'둘의 답'}))
+  await until(()=>u.text('.talk').includes('둘의 답'),'answer after a refresh')
+  assert.ok(u.text('.talk').includes('NVDA 응답'))
+  assert.deepEqual([u.count('/ask'),u.count('/events/rule')],[2,1])
+})
+await test('W7 page opened while the server is down recovers by itself, alerts included',async()=>{
+  let down=true
+  const u=open({picks:['NVDA'],mock:p=>{
+    if(down) throw Error('offline')
+    if(p==='/events/new') return response({checked_at:later,events:[feed.fresh[0]]})
+  }})
+  await until(()=>u.text('.list').includes('기업 목록을 불러오지 못했어요'),'outage')
+  await u.minute()
+  assert.ok(u.text('.list').includes('기업 목록을 불러오지 못했어요'),'still down')
+  down=false
+  await u.minute()
+  await until(()=>u.text('.list').includes('NVDA 이유'),'cards without a click')
+  await until(()=>u.timers()===2,'new events + open watch tab')
+  await u.minute()
+  await until(()=>u.text('.toast').includes('1개'),'new event alert')
+})
+await test('W8 demo clock asks for new news only once',async()=>{
+  const u=open({demo:true})
+  await until(()=>u.one('.list .news'),'demo')
+  assert.equal(u.timers(),0)
+  await u.click('.demo button:nth-child(4)')
+  await u.minute()
+  await until(()=>u.text('.toast').includes('새 소식'),'alert')
+  assert.equal(u.timers(),0)
 })
 const baseline=tests.filter(t=>/^[TR]/.test(t.name))
 assert.equal(baseline.length,20)

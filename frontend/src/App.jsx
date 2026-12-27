@@ -11,8 +11,8 @@ import Sidebar from './components/Sidebar'
 import Toast from './components/Toast'
 import { DEMO_AFTER_NEWS, DEMO_TIMES } from './lib/demo'
 import { go, useRoute, useTalks, useWatch, VIEW_NAMES } from './lib/hooks'
+import { MINUTE, poll } from './lib/poll'
 
-const MINUTE = 60_000
 const EMPTY = []
 const NO_FEED = { fresh: EMPTY, past: EMPTY, major: EMPTY, sources: EMPTY }
 
@@ -49,6 +49,11 @@ export default function App() {
     }
   }, [clock])
 
+  // 목록을 한 번도 받지 못했으면 1분마다 다시 시도한다. 받은 뒤에는 읽던 목록을 저절로 바꾸지 않는다.
+  useEffect(() => {
+    if (failed && !feed) return poll(() => setClock((c) => ({ ...c })), MINUTE)
+  }, [failed, feed])
+
   // 접힌 메뉴에서 데스크톱으로 전환하면 다음 축소 때 메뉴가 다시 튀어나오지 않게 한다.
   useEffect(() => {
     const wide = window.matchMedia?.('(min-width: 1000px)')
@@ -63,7 +68,6 @@ export default function App() {
     if (!feed?.checkAfter) return
     let active = true
     let since = feed.checked_at
-    let timer
     const check = async () => {
       const reply = await getNewEvents(since).catch(() => null)
       if (!active) return
@@ -74,12 +78,12 @@ export default function App() {
         setWaiting((old) => [...old.filter((e) => !ids.includes(e.id)), ...reply.events])
         setToastOpen(true)
       }
-      if (!isDemo) timer = setTimeout(check, feed.checkAfter)
+      if (isDemo) stop()
     }
-    timer = setTimeout(check, feed.checkAfter)
+    const stop = poll(check, feed.checkAfter)
     return () => {
       active = false
-      clearTimeout(timer)
+      stop()
     }
   }, [feed])
 
@@ -122,9 +126,7 @@ export default function App() {
   if (id && !read.has(id) && events.some((e) => e.id === id)) setRead(new Set(read).add(id))
 
   // 관심 기업 소식은 일반 뉴스를 받지 못했어도 열린다. 공시를 확인할 수 없을 때는 목록의 안내가 보이게 열지 않는다.
-  const canOpen = view === 'watch'
-    ? watch.result && !watch.result.requestError && watch.result.analysis_status !== 'unavailable'
-    : feed
+  const canOpen = view === 'watch' ? watch.result?.items && watch.result.analysis_status !== 'unavailable' : feed
   const isOpen = Boolean(canOpen && id)
 
   // 상세를 열면 상세로, 닫으면 열었던 카드로 포커스를 옮긴다. 메뉴를 눌러 닫았으면 메뉴에 그대로 둔다.
@@ -178,7 +180,7 @@ export default function App() {
     const { id: shownId } = shownAt
 
     if (shownAt.view === 'watch') {
-      if (!watch.result) return null
+      if (!watch.result?.items) return null
       const card = watch.result.items.find((c) => c.event_id === shownId)
       if (card) {
         return (

@@ -1,5 +1,11 @@
+import { clockText } from '../lib/time'
 import BriefingCard from './BriefingCard'
 import Notice from './Notice'
+
+const FAILED = {
+  server: '서버에서 관심 기업 소식을 불러오지 못했어요.',
+  network: '서버에 연결할 수 없어요. 네트워크를 확인해 주세요.',
+}
 
 // 관심 기업 화면. picker는 고른 기업이 없을 때 보여줄 선택 버튼이다.
 export default function WatchPane({ watch, picker, selectedId, onHome, onOpen }) {
@@ -12,16 +18,17 @@ export default function WatchPane({ watch, picker, selectedId, onHome, onOpen })
     if (!watch.ready) return <Notice>기업 목록을 불러오고 있어요…</Notice>
     if (!companies.length) return <Notice actions={home}>아직 고를 수 있는 기업이 없어요.</Notice>
     if (!tickers) return picker
-    if (result?.requestError) {
-      const message = result.requestError === 'server'
-        ? '서버에서 관심 기업 소식을 불러오지 못했어요.'
-        : '서버에 연결할 수 없어요. 네트워크를 확인해 주세요.'
-      return <Notice actions={retry}>{message}</Notice>
-    }
+    // 마지막 조회가 실패했으면 실패 안내만 보여준다. 카드는 전에 받은 것이 그대로 남는다.
+    const failure = FAILED[result?.requestError]
+    const status = failure ? null : result?.analysis_status
     return (
       <>
         <p style={{ marginTop: 6 }}>고른 기업과 관련된 소식만 모았어요.</p>
-        {result?.items.map((card) => (
+        {result?.items && (
+          <p className="sm">{clockText(Date.parse(result.checked_at))} 기준 · 1분마다 다시 확인해요.</p>
+        )}
+        {failure && <Notice actions={retry}>{failure}</Notice>}
+        {result?.items?.map((card) => (
           <BriefingCard
             key={card.event_id}
             card={card}
@@ -31,13 +38,9 @@ export default function WatchPane({ watch, picker, selectedId, onHome, onOpen })
           />
         ))}
         {!result && <Notice>관련 소식을 불러오고 있어요…</Notice>}
-        {result?.analysis_status === 'partial' && (
-          <Notice actions={retry}>아직 확인 중인 소식이 있어요.</Notice>
-        )}
-        {result?.analysis_status === 'unavailable' && <Notice actions={retry}>지금은 공시를 확인할 수 없어요.</Notice>}
-        {result?.analysis_status === 'ready' && !result.items.length && (
-          <Notice actions={home}>확인된 소식이 아직 없어요.</Notice>
-        )}
+        {status === 'partial' && <Notice actions={retry}>아직 확인 중인 소식이 있어요.</Notice>}
+        {status === 'unavailable' && <Notice actions={retry}>지금은 공시를 확인할 수 없어요.</Notice>}
+        {status === 'ready' && !result.items.length && <Notice actions={home}>확인된 소식이 아직 없어요.</Notice>}
       </>
     )
   }
