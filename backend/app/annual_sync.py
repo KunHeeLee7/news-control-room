@@ -179,7 +179,7 @@ def apply_scan(home, folder, report, client, *, service=False, model=None):
         if remaining <= 0:
             raise Problem("round_budget")
         if model is None:
-            model = live_client()
+            model = live_client(service=True) if service else live_client()
         remaining -= 1
         return model.embed_batch(texts)
 

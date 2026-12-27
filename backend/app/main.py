@@ -190,7 +190,7 @@ def create_rngd_app() -> FastAPI:
     db = Database()
 
     def answer(data):
-        return RngdAnswerer(RngdClient(RngdSettings.load(), db=db))(data)
+        return RngdAnswerer(RngdClient(RngdSettings.load(), db=db, purpose="ask"))(data)
 
     return create_app(db, answerer=answer)
 

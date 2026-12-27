@@ -7,6 +7,7 @@ from .grounding import VERSION as SERVICE_VERSION
 from .match_jobs import _lock_for, _plan
 from .match_store import _write_match
 from .matches import judge
+from .rngd import RngdError
 
 
 def enqueue(db, event_id, revision, companies):
@@ -121,13 +122,23 @@ def run_pending(worker, keys, *, only_one=False):
             event = plan.event
             index_lost = False
 
+            blocked = False
+
+            def request(send, text):
+                nonlocal blocked
+                try:
+                    return send(text)
+                except RngdError as exc:
+                    blocked = exc.code in ("quota_exhausted", "run_budget")
+                    raise
+
             def lookup(*, company_id, event_at, snapshot=event):
                 nonlocal vector, index_lost, embed_failed
                 if embed_failed:
                     raise RuntimeError("Query embedding failed")
                 if vector is None:
                     embed_failed = True
-                    vector = worker.client.embed(f"{snapshot.title_ko} {snapshot.summary_ko}")
+                    vector = request(worker.client.embed, f"{snapshot.title_ko} {snapshot.summary_ko}")
                     embed_failed = False
                 try:
                     return worker.index.search(vector, company_id=company_id, event_at=event_at, limit=5)
@@ -140,8 +151,8 @@ def run_pending(worker, keys, *, only_one=False):
                     if pending(c, target) != expected:
                         raise RuntimeError("Obsolete judgment")
                 if worker.match_version == SERVICE_VERSION:
-                    return worker.client.generate_match(prompt)
-                return worker.client.generate(prompt)
+                    return request(worker.client.generate_match, prompt)
+                return request(worker.client.generate, prompt)
 
             codes = []
             fields = {}
@@ -158,6 +169,12 @@ def run_pending(worker, keys, *, only_one=False):
                 on_invalid_fields=explain,
                 prompt_version=worker.match_version,
             )
+            if blocked:
+                # No model verdict was obtained. Keep the remaining durable queue for the next window.
+                for eid, rev, cid in keys:
+                    if (eid, rev) == selected and cid not in states:
+                        states[cid] = "pending"
+                break
             if result.state in ("held", "failed"):
                 worker.diagnostics.append(
                     {

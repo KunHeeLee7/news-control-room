@@ -15,6 +15,7 @@ from chromadb.errors import ChromaError
 
 from .annual_setup import DIM, MODEL, live_client
 from .annual_sync import apply_scan
+from .budgets import allowances, remaining
 from .db import LIVE, Database, stamp, time_of
 from .fed_feed import FEED
 from .filing_index import FilingIndex, IndexUnavailable
@@ -61,10 +62,10 @@ def exclusive(db_path):
 class Meter(RngdClient):
     """Single-threaded model caller. Limit actual HTTP attempts, including format corrections."""
 
-    def __init__(self, settings, ledger, cap, transport=None):
+    def __init__(self, settings, ledger, cap, transport=None, *, purpose=None):
         if settings.max_retries or not 1 <= cap <= 5000:
             raise ValueError("Expected a bounded run without transport retries")
-        super().__init__(settings, db=ledger, transport=transport)
+        super().__init__(settings, db=ledger, transport=transport, purpose=purpose)
         self.cap = cap
         self.ids = []
 
@@ -79,12 +80,32 @@ class Meter(RngdClient):
         cfg = self.settings
         start, end = cfg.window(time_of())
         with self._db.transaction() as c:
-            used = c.execute(
-                """SELECT count(*) FROM model_calls WHERE quota_scope=?
-              AND started_at>=? AND started_at<?""",
-                (cfg.quota_scope, stamp(start), stamp(end)),
-            ).fetchone()[0]
-        return max(0, min(self.cap - len(self.ids), cfg.daily_limit - used))
+            left = remaining(c, cfg.quota_scope, stamp(start), stamp(end), cfg.daily_limit, self.purpose)
+        return min(self.cap - len(self.ids), left)
+
+    def snapshot(self):
+        cfg = self.settings
+        start, end = cfg.window(time_of())
+        with self._db.transaction() as c:
+            return {
+                "reset": stamp(end),
+                "daily": allowances(cfg.daily_limit),
+                "remaining": {
+                    key: remaining(c, cfg.quota_scope, stamp(start), stamp(end), cfg.daily_limit, key)
+                    for key in ("setup", "auto", "ask")
+                },
+                "run_remaining": self.cap - len(self.ids),
+            }
+
+    @contextmanager
+    def maintenance(self):
+        original = self.purpose
+        try:
+            if original is not None:
+                self.purpose = "setup"
+            yield
+        finally:
+            self.purpose = original
 
 
 def status(db):
@@ -214,17 +235,21 @@ def run(
     }
     offset = 0
     next_check = 0
+    window = None
     with feeds_factory(db, include_facts=True) as feeds:
         number = 0
         while rounds is None or number < rounds:
             number += 1
             maintenance = {}
-            due = time.monotonic() >= next_check
+            current = meter.settings.window(time_of())[0]
+            due = time.monotonic() >= next_check or current != window
+            window = current
             if due:
                 next_check = time.monotonic() + 21600
                 if contact:
                     try:
-                        maintenance["sec"] = sync_sec(db, meter, contact)
+                        with meter.maintenance():
+                            maintenance["sec"] = sync_sec(db, meter, contact)
                     except (
                         Problem,
                         ValueError,
@@ -240,11 +265,14 @@ def run(
                     maintenance["index"] = "unavailable"
                 elif due:
                     # Trial must never rebuild an index or spend any model budget on it.
-                    check = repair(
-                        index,
-                        None if trial else meter.embed_batch,
-                        budget=0 if trial else min(20, max(0, meter.room() - 11 - len(companies))),
-                    )
+                    with meter.maintenance():
+                        # Leave one news job in the process cap, not in the separate setup allowance.
+                        free = max(0, meter.cap - len(meter.ids) - 11 - len(companies))
+                        check = repair(
+                            index,
+                            None if trial else meter.embed_batch,
+                            budget=0 if trial else min(20, free, meter.room()),
+                        )
                     maintenance["index"] = check["status"]
                     maintenance["repair_calls"] = check["attempts"]
                     if trial and (check["status"] != "ready" or len(check["rows"]) != 10):
@@ -260,6 +288,8 @@ def run(
                     feed_timeout=None if trial else 3,
                 )
             offset += len(item["processed"])
+            if meter.purpose is not None:
+                item["budget"] = meter.snapshot()
             item["maintenance"] = maintenance
             item["number"] = number
             report["cycles"].append(item)
@@ -363,7 +393,7 @@ def main():
         if cap < 11 + len(companies):
             raise Problem("budget_too_small")
         print("Report", output, "maximum requests", cap, flush=True)
-        meter = Meter(live_client().settings, Database(LIVE), cap)
+        meter = Meter(live_client().settings, Database(LIVE), cap, purpose=None if args.live else "auto")
         report = run(
             db,
             meter,

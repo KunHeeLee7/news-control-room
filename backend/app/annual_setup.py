@@ -108,7 +108,7 @@ def check_embedding_config():
             raise Problem("unexpected_configuration")
 
 
-def live_client():
+def live_client(*, service=False):
     check_embedding_config()
     key = secret("RNGD project key: ")
     # Default only missing model fields. A partial config can still impose a smaller quota.
@@ -124,7 +124,9 @@ def live_client():
     )
     if (config.base_url, config.embedding_model, config.dimension) != (ENDPOINT, MODEL, DIM):
         raise Problem("unexpected_configuration")
-    return RngdClient(replace(config, max_retries=0), db=Database(LIVE))
+    return RngdClient(
+        replace(config, max_retries=0), db=Database(LIVE), purpose="setup" if service else None
+    )
 
 
 def build(index, groups, report, output, client_factory=live_client):
@@ -203,7 +205,8 @@ def main():
                     for key, parts in groups.items():
                         verify_one(index, parts, report["companies"][key])
                 else:
-                    build(index, groups, report, output)
+                    factory = (lambda: live_client(service=True)) if args.service else live_client
+                    build(index, groups, report, output, client_factory=factory)
                 report["index_rows"] = index.collection.count()
         if len(groups) == len(COMPANIES):
             report["status"] = "ok"

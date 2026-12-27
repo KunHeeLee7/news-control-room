@@ -57,7 +57,11 @@ def retry_failed(
 ) -> Recovery:
     """Retry only the selected failure, using the worker DB for both evidence and quota."""
     client = RngdClient(
-        replace(settings, max_retries=0), db=db, transport=transport, recovery_match_id=target.match_id
+        replace(settings, max_retries=0),
+        db=db,
+        transport=transport,
+        recovery_match_id=target.match_id,
+        purpose="auto" if match_version == SERVICE_VERSION else None,
     )
     return _retry(db, target, index, client, match_version)
 

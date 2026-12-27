@@ -151,7 +151,7 @@ def main():
         # Do not block on a keyboard prompt hours into an unattended poller.
         from .annual_setup import live_client
 
-        model = live_client()
+        model = live_client(service=True) if args.service else live_client()
     cycle = 0
     with httpx.Client(
         timeout=40, trust_env=False, headers={"User-Agent": f"NewsControlRoom student project {contact}"}

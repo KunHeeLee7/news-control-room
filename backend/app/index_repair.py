@@ -147,7 +147,7 @@ def main():
     def send(texts):
         nonlocal client
         if client is None:
-            client = live_client()
+            client = live_client(service=True) if args.service else live_client()
         return client.embed_batch(texts)
 
     try:

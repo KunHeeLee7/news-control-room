@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from . import snapshots
+from .budgets import remaining
 from .rules import title_matcher, topic_key
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -310,7 +311,11 @@ class Database:
     def mark_failure(self, article_id, expected_tries, error_code, retry_at=None, *, now=None):
         with self.transaction(True) as c:
             self._owned(c, article_id, expected_tries, stamp(now))
-            retry = stamp(retry_at) if retry_at and expected_tries < 3 else None
+            retry = (
+                stamp(retry_at)
+                if retry_at and (expected_tries < 3 or error_code == "quota_exhausted")
+                else None
+            )
             state = "pending" if retry else "failed"
             c.execute(
                 """UPDATE articles SET state=?,last_error=?,lease_until=NULL,next_try_at=?
@@ -810,30 +815,37 @@ class Database:
             return {"source": source, "label": label, "url": row["url"]}
 
     def reserve_call(
-        self, scope, start, end, limit, request, *, now=None, minimum_remaining=1, task_limit=None
+        self,
+        scope,
+        start,
+        end,
+        limit,
+        request,
+        *,
+        now=None,
+        minimum_remaining=1,
+        task_limit=None,
+        purpose=None,
     ):
         """One shared database per actual quota scope. Reserve before calling the model."""
         with self.transaction(True) as c:
             at = stamp(now)
             if not stamp(start) <= at < stamp(end):
                 raise ValueError("Invalid quota window")
-            used = c.execute(
-                """SELECT count(*) FROM model_calls WHERE quota_scope=?
-                              AND started_at>=? AND started_at<?""",
-                (scope, stamp(start), stamp(end)),
-            ).fetchone()[0]
+            room = remaining(c, scope, stamp(start), stamp(end), limit, purpose)
+            task = request["task"] if purpose is None else f"{purpose}:{request['task']}"
             if type(minimum_remaining) is not int or minimum_remaining < 1:
                 raise ValueError("Invalid minimum remaining calls")
-            if limit - used < minimum_remaining:
+            if room < minimum_remaining:
                 return None
             # Check and reserve under the same write lock. Even unfinished sends count.
             if task_limit is not None:
                 if type(task_limit) is not int or task_limit < 1:
                     raise ValueError("Invalid task limit")
                 prior = c.execute(
-                    """SELECT count(*) FROM model_calls WHERE quota_scope=? AND task=?
+                    """SELECT count(*) FROM model_calls WHERE quota_scope=? AND task IN (?,?)
                        AND started_at>=? AND started_at<?""",
-                    (scope, request["task"], stamp(start), stamp(end)),
+                    (scope, request["task"], task, stamp(start), stamp(end)),
                 ).fetchone()[0]
                 if prior >= task_limit:
                     return None
@@ -841,7 +853,7 @@ class Database:
             c.execute(
                 """INSERT INTO model_calls(request_id,quota_scope,article_id,model,task,started_at)
                 VALUES(?,?,?,?,?,?)""",
-                (request_id, scope, request.get("article_id"), request["model"], request["task"], at),
+                (request_id, scope, request.get("article_id"), request["model"], task, at),
             )
             return request_id
 

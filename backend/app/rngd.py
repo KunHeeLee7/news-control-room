@@ -124,11 +124,13 @@ class RngdClient:
         db: storage.Database | None = None,
         transport: httpx.BaseTransport | None = None,
         recovery_match_id: int | None = None,
+        purpose: str | None = None,
     ):
         if recovery_match_id is not None and (
             type(recovery_match_id) is not int or recovery_match_id < 1 or settings.max_retries
         ):
             raise ValueError("Recovery requires a match ID and disabled HTTP retries")
+        self.purpose = purpose
         self._recovery_match_id = recovery_match_id
         self._db = db
         self.settings = settings
@@ -172,6 +174,8 @@ class RngdClient:
             if task == "embed":
                 # One query starts one recovery. Leave room for generation, which reserves separately.
                 limits = {"minimum_remaining": 2, "task_limit": 2}
+        if self.purpose is not None:
+            limits["purpose"] = self.purpose
         # DB가 쓰기 잠금을 얻은 시각에도 같은 구간인지 검사한다.
         for _ in range(2):
             start, end = cfg.window(storage.time_of())
