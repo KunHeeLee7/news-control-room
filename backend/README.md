@@ -573,6 +573,33 @@ with TemporaryDirectory() as folder:
 
 현재는 SQLite와 파이썬 표준 라이브러리로 조회한다. 기존 기사 벡터 실험 모듈을 호출하지 않는다. 대량 누적 시 제목 비교 비용과 실제 사건 30건의 판별 정확도는 아직 측정하지 않았다.
 
+## 6.2 연준 공식 발표 수집
+
+[수집기](app/fed_feed.py) · [시험](tests/test_fed_feed.py) · [검증 결과](../docs/검증결과.md#62-연준-공식-발표-수집) · [오프라인 대조](../docs/audit62.py)
+
+`backend`에서 다음 두 방식 중 하나를 선택한다. 실행 한 번에 연준 통화정책 RSS 한 차례를 확인한다. 키와 NPU는 사용하지 않는다. 원문이 SQLite의 `pending`에 저장되면 이번 단계는 끝난다. 카드 발행과 주기적 실행은 6.5에서 연결한다.
+
+| 목적 | 명령 | 저장 위치 |
+|---|---|---|
+| 실수집 점검 | `uv run --frozen python -m app.fed_feed --check` | 매번 새 `data/check62/<UTC 실행 ID>/`에 테스트 DB, 받은 RSS·HTML, 결과 JSON |
+| 로컬 서비스 DB로 1회 수집 | `uv run --frozen python -m app.fed_feed --run` | `data/news.sqlite3`에 출처 등록과 기사 저장. 점검용 파일을 복사하지 않는다. |
+
+점검 성공 후 같은 PowerShell에서 아래 명령으로 결과를 확인한다. 이 명령은 가장 최근 점검이 실패했다면 중단한다. 이전 성공을 최신 결과로 표시하지 않는다.
+
+```powershell
+$check = Get-ChildItem -Directory .\data\check62 | Where-Object Name -Match '^\d{8}T\d{12}Z$' | Sort-Object Name -Descending | Select-Object -First 1
+uv run --frozen python ..\docs\audit62.py $check.FullName
+```
+
+### 수집 규칙
+
+- [연준 공식 목록](https://www.federalreserve.gov/feeds/feeds.htm)에서 [통화정책 RSS](https://www.federalreserve.gov/feeds/press_monetary.xml)만 사용한다. [연준 자료 이용 안내](https://www.federalreserve.gov/disclaimer.htm)에 따라 발행자와 링크를 보존한다. 별도 권리 표시 자료, 외부 링크, 사진·도표·PDF는 대상에서 제외한다. 본문은 공식 페이지의 발표 영역만 읽는다. 별도 첨부에만 담긴 수치나 회의록 전문은 확보하지 않는다.
+- 최초에는 피드에 남은 목록을 읽는다. 다음에는 공개 시각과 관계없이 모든 URL을 확인한다. 같은 시각의 서로 다른 발표, 늦게 추가된 과거 발표도 대상이다. 공개 시각을 UTC로 변환한다. 발행처, 제목, 발표 URL, 본문, 내용 해시, 저장 시각을 기록한다. 원문 자료를 실행 지시로 사용하지 않는다.
+- 같은 DB에서는 최소 15분 간격이다. 원문 요청 전 1초씩 쉰다. 둘 다 프로젝트 설정이다. 응답당 2,000,000바이트, 피드당 50개까지 수용하고 초과 시 오류로 남긴다. 운영 시 같은 DB에서 한 수집기만 실행한다. `--check`는 매번 새 DB를 만들므로 반복 예약에 쓰지 않는다.
+- `sources.cursor_value`는 확인한 최신 공개 시각과 최근 URL별 제목·시각 요약값, 본문 확인 시각을 담는다. 제목·시각이 바뀌면 다시 받고, 그대로인 URL은 피드에 남아 있는 동안 24시간 후 첫 조회에 본문을 다시 확인한다. 정상 빈 목록은 성공 처리하되 기존 위치를 유지한다.
+- 같은 URL에 달라진 제목·시각·본문이 발견되면 `<DB>.corrections/<내용 해시>.json`을 먼저 저장한다. 기존 기사는 유지하며 새 카드나 정정 확정으로 자동 발행하지 않는다. DB 저장 실패로 정정 파일만 남아도 재실행 시 동일 파일을 대조해 재사용한다. DB·공시 외에 이 폴더도 6.5-C 복원 대상으로 삼는다.
+- `ok`는 이번 회차 성공, `waiting`은 다음 요청 가능 시각 대기, `disabled`는 중지된 출처다. `error`이면 처리 위치를 유지하고 오류 코드와 다음 시각을 남긴다. 429 등에서 `Retry-After`가 길면 그 시각까지 기다린다. 네트워크·저장 장애 후 같은 DB로 재호출한다. 한 원문이라도 실패하면 해당 묶음을 저장하지 않는다. 피드 밖으로 밀려난 항목까지 복구했다는 의미는 없다.
+
 ## 6.1 사건 분류 적용 범위
 
 [원본과의 대조](../docs/검증결과.md#61-사건-분류-대조) · [독립 시험](tests/test_event_integration.py) · [작업자](app/pipeline.py)
@@ -580,7 +607,7 @@ with TemporaryDirectory() as folder:
 - 분류 응답의 지표·기간은 문자열이어야 한다. 이름이 불명확한 물가 등은 기존처럼 지표 없이 비교한다. 후보 비교에서 신규는 정수 0, 중복·후속은 목록 안의 정수 번호만 받는다. 유효하지 않으면 형식을 한 번 더 묻는다. 두 번 실패하면 카드 저장 없이 작업자 재시도 규칙을 따른다.
 - 공식 출처에 서버가 `SourceScope(country="US", institution="BEA")`를 설정하고 제목이 `GDP (Second Estimate), 3rd Quarter 2026`처럼 단계와 분기를 명시해야 GDP 단계 규칙을 사용한다. 정규화한 국가·기관, 지표, 대상 분기가 일치해야 한다. 지원 제목은 [GDP_TITLE](app/classify.py)에 한정된다.
 - 기존 공식 카드와 새 발표에서 단계를 모두 확인한 경우, 더 늦은 단계이고 공개 시각이 이전보다 빠르지 않으면 수치가 같아도 후속으로 판단한다. 이전 단계나 늦게 도착한 과거 발표는 링크만 추가한다. 공식 후속의 본문 600자 조건도 그대로 적용한다. 같은 단계에서 수정치가 나왔거나 단계가 불명확하면 기존 후보 비교를 사용한다.
-- 기존 DB의 `release_stage`와 `event_updates.change_ko`를 사용한다. 이전 카드의 단계를 임의로 채우지 않는다. 별도 DB 이전은 없다. 실제 출처 연결과 제목 형식 확인은 6.2에서 진행한다.
+- 기존 DB의 `release_stage`와 `event_updates.change_ko`를 사용한다. 이전 카드의 단계를 임의로 채우지 않는다. 별도 DB 이전은 없다. 연준과 별개로 BEA 출처를 등록할 때 실제 제목 형식을 확인한다.
 
 ## 5.4-A 사건 이름표와 동시 저장
 
