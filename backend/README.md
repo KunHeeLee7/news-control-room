@@ -573,6 +573,38 @@ with TemporaryDirectory() as folder:
 
 현재는 SQLite와 파이썬 표준 라이브러리로 조회한다. 기존 기사 벡터 실험 모듈을 호출하지 않는다. 대량 누적 시 제목 비교 비용과 실제 사건 30건의 판별 정확도는 아직 측정하지 않았다.
 
+## 6.3 실제 기업 10개 공시 준비
+
+[실측과 한계](../docs/검증결과.md#63-최신-유효-공시와-색인) · [수집](app/sec_annual.py) · [본문](app/annual_parts.py) · [구축 명령](app/annual_setup.py) · [회귀 시험](tests/test_annual_setup.py) · [독립 검산](../docs/audit63.py)
+
+**첫 실행** · backend에서 다음 두 방식 중 하나만 고른다. 각자 사용할 SEC 연락처와 RNGD 프로젝트 키가 필요하다. 입력은 터미널에서만 하며 화면에 표시되지 않는다. SEC 제출 목록과 원문을 먼저 확인한 다음 예상 호출 상한을 출력한다. 키 입력 전에 중단할 수 있다.
+
+| 목적 | 명령 |
+|---|---|
+| 별도 DB에서 공시 수집부터 검색까지 | `uv run --frozen python -m app.annual_setup --run` |
+| 서비스 DB에 기업·공시·색인 준비 | `uv run --frozen python -m app.annual_setup --run --service` |
+| 서비스 공시와 색인 재검사, 외부 요청 없음 | `uv run --frozen python -m app.annual_setup --verify --service` |
+
+실험 자료는 `data/check63/`, 서비스 원문과 보고서는 `data/annual/`에 저장한다. 서비스 SQLite는 `data/news.sqlite3`, 색인은 기본 경로에서 `news.knowledge.chroma`다. Windows 비 ASCII 경로는 기존 대체 경로 규칙을 따른다. 실험도 실호출 장부는 서비스 SQLite에 기록한다. 키를 공유하는 여러 PC의 사용량까지 자동 합산하지 않는다. 같은 색인에 두 작업을 동시에 실행하지 않는다.
+
+### 단계별 재현
+
+아래는 실험 DB에 대한 한 번의 실행 순서다. 이미 `--run`을 했다면 검증 단계만 실행한다. 원문과 색인이 그대로면 `--verify`로 확인한다. `--index`는 누락 문단만 임베딩하지만 검색 질문을 다시 보낸다.
+
+```powershell
+uv run --frozen python -m app.sec_annual --fetch
+uv run --frozen python -m app.annual_setup --prepare
+uv run --frozen python -m app.annual_setup --index
+uv run --frozen python -m app.annual_setup --verify
+```
+
+1. SEC 식별용 이메일은 SEC로만 전송한다. 회사별 최근 제출 목록에서 10-K 후보를 접수 시각 역순으로 최대 3개 확인한다. 일수 제한은 없고 별도 과거 목록 파일까지 탐색하지 않는다. 1초 간격으로 최대 40회 요청하며 403·429·503은 남은 요청을 중단한다. 링크를 따라 외부 사이트로 이동하지 않는다.
+2. 10-K/A가 있으면 검토한 원본·정정본 번호 조합만 허용한다. 나머지는 후보 보류 사유를 남긴다. 목록·CIK·티커·본문 식별자·사업과 위험 경계·내용 해시를 확인한다. 접수 시각은 공개 시각의 대체값이다. `--prepare`와 `--verify`는 저장한 원문을 다시 등록하므로 읽기 전용 명령은 아니다.
+3. Qwen3-Embedding-8B 4,096차원, 한 묶음 16개, 전송 재시도 0회다. 호출 예산은 문서별 남은 문단 묶음 수와 기업별 질문 1회다. 실행당 200회를 초과할 것으로 예상되면 중단하는 프로젝트 내부 제한이 있다. 한도·통신 문제로 중단되면 원인을 해소한 뒤 동일 폴더의 `--index`로 이어간다. 서비스 실행이었다면 `--service`도 붙인다.
+4. `report-*.json`의 상태, 실패 사유, 기업별 문단 수와 검색 결과를 확인한다. 최초 빈 실험 DB에서 실행한 색인 보고서와 직후 재검증 보고서를 순서대로 지정하면 `uv run --frozen python ../docs/audit63.py <색인보고서> <재검증보고서>`로 원문·식별자·호출 수를 교차 검사할 수 있다. 같은 시간에 다른 모델 요청이 있거나 초기 DB가 비어 있지 않으면 이 검산은 실패할 수 있다.
+
+원문과 키는 Git에 넣지 않는다. 공시 준비는 별도 실행 명령이다. 서버 시작과 함께 실행하거나 이후 정정을 계속 추적하는 연결은 아직 없다. 이 단계만 실행해도 실제 뉴스가 자동으로 들어오지는 않는다.
+
 ## 6.2-B 보조 피드와 공급량 조사
 
 [측정값과 이용 조건](../docs/검증결과.md#62-b-공급량과-이용-조건) · [처리 흐름](../docs/로직흐름도.md) · [조사 코드](app/supply_audit.py) · [기간 검산](../docs/audit62b.py)
