@@ -316,8 +316,13 @@ class Database:
         """Return up to five current cards, with no model calls or vector search."""
         with self.transaction() as c:
             return self._rank_candidates(
-                c, title, stamp(), country=country, institution=institution,
-                indicator=indicator, period_key=period_key,
+                c,
+                title,
+                stamp(),
+                country=country,
+                institution=institution,
+                indicator=indicator,
+                period_key=period_key,
             )
 
     @staticmethod
@@ -389,7 +394,7 @@ class Database:
     def _compare(c, params):
         c.create_function("topic", 1, topic_key, deterministic=True)
         columns = """SELECT id AS event_id, revision, title_ko, summary_ko, published_at,
-                     indicator, period_key, country, institution,
+                     indicator, period_key, country, institution, release_stage,
                      EXISTS(SELECT 1 FROM event_updates u WHERE u.event_id=events.id) AS has_official"""
         scope = """ FROM events WHERE topic(country) IS topic(:country)
                     AND topic(institution) IS topic(:institution) """

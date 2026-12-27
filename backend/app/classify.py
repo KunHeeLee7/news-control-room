@@ -8,8 +8,9 @@
 import re
 from dataclasses import dataclass, field
 
-from .db import StaleCandidate
+from .db import StaleCandidate, time_of
 from .rngd import RngdError
+from .rules import topic_key
 
 INDICATORS = (
     "PCE물가", "CPI물가", "GDP", "고용", "실업수당", "금리결정", "무역수지", "소매판매", "주택착공",
@@ -113,13 +114,14 @@ def _stated(period, text, published_at):
 def _read_label(raw, text, published_at):
     if type(raw["us_economy"]) is not bool or raw["type"] not in KINDS:
         raise ValueError("Unexpected label")
+    if not isinstance(raw["topic"], str) or not isinstance(raw["period"], str):
+        raise TypeError("Expected text label fields")
     # "물가"처럼 어느 지표인지 모르는 이름은 비워 둔다. 이름으로 쓰면 CPI물가 카드와 나뉜다.
     indicator = raw["topic"] if raw["topic"] in INDICATORS else None
     period = raw["period"]
     known = (
         indicator
         and indicator not in NO_PERIOD
-        and isinstance(period, str)
         and PERIOD.fullmatch(period)
         and _stated(period, text, published_at)
     )
@@ -163,17 +165,41 @@ def judge_candidates(client, article, cards):
 
     def read(raw):
         number, relation = raw["event"], raw["relation"]
-        if relation == "신규":
+        if relation == "신규" and type(number) is int and number == 0:
             return None, relation
-        if (
-            relation not in ("중복", "후속")
-            or type(number) is not int
-            or not 0 < number <= len(cards)
-        ):
+        if relation not in ("중복", "후속") or type(number) is not int or not 0 < number <= len(cards):
             raise ValueError("Unexpected match")
         return cards[number - 1], relation
 
     return _ask(client, SAME, text + (article["body"] or "")[:700], read, 200)
+
+
+# Only the official headline can establish a numbered release. A quarter number
+# alone (e.g. "3rd Quarter") must never be read as the estimate number.
+GDP_STAGES = {"advance": 1, "second": 2, "third": 3}
+GDP_TITLE = re.compile(
+    r"^(?:GDP|Gross Domestic Product)\s*\((advance|second|third) estimate\),?\s+"
+    r"(first|second|third|fourth|1st|2nd|3rd|4th) quarter (20[0-9]{2})$",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def _gdp_stage(article, label):
+    if (
+        article["kind"] != "official"
+        or label.indicator != "GDP"
+        or topic_key(article.get("country")) != "us"
+        or topic_key(article.get("institution")) != "bea"
+    ):
+        return None
+    title = GDP_TITLE.fullmatch(" ".join(article["title"].split()))
+    if not title:
+        return None
+    stage, quarter, year = title.groups()
+    number = next(i for i, names in enumerate(QUARTERS, 1) if re.fullmatch(names, quarter.lower()))
+    if label.period_key == f"{year}-Q{number}":
+        return stage.lower()
+    return None
 
 
 def match_event(db, client, article, label):
@@ -187,7 +213,16 @@ def match_event(db, client, article, label):
         institution=article.get("institution"),
     )
     same = bool(cards) and bool(cards[0]["same_topic"])
-    if same and not (official and cards[0]["has_official"]):
+    stage = _gdp_stage(article, label) if same else None
+    previous = cards[0]["release_stage"] if stage else None
+    if stage and previous in GDP_STAGES and previous != stage and cards[0]["has_official"]:
+        # Preserve corrections within the same stage for the model. Earlier releases
+        # and late arrivals cannot replace a more recent official card.
+        newer = GDP_STAGES[stage] > GDP_STAGES[previous] and time_of(article["published_at"]) >= time_of(
+            cards[0]["published_at"]
+        )
+        found, relation, how = cards[0], "후속" if newer else "중복", "stage"
+    elif same and not (official and cards[0]["has_official"]):
         found, relation, how = cards[0], "후속" if official else "중복", "label"
     elif cards:
         found, relation = judge_candidates(client, article, cards)
@@ -218,10 +253,14 @@ def apply_classified(db, client, article, label, card_for, *, now=None, model=No
         match = match_event(db, client, article, label)
         card = {} if match.action == "attach" else dict(card_for(match))
         card.update(indicator=label.indicator, period_key=label.period_key)
+        stage = _gdp_stage(article, label)
+        if label.indicator == "GDP":
+            card["release_stage"] = stage
         decision = {
             "action": match.action,
             "relation": match.relation,
             "target_event_id": match.event_id,
+            "change_ko": f"GDP {GDP_STAGES[stage]}차 추정" if stage else None,
             "model": model,
             "prompt_version": prompt_version,
             "card": card,
