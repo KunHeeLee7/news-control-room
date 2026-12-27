@@ -20,6 +20,18 @@ from . import db as storage
 ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 
 
+def project_key(*, required=True):
+    """Use the server key for interactive experiments too. Never prompt in automated checks."""
+    try:
+        values = dotenv_values(ENV_FILE, interpolate=False, encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        raise RngdError("unreadable_config") from None
+    key = (os.environ.get("RNGD_API_KEY", values.get("RNGD_API_KEY")) or "").strip()
+    if not key and required:
+        raise RngdError("missing_RNGD_API_KEY")
+    return key
+
+
 class RngdError(Exception):
     """원격 응답 본문이나 요청 헤더를 포함하지 않는 오류."""
 

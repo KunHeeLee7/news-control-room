@@ -19,10 +19,10 @@ from .budgets import allowances, remaining
 from .db import LIVE, Database, stamp, time_of
 from .fed_feed import FEED
 from .filing_index import FilingIndex, IndexUnavailable
-from .grounding import VERSION as SERVICE_VERSION
 from .index_repair import repair
 from .match_recovery import failed_targets, retry_failed
 from .pipeline import NewsWorker, SourceScope
+from .quality import VERSION as SERVICE_VERSION
 from .rngd import RngdClient, RngdError
 from .sec_annual import Problem, record, secret
 from .sec_watch import scan

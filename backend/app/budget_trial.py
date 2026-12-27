@@ -105,14 +105,14 @@ def questions(db, meter, report):
             history.append({"question": question, "answer": row["answer"]})
 
 
-def experiment(db, auto, ask, report, path):
+def experiment(db, auto, ask, report, path, *, version=VERSION):
     require(auto.cap == AUTO_CAP and ask.cap == 2 and not auto.ids and not ask.ids)
     report.update(
         start=stamp(),
         automatic=auto.ids,
         questions=ask.ids,
         rounds=[],
-        version=VERSION,
+        version=version,
         diagnostics=[],
         generation=auto.settings.model,
         embedding=auto.settings.embedding_model,
@@ -121,7 +121,7 @@ def experiment(db, auto, ask, report, path):
     try:
         with open_copy(db) as index:
             worker = NewsWorker(
-                db, auto.settings, company_ids=COMPANIES, index=index, match_version=VERSION
+                db, auto.settings, company_ids=COMPANIES, index=index, match_version=version
             )
             worker.client = auto
             report["diagnostics"] = worker.diagnostics
@@ -131,8 +131,10 @@ def experiment(db, auto, ask, report, path):
                     eid = c.execute("SELECT event_id FROM articles WHERE id=?", (aid,)).fetchone()[0]
                 seen = {}
 
-                def capture(vector, *, company_id, event_at, limit, cache=seen):
-                    hits = tuple(search(vector, company_id=company_id, event_at=event_at, limit=limit))
+                def capture(vector, *, company_id, event_at, limit, cache=seen, **options):
+                    hits = tuple(
+                        search(vector, company_id=company_id, event_at=event_at, limit=limit, **options)
+                    )
                     require(
                         len(hits) == 5
                         and all(

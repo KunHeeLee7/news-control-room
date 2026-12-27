@@ -203,7 +203,7 @@ class FilingIndex:
             return versions_at(c, company_id, at)
 
     def search(
-        self, vector: Sequence[float], *, company_id: str, event_at: str, limit: int = 5
+        self, vector: Sequence[float], *, company_id: str, event_at: str, limit: int = 5, rank_for=None
     ) -> list[Paragraph]:
         """Return API B candidates, never a relevance verdict. A missing index is not a negative match."""
         if (
@@ -253,4 +253,10 @@ class FilingIndex:
             hits.append(part)
         if len(hits) != min(limit, len(ids)) or self._versions(company_id, at) != versions:
             raise IndexUnavailable("Filing index incomplete or changed during search")
+        if rank_for is not None:
+            from .quality import rank
+
+            if rank_for.company_id != company_id or time_of(rank_for.published_at) != at:
+                raise IndexUnavailable("Mismatched query context")
+            return rank(rank_for, hits, list(eligible.values()), limit)
         return hits

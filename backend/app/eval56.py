@@ -5,12 +5,9 @@ import hashlib
 import json
 import re
 import sqlite3
-import sys
-import warnings
 from contextlib import closing
 from dataclasses import asdict
 from datetime import UTC, datetime
-from getpass import GetPassWarning, getpass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -348,11 +345,8 @@ def main():
                 if not live:
                     print("Pilot preflight only. No official evaluation. No model calls.")
                     return 0
-                require(sys.stdin.isatty(), "terminal_required")
                 print(f"Synthetic only. Up to {client_type.limit} calls. No official score.", flush=True)
-                with warnings.catch_warnings():
-                    warnings.simplefilter("error", GetPassWarning)
-                    cfg = live55.config(getpass("RNGD project key: "))
+                cfg = live55.config(rngd.project_key())
                 client = client_type(cfg, Database(ledger))
                 if comparing:
                     compare56.exercise(index, client, parts, pilot, report, checkpoint)
@@ -363,7 +357,6 @@ def main():
         TypeError,
         OSError,
         EOFError,
-        GetPassWarning,
         RuntimeError,
         LookupError,
         sqlite3.Error,

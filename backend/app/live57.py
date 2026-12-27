@@ -6,11 +6,8 @@ import hashlib
 import json
 import socket
 import sqlite3
-import sys
-import warnings
 from contextlib import closing
 from datetime import UTC, datetime
-from getpass import GetPassWarning, getpass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -162,7 +159,6 @@ def run(base, live, report, path):
             if not live:
                 return
             require((SITE / "index.html").is_file(), "missing_build")
-            require(sys.stdin.isatty(), "interactive_terminal_required")
             with socket.socket() as sock:
                 sock.bind((HOST, PORT))
             print("Fetching GovInfo FR 2023-23055...", flush=True)
@@ -173,9 +169,7 @@ def run(base, live, report, path):
                     (article["title"] + "\n" + article["body"]).encode()
                 ).hexdigest(),
             )
-            with warnings.catch_warnings():
-                warnings.simplefilter("error", GetPassWarning)
-                cfg = trial.config(getpass("RNGD project key: "))
+            cfg = trial.config(rngd.project_key())
             client = trial.MeasuredClient(cfg, Database(data / "news.sqlite3"))
             start = monotonic()
             try:
@@ -229,7 +223,6 @@ def main():
         sqlite3.Error,
         ChromaError,
         httpx.HTTPError,
-        GetPassWarning,
     ) as exc:
         # Never print keys, request bodies or arbitrary exception messages.
         report["error"] = str(exc) if isinstance(exc, trial.CheckFailed) else type(exc).__name__

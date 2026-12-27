@@ -4,12 +4,9 @@ import argparse
 import json
 import math
 import sqlite3
-import sys
-import warnings
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from getpass import GetPassWarning, getpass
 from time import monotonic
 
 from chromadb.errors import ChromaError
@@ -215,15 +212,7 @@ def suite(open_index, parts, client, report):
 
 
 def live_client():
-    try:
-        settings = RngdSettings.load()
-    except RngdError as exc:
-        if exc.code != "missing_RNGD_API_KEY" or not sys.stdin.isatty():
-            raise
-        # No key in the command line, env file or permanent environment.
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", GetPassWarning)
-            settings = RngdSettings.load(api_key=getpass("RNGD project key: "))
+    settings = RngdSettings.load()
     if (settings.base_url, settings.model, settings.embedding_model, settings.dimension) != (
         "https://endpoint.access.furiosa.dev/v1",
         GENERATOR,
@@ -280,7 +269,6 @@ def main():
         sqlite3.Error,
         ChromaError,
         EOFError,
-        GetPassWarning,
     ) as exc:
         # SDK exceptions may contain prompts or authorization headers.
         report["error"] = exc.code if isinstance(exc, RngdError) else type(exc).__name__

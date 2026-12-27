@@ -6,10 +6,12 @@ from typing import TYPE_CHECKING, Literal
 import httpx
 
 from .db import Database
-from .grounding import VERSION as SERVICE_VERSION
+from .grounding import VERSION as PREVIOUS
 from .match_jobs import Key, _lock_for, _plan
 from .match_store import _write_match
 from .matches import PROMPT_VERSION, Relation, judge
+from .quality import VERSION as SERVICE_VERSION
+from .quality import enrich
 from .rngd import RngdClient, RngdError, RngdSettings
 
 if TYPE_CHECKING:
@@ -85,7 +87,7 @@ def _retry(db, target, index, client, match_version):
         if not plan.versions:
             return Recovery("failed")
 
-        event = plan.event
+        event = enrich(db, plan.event) if match_version == SERVICE_VERSION else plan.event
         limited = False
 
         def lookup(*, company_id, event_at):
@@ -95,7 +97,13 @@ def _retry(db, target, index, client, match_version):
             except RngdError as exc:
                 limited = exc.code == "quota_exhausted"
                 raise
-            return index.search(vector, company_id=company_id, event_at=event_at, limit=5)
+            return index.search(
+                vector,
+                company_id=company_id,
+                event_at=event_at,
+                limit=5,
+                **({"rank_for": event} if match_version == SERVICE_VERSION else {}),
+            )
 
         def generate(prompt):
             nonlocal limited
@@ -104,7 +112,7 @@ def _retry(db, target, index, client, match_version):
                 if _plan(c, key, True, failed_at=token) != plan:
                     raise RuntimeError("Obsolete recovery")
             try:
-                if match_version == SERVICE_VERSION:
+                if match_version in (PREVIOUS, SERVICE_VERSION):
                     return client.generate_match(prompt)
                 return client.generate(prompt)
             except RngdError as exc:

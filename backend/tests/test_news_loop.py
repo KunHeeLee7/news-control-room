@@ -272,10 +272,10 @@ def test_quota_config_without_dimension(monkeypatch, tmp_path):
     monkeypatch.setattr(rngd, "ENV_FILE", tmp_path / "absent")
     monkeypatch.setattr(annual_setup, "ENV_FILE", tmp_path / "absent")
     monkeypatch.setattr(annual_setup, "LIVE", tmp_path / "ledger.db")
-    monkeypatch.setattr(annual_setup, "secret", lambda _: CFG.api_key)
     for k in list(loop.os.environ):
         if k.startswith("RNGD_"):
             monkeypatch.delenv(k)
+    monkeypatch.setenv("RNGD_API_KEY", CFG.api_key)
     monkeypatch.setenv("RNGD_DAILY_LIMIT", "0")
     monkeypatch.setenv("RNGD_QUOTA_SCOPE", "shared")
     monkeypatch.setenv("RNGD_RESET_UTC", "10:30")

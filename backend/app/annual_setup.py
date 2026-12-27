@@ -15,7 +15,7 @@ from dotenv import dotenv_values
 from .annual_parts import extract, register
 from .db import LIVE, Database, stamp, time_of
 from .filing_index import FilingIndex, _id
-from .rngd import ENV_FILE, RngdClient, RngdError, RngdSettings
+from .rngd import ENV_FILE, RngdClient, RngdError, RngdSettings, project_key
 from .rngd_experiment import DIM, GENERATOR, MODEL, timer
 from .sec_annual import COMPANIES, HOME, Problem, capture, record, secret
 
@@ -110,7 +110,7 @@ def check_embedding_config():
 
 def live_client(*, service=False):
     check_embedding_config()
-    key = secret("RNGD project key: ")
+    key = project_key()
     # Default only missing model fields. A partial config can still impose a smaller quota.
     config = RngdSettings.load(
         api_key=key,

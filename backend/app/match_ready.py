@@ -3,10 +3,12 @@
 from .company_knowledge import load_version
 from .db import time_of
 from .filing_index import IndexUnavailable
-from .grounding import VERSION as SERVICE_VERSION
+from .grounding import VERSION as PREVIOUS
 from .match_jobs import _lock_for, _plan
 from .match_store import _write_match
 from .matches import judge
+from .quality import VERSION as SERVICE_VERSION
+from .quality import enrich
 from .rngd import RngdError
 
 
@@ -119,7 +121,7 @@ def run_pending(worker, keys, *, only_one=False):
                     states[company] = "pending"
                 continue
             selected = key[:2]
-            event = plan.event
+            event = enrich(db, plan.event) if worker.match_version == SERVICE_VERSION else plan.event
             index_lost = False
 
             blocked = False
@@ -141,7 +143,13 @@ def run_pending(worker, keys, *, only_one=False):
                     vector = request(worker.client.embed, f"{snapshot.title_ko} {snapshot.summary_ko}")
                     embed_failed = False
                 try:
-                    return worker.index.search(vector, company_id=company_id, event_at=event_at, limit=5)
+                    return worker.index.search(
+                        vector,
+                        company_id=company_id,
+                        event_at=event_at,
+                        limit=5,
+                        **({"rank_for": snapshot} if worker.match_version == SERVICE_VERSION else {}),
+                    )
                 except IndexUnavailable:
                     index_lost = True
                     raise
@@ -150,7 +158,7 @@ def run_pending(worker, keys, *, only_one=False):
                 with db.transaction() as c:
                     if pending(c, target) != expected:
                         raise RuntimeError("Obsolete judgment")
-                if worker.match_version == SERVICE_VERSION:
+                if worker.match_version in (PREVIOUS, SERVICE_VERSION):
                     return request(worker.client.generate_match, prompt)
                 return request(worker.client.generate, prompt)
 

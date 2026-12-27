@@ -33,11 +33,12 @@ class VisibleMatch:
         return self.paragraphs[0]
 
 
-def _mention(body, name):
+def _mention(body, name, *, position=0):
     """One contiguous passage from the linked official revision. No inference by name."""
     if not body or not name:
         return None
-    m = re.search(r"(?<![A-Za-z0-9])" + re.escape(name) + r"(?![A-Za-z0-9])", body, re.IGNORECASE)
+    pattern = re.compile(r"(?<![A-Za-z0-9])" + re.escape(name) + r"(?![A-Za-z0-9])", re.IGNORECASE)
+    m = pattern.search(body, position)
     if not m:
         return None
     start = max(body.rfind("\n", 0, m.start()) + 1, m.start() - 300)

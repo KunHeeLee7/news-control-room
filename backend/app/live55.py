@@ -7,12 +7,9 @@ import json
 import re
 import shutil
 import sqlite3
-import sys
-import warnings
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime
-from getpass import GetPassWarning, getpass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -22,7 +19,7 @@ from chromadb.errors import ChromaError
 from fastapi.testclient import TestClient
 
 from . import company_knowledge as ck
-from . import matches, rngd_answer
+from . import matches, rngd, rngd_answer
 from .briefing_demo import register
 from .db import LIVE, Database, stamp, time_of
 from .filing_index import FilingIndex
@@ -314,10 +311,7 @@ def run(folder, live, report):
                 (article["title"] + "\n" + article["body"]).encode()
             ).hexdigest(),
         )
-        require(sys.stdin.isatty(), "interactive_terminal_required")
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", GetPassWarning)
-            cfg = config(getpass("RNGD project key: "))
+        cfg = config(rngd.project_key())
         client = MeasuredClient(cfg, Database(LIVE))
         started = monotonic()
         try:
@@ -361,7 +355,6 @@ def main():
         RngdError,
         OSError,
         EOFError,
-        GetPassWarning,
         sqlite3.Error,
         ChromaError,
         httpx.HTTPError,

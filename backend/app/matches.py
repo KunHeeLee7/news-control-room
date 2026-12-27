@@ -18,7 +18,7 @@ from pydantic import (
     model_validator,
 )
 
-from . import grounding
+from . import grounding, quality
 from .company_knowledge import Paragraph
 from .db import time_of
 from .rngd import RngdError
@@ -142,6 +142,8 @@ PROMPT_VERSION = 7
 
 
 def _prompt(event: MatchInput, parts: tuple[Paragraph, ...], version: int = PROMPT_VERSION) -> str:
+    if version == quality.VERSION:
+        return quality.prompt(event, parts)
     if version == grounding.VERSION:
         return grounding.prompt(event, parts)
     if version not in (6, 7):
@@ -231,7 +233,7 @@ def _check_candidates(event: MatchInput, parts: tuple[Paragraph, ...], at) -> bo
     return True
 
 
-def _invalid_fields(values: dict, count: int, *, detailed=False) -> dict:
+def _invalid_fields(values: dict, count: int, *, detailed=False, classify_prose=False) -> dict:
     """Diagnostic only. Keep known labels and in-range numbers, never rejected prose."""
     info = {}
     label = values.get("relation")
@@ -272,6 +274,17 @@ def _invalid_fields(values: dict, count: int, *, detailed=False) -> dict:
                     re.IGNORECASE,
                 ):
                     code = "reference_or_link"
+                elif classify_prose:
+                    if re.search(r"[/\\]", text):
+                        code = "slash"
+                    elif re.search(r"[\u3400-\u9fff]", text):
+                        code = "han_character"
+                    elif re.search(r"[<>*_#{}\[\]]", text):
+                        code = "markup"
+                    elif re.search(r"[\x00-\x1f\x7f]", text):
+                        code = "control"
+                    else:
+                        code = "other_prose"
                 else:
                     code = "invalid_prose"
         info[key] = code
@@ -357,7 +370,7 @@ def judge(
         return reject("invalid_json")
     except (ValueError, RecursionError):
         return reject("duplicate_field_or_json_limit")
-    schema = _GroundedReply if prompt_version == grounding.VERSION else _Reply
+    schema = _GroundedReply if prompt_version in (grounding.VERSION, quality.VERSION) else _Reply
     try:
         reply = schema.model_validate(values)
     except ValidationError as exc:
@@ -368,7 +381,9 @@ def judge(
                 _invalid_fields(
                     values,
                     len(parts),
-                    detailed=detailed_diagnostics or prompt_version == grounding.VERSION,
+                    detailed=detailed_diagnostics
+                    or prompt_version in (grounding.VERSION, quality.VERSION),
+                    classify_prose=prompt_version == quality.VERSION,
                 )
             )
         return reject(f"invalid_{field}")
@@ -387,6 +402,12 @@ def judge(
         return hold("unnamed_party")
     if isinstance(reply, _GroundedReply) and reply.relation == "indirect":
         issue = grounding.unsupported(reply, event, parts[numbers[0] - 1])
+        if issue:
+            return hold(issue)
+    if prompt_version == quality.VERSION and numbers:
+        if len(numbers) != 1:
+            return hold("ambiguous_primary")
+        issue = quality.issue(reply, event, parts[numbers[0] - 1])
         if issue:
             return hold(issue)
     pairs = tuple(

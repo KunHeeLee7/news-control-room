@@ -60,7 +60,7 @@ def decisions(db):
         return [list(x) for x in rows]
 
 
-def control(db, meter):
+def control(db, meter, *, version=VERSION):
     with db.transaction() as c:
         doc = c.execute("SELECT doc_id FROM company_documents WHERE company_id='nvda'").fetchone()[0]
         eid = c.execute("SELECT event_id FROM articles WHERE id=1").fetchone()[0]
@@ -81,7 +81,7 @@ def control(db, meter):
         example,
         lookup=lambda **_: [lead],
         generate=meter.generate_match,
-        prompt_version=VERSION,
+        prompt_version=version,
         on_hold=reasons.append,
         on_rejection=reasons.append,
     )
