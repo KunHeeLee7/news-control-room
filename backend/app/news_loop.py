@@ -125,7 +125,7 @@ def cycle(db, feeds, meter, index, companies, *, jobs, offset=0, now=None, feed_
         raise ValueError("Expected 1..50 jobs and selected companies")
     started = stamp()
     start = len(meter.ids)
-    futures = feeds.submit(now=now)
+    futures = feeds.submit(now=now) if feeds is not None else {}
     # In service mode one slow origin cannot hold the other queues between rounds.
     # The collector retains each busy future and persists its own completion/cooldown.
     wait(futures.values(), timeout=feed_timeout)
@@ -211,6 +211,21 @@ def available_index(db):
         yield index
 
 
+def ready_backlog(db, now=None):
+    """Only rows claimable now justify another immediate batch."""
+    at = stamp(now)
+    with db.transaction() as c:
+        return (
+            c.execute(
+                """SELECT 1 FROM articles WHERE published_at<=? AND (
+            (state='pending' AND (next_try_at IS NULL OR next_try_at<=?))
+            OR (state='processing' AND lease_until<=?)) LIMIT 1""",
+                (at, at, at),
+            ).fetchone()
+            is not None
+        )
+
+
 def run(
     db,
     meter,
@@ -235,6 +250,7 @@ def run(
     }
     offset = 0
     next_check = 0
+    next_poll = 0
     window = None
     with feeds_factory(db, include_facts=True) as feeds:
         number = 0
@@ -260,7 +276,7 @@ def run(
                         IndexUnavailable,
                     ) as exc:
                         maintenance["sec_error"] = type(exc).__name__
-            with available_index(db) as index:
+            with db.batch_connection(), available_index(db) as index:
                 if index is None:
                     maintenance["index"] = "unavailable"
                 elif due:
@@ -277,9 +293,10 @@ def run(
                     maintenance["repair_calls"] = check["attempts"]
                     if trial and (check["status"] != "ready" or len(check["rows"]) != 10):
                         raise Problem("trial_index_incomplete")
+                poll = trial or time.monotonic() >= next_poll
                 item = cycle(
                     db,
-                    feeds,
+                    feeds if poll else None,
                     meter,
                     index,
                     companies,
@@ -287,6 +304,9 @@ def run(
                     offset=offset,
                     feed_timeout=None if trial else 3,
                 )
+            if poll:
+                next_poll = time.monotonic() + interval
+            item["poll"] = poll
             offset += len(item["processed"])
             if meter.purpose is not None:
                 item["budget"] = meter.snapshot()
@@ -315,7 +335,10 @@ def run(
             )
             if rounds == number or meter.cap - len(meter.ids) < 11 + len(companies):
                 break
-            sleep(interval)
+            if not trial and item["stop"] == "batch" and ready_backlog(db):
+                continue
+            sleep(interval if poll else max(0, next_poll - time.monotonic()))
+            next_poll = 0
     return report
 
 
@@ -393,7 +416,12 @@ def main():
         if cap < 11 + len(companies):
             raise Problem("budget_too_small")
         print("Report", output, "maximum requests", cap, flush=True)
-        meter = Meter(live_client().settings, Database(LIVE), cap, purpose=None if args.live else "auto")
+        meter = Meter(
+            live_client().settings,
+            Database(LIVE) if args.live else db,
+            cap,
+            purpose=None if args.live else "auto",
+        )
         report = run(
             db,
             meter,

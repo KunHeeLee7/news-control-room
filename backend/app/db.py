@@ -3,6 +3,7 @@
 import hashlib
 import json
 import sqlite3
+import threading
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -110,6 +111,7 @@ class Database:
     def __init__(self, path=LIVE, *, demo=False):
         self.path = Path(path).resolve()
         self.demo = demo
+        self._batch = threading.local()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as c:
             if (
@@ -167,7 +169,25 @@ class Database:
         return c
 
     @contextmanager
+    def batch_connection(self):
+        """Reuse the worker thread's handle for one batch, never a transaction."""
+        if hasattr(self._batch, "connection"):
+            raise RuntimeError("Nested batch")
+        with closing(self._connect()) as connection:
+            self._batch.connection = connection
+            try:
+                yield
+            finally:
+                del self._batch.connection
+
+    @contextmanager
     def transaction(self, write=False):
+        handle = getattr(self._batch, "connection", None)
+        if handle is not None and not handle.in_transaction:
+            with handle:
+                handle.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                yield handle
+            return
         with closing(self._connect()) as c, c:
             c.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield c
