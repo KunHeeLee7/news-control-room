@@ -13,7 +13,7 @@ from pathlib import Path
 import httpx
 from chromadb.errors import ChromaError
 
-from . import storage_policy
+from . import company_filings, storage_policy
 from .annual_setup import DIM, MODEL, live_client
 from .annual_sync import apply_scan
 from .budgets import allowances, remaining
@@ -140,6 +140,14 @@ def cycle(db, feeds, meter, index, companies, *, jobs, offset=0, now=None, feed_
             for sid, url in c.execute("SELECT id,feed_url FROM sources WHERE kind='official'")
             if url in INSTITUTIONS
         }
+        issuers = {
+            url: sid for sid, url in c.execute("SELECT id,feed_url FROM sources WHERE kind='official'")
+        }
+    scopes.update(
+        (issuers[url], SourceScope("US", company_id=row["company_id"]))
+        for url, row in company_filings.sources(db, companies).items()
+        if url in issuers
+    )
     worker = NewsWorker(
         db,
         meter.settings,
@@ -253,7 +261,9 @@ def run(
     next_check = 0
     next_poll = 0
     window = None
-    with feeds_factory(db, include_facts=True) as feeds:
+    # The bounded trial keeps its original five feeds so earlier runs stay comparable.
+    filings = () if trial else companies
+    with feeds_factory(db, include_facts=True, companies=filings, contact=contact) as feeds:
         number = 0
         while rounds is None or number < rounds:
             storage_policy.check_space(db.path.parent)

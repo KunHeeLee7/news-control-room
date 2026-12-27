@@ -14,6 +14,7 @@ from xml.etree import ElementTree as ET
 
 import httpx
 
+from . import company_filings
 from . import fed_feed as fed
 from .db import LIVE, Database, stamp, time_of
 from .fed_feed import FeedError
@@ -191,14 +192,27 @@ def _poll(db, key, client, now, pause, folder):
 class Collectors:
     """Submit without waiting for a different source. At most one in-flight poll per key."""
 
-    def __init__(self, db, *, transport=None, pause=time.sleep, record=None, include_facts=False):
+    def __init__(
+        self,
+        db,
+        *,
+        transport=None,
+        pause=time.sleep,
+        record=None,
+        include_facts=False,
+        companies=(),
+        contact=None,
+    ):
         self.db = db
         self.transport = transport
         self.pause = pause
         self.record = record
         self.lock = Lock()
         self.pending = {}
-        self.keys = WITH_FACTS if include_facts else KEYS
+        self.companies = tuple(companies)
+        self.contact = contact
+        company_filings.register(db, self.companies)
+        self.keys = (WITH_FACTS if include_facts else KEYS) + (("sec",) if self.companies else ())
         self.pool = ThreadPoolExecutor(max_workers=len(self.keys))
 
     def __enter__(self):
@@ -207,8 +221,19 @@ class Collectors:
     def __exit__(self, *_):
         self.pool.shutdown()
 
+    def _filings(self, now):
+        with httpx.Client(
+            timeout=20,
+            trust_env=False,
+            transport=self.transport,
+            headers={"User-Agent": company_filings.user_agent(self.contact)},
+        ) as client:
+            return company_filings.poll(self.db, self.companies, client, now=now, pause=self.pause)
+
     def _run(self, key, now):
         try:
+            if key == "sec":
+                return self._filings(now)
             folder = self.record / key if self.record else None
             if folder:
                 folder.mkdir(exist_ok=True)
