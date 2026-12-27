@@ -12,6 +12,10 @@ if not exist "%PY%" set "PY=%BASE%\.venv\Scripts\python.exe"
 if not exist "%PY%" exit /b 2
 if "%~1"=="--pilot" (
   "%PY%" -u -m app.eval56 --base "%BASE%" --pilot
+) else if "%~1"=="--compare" (
+  "%PY%" -u -m app.eval56 --base "%BASE%" --compare
+) else if "%~1"=="--check-compare" (
+  "%PY%" -m app.eval56 --base "%BASE%" --check-compare
 ) else (
   "%PY%" -m app.eval56 --base "%BASE%"
 )

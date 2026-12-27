@@ -269,7 +269,7 @@ def test_suite_uses_same_instructions_and_keeps_answers_private(ready):
     ]
     out = {}
     run.suite(factory, parts, ai, out)
-    assert out["passed"] and out["prompt_version"] == 6
+    assert out["passed"] and out["prompt_version"] == run.PROMPT_VERSION == 7
     assert "공시 당시로 시작" in ai.generate.call_args_list[1].args[0]
     assert ai.embed.call_count == ai.generate.call_count == 3
     ai.embed_batch.assert_not_called()
@@ -283,6 +283,8 @@ def test_suite_uses_same_instructions_and_keeps_answers_private(ready):
         instruction, data = prompt.split("\n", 1)
         instructions.add(instruction)
         assert "title_ko와 summary_ko만" in instruction and "당사자" in instruction
+        assert row["prompt_version"] == out["prompt_version"]
+        assert "뉴스와 공시의 역할을 나누세요" in instruction
         assert "단지 자료가 부족" in instruction
         assert set(json.loads(data)) == {"ticker", "event_at", "title_ko", "summary_ko", "candidates"}
         assert all(

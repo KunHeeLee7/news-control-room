@@ -130,10 +130,22 @@ def _unique_fields(pairs):
     return result
 
 
-PROMPT_VERSION = 6
+PROMPT_VERSION = 7
 
 
-def _prompt(event: MatchInput, parts: tuple[Paragraph, ...]) -> str:
+def _prompt(event: MatchInput, parts: tuple[Paragraph, ...], version: int = PROMPT_VERSION) -> str:
+    if version not in (6, 7):
+        raise ValueError("Unsupported match prompt")
+    guidance = (
+        "뉴스와 공시의 역할을 나누세요. 이번에 누가 무엇을 했는지는 뉴스가 근거이고, "
+        "공시 한 문단은 해당 기업이 그 구체적인 제품이나 사업을 다뤘다는 근거입니다. "
+        "기업이 뉴스에서 행동 주체이고 공시 한 문단에 같은 제품군이나 구체적인 사업이 확인되면 "
+        "direct로 판정하고 그 번호를 첫 번째로 인용하세요. 과거 공시에 이번 행동까지 적혀 있을 필요는 없습니다. "
+        "이번 행동은 뉴스에만 근거해 설명하고 과거 공시에서 확인된 사실과 구분하세요. "
+        "기업이 뉴스의 당사자여도 연결을 뒷받침할 문단이 없으면 null과 빈 배열을 반환하세요. "
+        if version == 7
+        else ""
+    )
     # IDs and URL fields stay on the server. Only local, one-based numbers can be cited.
     payload = {
         "ticker": event.ticker,
@@ -151,7 +163,7 @@ def _prompt(event: MatchInput, parts: tuple[Paragraph, ...]) -> str:
         "판정 대상은 ticker입니다. 먼저 title_ko와 summary_ko만 읽고 누가 무엇을 했는지 확인하세요. "
         "대상 기업이 두 뉴스 필드 중 하나에 이름이나 티커로 명시되고 이번 사건의 당사자인 경우에만 direct가 가능합니다. "
         "단순 언급, 비교 대상, 별도 ticker 필드, 공시에 등장한 회사는 당사자 증거가 아닙니다. "
-        "그 다음 candidates에서 이번 사건과 연결되는 구체적인 제품, 지역, 적용 조건을 확인하세요. "
+        f"{guidance}그 다음 candidates에서 이번 사건과 연결되는 구체적인 제품, 지역, 적용 조건을 확인하세요. "
         "뉴스에 당사자로 나오지 않고 공시를 통해 연결되면 indirect입니다. 영향이 크거나 공시가 과거의 직접 영향을 "
         "설명해도 이번 뉴스에서 당사자가 되지는 않습니다. 과거 공시로 새 조치의 적용을 단정하지 마세요. "
         "대상과 별개의 사건임이 명확하면 unrelated입니다. 업종이나 단어만 겹쳐도 관련 근거가 되지 않습니다. "
@@ -235,6 +247,8 @@ def judge(
     *,
     lookup: Lookup,
     generate: Callable[[str], str],
+    prompt_version: int = PROMPT_VERSION,
+    on_hold: Callable[[str], None] | None = None,
     on_rejection: Callable[[str], None] | None = None,
     on_json_fence: Callable[[], None] | None = None,
     on_invalid_fields: Callable[[dict], None] | None = None,
@@ -246,12 +260,18 @@ def judge(
     key = {"event_id": event.event_id, "revision": event.revision, "company_id": event.company_id}
     held = MatchResult(**key, state="held")
     failed = MatchResult(**key, state="failed")
-    if event.article_id is None or event.published_at is None:
+
+    def hold(code: str) -> MatchResult:
+        if on_hold is not None:
+            on_hold(code)
         return held
+
+    if event.article_id is None or event.published_at is None:
+        return hold("missing_event_source")
     try:
         at = time_of(event.published_at)
     except (ValueError, OverflowError):
-        return held
+        return hold("invalid_event_time")
 
     try:
         found = lookup(company_id=event.company_id, event_at=event.published_at)
@@ -263,9 +283,9 @@ def judge(
     parts = tuple(found)
     try:
         if not _check_candidates(event, parts, at):
-            return held
+            return hold("invalid_candidates" if parts else "no_candidates")
     except (ValueError, OverflowError):
-        return held
+        return hold("invalid_candidates")
 
     def reject(code: str) -> MatchResult:
         # Record only fixed codes, never model-controlled field names, values or exception text.
@@ -273,7 +293,7 @@ def judge(
             on_rejection(code)
         return failed
 
-    prompt = _prompt(event, parts)
+    prompt = _prompt(event, parts, prompt_version)
     try:
         raw = generate(prompt)
     except (RngdError, OSError, RuntimeError):
@@ -313,11 +333,11 @@ def judge(
     if len(set(numbers)) != len(numbers) or any(n > len(parts) for n in numbers):
         return reject("duplicate_or_unknown_candidate")
     if reply.relation is None:
-        return reject("unexpected_citation") if numbers else held
+        return reject("unexpected_citation") if numbers else hold("model_abstained")
     if reply.relation == "unrelated" and numbers:
         return reject("unexpected_citation")
     if reply.relation != "unrelated" and not numbers:
-        return held
+        return hold("missing_citation")
 
     pairs = tuple(
         EvidencePair(

@@ -233,6 +233,20 @@ def event_arm(path, client, item, method):
     return row
 
 
+def pilot_events():
+    for title, summary in COMPANIES:
+        yield matches.MatchInput(
+            event_id="input",
+            revision=1,
+            article_id=1,
+            company_id=ck.COMPANY,
+            ticker=ck.TICKER,
+            published_at=AT,
+            title_ko=title,
+            summary_ko=summary,
+        )
+
+
 def exercise(folder, index, client, report, checkpoint):
     rows = report["rows"] = []
 
@@ -253,17 +267,7 @@ def exercise(folder, index, client, report, checkpoint):
             raise live55.CheckFailed("transport_failed")
         print(row["case"], method, len(client.ids), flush=True)
 
-    for n, (title, summary) in enumerate(COMPANIES, 1):
-        event = matches.MatchInput(
-            event_id="input",
-            revision=1,
-            article_id=1,
-            company_id=ck.COMPANY,
-            ticker=ck.TICKER,
-            published_at=AT,
-            title_ko=title,
-            summary_ko=summary,
-        )
+    for n, event in enumerate(pilot_events(), 1):
         record(
             n,
             "name",
@@ -284,12 +288,25 @@ def exercise(folder, index, client, report, checkpoint):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=Path, default=ROOT)
-    parser.add_argument("--pilot", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--pilot", action="store_true")
+    mode.add_argument("--compare", action="store_true")
+    mode.add_argument("--check-compare", action="store_true")
     args = parser.parse_args()
+    comparing = args.compare or args.check_compare
+    live = args.pilot or args.compare
+    client_type = PilotClient
+    prefix = "pilot56"
+    if comparing:
+        from . import compare56
+
+        client_type = compare56.ComparisonClient
+        prefix = "compare56"
+        pilot = tuple(pilot_events())
     start = datetime.now(UTC)
     directory = ROOT / "data"
     directory.mkdir(exist_ok=True)
-    path = directory / f"pilot56-{start:%Y%m%dT%H%M%S%fZ}.json"
+    path = directory / f"{prefix}-{start:%Y%m%dT%H%M%S%fZ}.json"
     report = {
         "mode": "synthetic-pilot" if args.pilot else "preflight",
         "finished": False,
@@ -298,10 +315,15 @@ def main():
         "embedding": MODEL,
         "dimension": DIM,
         "match_prompt": matches.PROMPT_VERSION,
-        "limit": PilotClient.limit,
+        "limit": client_type.limit,
         "inputs_sha256": hashlib.sha256(json.dumps([COMPANIES, PRIOR, EVENTS, AT]).encode()).hexdigest(),
         "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
     }
+
+    if comparing:
+        report.update(compare56.manifest(pilot))
+        report["mode"] = "paired-prompts" if live else "preflight"
+        del report["match_prompt"]
 
     def checkpoint():
         draft = path.with_suffix(".tmp")
@@ -321,16 +343,21 @@ def main():
             with closing(live55.ObservedIndex(db, model=MODEL, dimension=DIM, folder=copy)) as index:
                 report["index"] = live55.inspect_index(index, parts)
                 require(report["index"]["remaining"] == 0, "index_incomplete")
-                if not args.pilot:
+                if comparing:
+                    compare56.negative(parts)
+                if not live:
                     print("Pilot preflight only. No official evaluation. No model calls.")
                     return 0
                 require(sys.stdin.isatty(), "terminal_required")
-                print("Synthetic pilot only. Up to 27 calls. No official score.", flush=True)
+                print(f"Synthetic only. Up to {client_type.limit} calls. No official score.", flush=True)
                 with warnings.catch_warnings():
                     warnings.simplefilter("error", GetPassWarning)
                     cfg = live55.config(getpass("RNGD project key: "))
-                client = PilotClient(cfg, Database(ledger))
-                exercise(folder, index, client, report, checkpoint)
+                client = client_type(cfg, Database(ledger))
+                if comparing:
+                    compare56.exercise(index, client, parts, pilot, report, checkpoint)
+                else:
+                    exercise(folder, index, client, report, checkpoint)
     except (
         ValueError,
         TypeError,
@@ -347,7 +374,7 @@ def main():
         if isinstance(exc, RngdError):
             report["error"] = exc.code
         print("Stopped", report["error"])
-    if args.pilot:
+    if live:
         checkpoint()
         print(path)
     return int(not report["finished"])

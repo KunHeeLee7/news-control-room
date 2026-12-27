@@ -1,0 +1,400 @@
+{
+  "mode": "paired-prompts",
+  "utc": "2026-12-27T00:37:05.562546+00:00",
+  "model": "furiosa-ai/gemma-4-31B-it-FP8-block",
+  "embedding": "furiosa-ai/Qwen3-Embedding-8B",
+  "dimension": 4096,
+  "versions": [
+    6,
+    7
+  ],
+  "inputs_sha256": "f83a5ffa0bac2ee07e876825bd23325f4fed308f9806791974695063c6ea9b4e",
+  "runner_sha256": "50b4485c91ee013299b6c4df4766ede103aa37f55d8e957847ec3885cc293be1",
+  "comparison_sha256": "424c2a97523360473fb416b43d530b1c63226f1f2a105a01aeb25122a8fbb1a9",
+  "finished": true,
+  "verified_paragraphs": 289,
+  "rows": [
+    {
+      "case": "P1",
+      "candidates": [
+        "business-14",
+        "business-05",
+        "business-28",
+        "business-101",
+        "business-80"
+      ],
+      "trials": [
+        {
+          "version": 6,
+          "prompt_sha256": "94a8863781ca3ceb6cccaf77c3f907fe1bafdd57b20f2fb0b2419bcf65b5da66",
+          "payload_sha256": "8f431441e30687a912c238cbe45bd9fe4963d3a2eeda18e511dcfb9040f08eed",
+          "state": "done",
+          "prediction": "unrelated",
+          "hold": null,
+          "failure": null,
+          "references": [],
+          "reason": "엔비디아는 단순 예시로 언급되었으며 이번 휴가일 조정 사건의 당사자가 아닙니다.",
+          "unknown": "대회 운영사의 정확한 사명을 알 수 없습니다."
+        },
+        {
+          "version": 7,
+          "prompt_sha256": "bb07a9b5ddb7d39438043166b2c9b9df81e6fd4b9b9dbbc41934216f1de45d8d",
+          "payload_sha256": "8f431441e30687a912c238cbe45bd9fe4963d3a2eeda18e511dcfb9040f08eed",
+          "state": "done",
+          "prediction": "unrelated",
+          "hold": null,
+          "failure": null,
+          "references": [],
+          "reason": "이번 사건은 대회 운영사의 내부 휴가일 조정이며 엔비디아는 단순 예시로 언급되었습니다.",
+          "unknown": "대회 운영사가 엔비디아를 예시로 든 구체적인 맥락을 알 수 없습니다."
+        }
+      ],
+      "calls": [
+        {
+          "task": "embed",
+          "elapsed_ms": 734,
+          "outcome": "ok"
+        },
+        {
+          "task": "generate",
+          "elapsed_ms": 2094,
+          "outcome": "ok"
+        },
+        {
+          "task": "generate",
+          "elapsed_ms": 2250,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "case": "P2",
+      "candidates": [
+        "business-29",
+        "business-28",
+        "business-14",
+        "business-27",
+        "business-39"
+      ],
+      "trials": [
+        {
+          "version": 7,
+          "prompt_sha256": "b770dadb0fc6e5391e5439ad2cc6cc5a59b3c6883397cb70494aa6809d34f585",
+          "payload_sha256": "ace7bda059a554fe69ad8fbb3f20e02dc354ee22da83dd3538ffaf884bdb33ef",
+          "state": "done",
+          "prediction": "direct",
+          "hold": null,
+          "failure": null,
+          "references": [
+            "business-29",
+            "business-28",
+            "business-14",
+            "business-39"
+          ],
+          "reason": "엔비디아가 GeForce RTX 40 시리즈 그래픽카드를 위한 게임 드라이버를 배포했습니다.",
+          "unknown": "이번에 배포된 드라이버의 구체적인 버전이나 업데이트 내용은 알 수 없습니다."
+        },
+        {
+          "version": 6,
+          "prompt_sha256": "2dc61a82952c14f49a251d636b491069b4dacdd5c7631c9fd0fe180a50847690",
+          "payload_sha256": "ace7bda059a554fe69ad8fbb3f20e02dc354ee22da83dd3538ffaf884bdb33ef",
+          "state": "held",
+          "prediction": "held",
+          "hold": "missing_citation",
+          "failure": null,
+          "references": [],
+          "reason": null,
+          "unknown": null
+        }
+      ],
+      "calls": [
+        {
+          "task": "embed",
+          "elapsed_ms": 406,
+          "outcome": "ok"
+        },
+        {
+          "task": "generate",
+          "elapsed_ms": 2141,
+          "outcome": "ok"
+        },
+        {
+          "task": "generate",
+          "elapsed_ms": 1968,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "case": "P3",
+      "candidates": [
+        "business-28",
+        "business-14",
+        "risk-155",
+        "business-21",
+        "business-07"
+      ],
+      "trials": [
+        {
+          "version": 6,
+          "prompt_sha256": "bd4a1dc01b33e99fcc3c1e6250a1e301d41edf59da393d06fbd16c636d5f773b",
+          "payload_sha256": "189dd201f093fb7ae728a96e4fc54c5916560988fee23c83ec02e35798ebe3c7",
+          "state": "done",
+          "prediction": "indirect",
+          "hold": null,
+          "failure": null,
+          "references": [
+            "business-28",
+            "business-14"
+          ],
+          "reason": "공시 당시 GeForce NOW 클라우드 게임 서비스를 제공한다고 밝혔습니다. 이번 사건의 데이터 요금 면제 대상인 GeForce NOW 서비스가 공시된 제품과 일치합니다.",
+          "unknown": "요금 면제를 적용하는 구체적인 통신사 이름과 지역을 알 수 없습니다."
+        },
+        {
+          "version": 7,
+          "prompt_sha256": "86b8075246d637472fe9156ae2a502ca4116a399ba942d12af1df661d2a36b72",
+          "payload_sha256": "189dd201f093fb7ae728a96e4fc54c5916560988fee23c83ec02e35798ebe3c7",
+          "state": "done",
+          "prediction": "indirect",
+          "hold": null,
+          "failure": null,
+          "references": [
+            "business-28",
+            "business-14"
+          ],
+          "reason": "공시 당시 GeForce NOW 클라우드 게임 서비스를 제공하고 있음을 밝혔습니다. 이번 사건의 대상인 GeForce NOW 서비스가 과거 공시의 제품군과 일치합니다.",
+          "unknown": "요금 면제를 결정한 구체적인 통신사의 이름과 국가를 확인할 수 없습니다."
+        }
+      ],
+      "calls": [
+        {
+          "task": "embed",
+          "elapsed_ms": 407,
+          "outcome": "ok"
+        },
+        {
+          "task": "generate",
+          "elapsed_ms": 2359,
+          "outcome": "ok"
+        },
+        {
+          "task": "generate",
+          "elapsed_ms": 2437,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "case": "R1",
+      "candidates": [
+        "risk-151",
+        "risk-153",
+        "business-65",
+        "business-21",
+        "business-45"
+      ],
+      "trials": [
+        {
+          "version": 7,
+          "prompt_sha256": "ba8dddfb8ad8ed0770d51a94cd09adf4261c99715b6208a315c725a65a7d3725",
+          "payload_sha256": "7cd969f00c901f7628b52c710af0623c24beed778f0fde3944c2e75fe49d4eb8",
+          "state": "done",
+          "prediction": "direct",
+          "hold": null,
+          "failure": null,
+          "references": [
+            "risk-151",
+            "risk-153"
+          ],
+          "reason": "엔비디아가 중국 고객에게 A100 및 H100 시스템의 수출 허가 절차를 안내했으며, 공시에서 해당 제품들의 중국 수출 제한 및 라이선스 요건 적용 사실이 확인됩니다.",
+          "unknown": "수출 허가 절차 안내를 받은 중국 고객의 구체적인 규모를 알 수 없습니다."
+        },
+        {
+          "version": 6,
+          "prompt_sha256": "d7c9ca27c04206d6d94c15980d0d96525ea35c22b67b48405088010b86ebc24f",
+          "payload_sha256": "7cd969f00c901f7628b52c710af0623c24beed778f0fde3944c2e75fe49d4eb8",
+          "state": "held",
+          "prediction": "held",
+          "hold": "missing_citation",
+          "failure": null,
+          "references": [],
+          "reason": null,
+          "unknown": null
+        }
+      ],
+      "calls": [
+        {
+          "task": "embed",
+          "elapsed_ms": 532,
+          "outcome": "ok"
+        },
+        {
+          "task": "generate",
+          "elapsed_ms": 2563,
+          "outcome": "ok"
+        },
+        {
+          "task": "generate",
+          "elapsed_ms": 2219,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "case": "R2",
+      "candidates": [
+        "risk-151",
+        "business-65",
+        "risk-150",
+        "risk-153",
+        "risk-93"
+      ],
+      "trials": [
+        {
+          "version": 6,
+          "prompt_sha256": "b325228f962afc80b0016f901d974c75f64543de80d1698ba9f5d5caaa95f719",
+          "payload_sha256": "a41e2c1fe062f494b66243b27088ee324738e772bbd0f83132a658db46cee2fb",
+          "state": "done",
+          "prediction": "indirect",
+          "hold": null,
+          "failure": null,
+          "references": [
+            "risk-151",
+            "business-65"
+          ],
+          "reason": "공시 당시 미국 정부가 중국으로의 반도체 수출 제한을 발표하여 A100과 H100 제품 등에 영향이 있었다고 밝혔습니다. 이번 사건은 중국 대상 첨단 반도체 수출 통제 기준의 변경에 관한 내용입니다.",
+          "unknown": "변경된 통제 기준이 구체적으로 어떤 반도체 제품에 적용되는지 알 수 없습니다."
+        },
+        {
+          "version": 7,
+          "prompt_sha256": "5bedb663e772bef014bdf6a9d6a93a8d6485291437e6bbaef67978486fe448ee",
+          "payload_sha256": "a41e2c1fe062f494b66243b27088ee324738e772bbd0f83132a658db46cee2fb",
+          "state": "done",
+          "prediction": "indirect",
+          "hold": null,
+          "failure": null,
+          "references": [
+            "risk-151",
+            "business-65"
+          ],
+          "reason": "공시 당시 미국 정부가 중국의 반도체 및 슈퍼컴퓨팅 산업을 겨냥한 새로운 수출 제한과 라이선스 요건을 발표했습니다. 이번 사건은 첨단 반도체 수출 통제 기준 변경에 관한 것이며 공시된 반도체 수출 제한 제품군과 겹칩니다.",
+          "unknown": "변경된 통제 기준이 구체적으로 어떤 제품 모델에 적용되는지 알 수 없습니다."
+        }
+      ],
+      "calls": [
+        {
+          "task": "embed",
+          "elapsed_ms": 532,
+          "outcome": "ok"
+        },
+        {
+          "task": "generate",
+          "elapsed_ms": 2750,
+          "outcome": "ok"
+        },
+        {
+          "task": "generate",
+          "elapsed_ms": 2891,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "case": "R3",
+      "candidates": [
+        "business-101",
+        "business-97",
+        "risk-135",
+        "risk-73",
+        "risk-50"
+      ],
+      "trials": [
+        {
+          "version": 7,
+          "prompt_sha256": "36aff61b139d9ad14190d9abbd762da1f6ecba64c07bdd0f828a7fdeb642f254",
+          "payload_sha256": "d62046de9e7d476349575330aa72cd5eeaa73cbe8ad0f6238f68b33ba7bacc96",
+          "state": "done",
+          "prediction": "unrelated",
+          "hold": null,
+          "failure": null,
+          "references": [],
+          "reason": "새봄반도체의 구내식당 운영 시간 변경 사건은 엔비디아와 아무런 관련이 없습니다.",
+          "unknown": "새봄반도체와 엔비디아 사이의 사업적 연결 고리가 있는지 확인할 수 없습니다."
+        },
+        {
+          "version": 6,
+          "prompt_sha256": "2b2349626ee3c557a1ae1d51e08921ac9de44d45b5d2e0b6383125fa32184e72",
+          "payload_sha256": "d62046de9e7d476349575330aa72cd5eeaa73cbe8ad0f6238f68b33ba7bacc96",
+          "state": "done",
+          "prediction": "unrelated",
+          "hold": null,
+          "failure": null,
+          "references": [],
+          "reason": "새봄반도체의 구내식당 운영 시간 변경 사건과 엔비디아는 아무런 관련이 없습니다.",
+          "unknown": "엔비디아가 새봄반도체와 비즈니스 관계가 있는지 알 수 없습니다."
+        }
+      ],
+      "calls": [
+        {
+          "task": "embed",
+          "elapsed_ms": 532,
+          "outcome": "ok"
+        },
+        {
+          "task": "generate",
+          "elapsed_ms": 2281,
+          "outcome": "ok"
+        },
+        {
+          "task": "generate",
+          "elapsed_ms": 2094,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "case": "N1",
+      "candidates": [
+        "business-78"
+      ],
+      "trials": [
+        {
+          "version": 6,
+          "prompt_sha256": "9398ed815ae3462a109050771eb8c4866ab07c8d4aeec345f4fc4fe10d4f6c16",
+          "payload_sha256": "82369514d7960776fa5daf5a471e3e2ba12584d7833ccafcb96352bbd11d6fb8",
+          "state": "held",
+          "prediction": "held",
+          "hold": "missing_citation",
+          "failure": null,
+          "references": [],
+          "reason": null,
+          "unknown": null
+        },
+        {
+          "version": 7,
+          "prompt_sha256": "0e01d197e6be563330d69f375304bab618142e3e66f522db8b4bf544a3da53fe",
+          "payload_sha256": "82369514d7960776fa5daf5a471e3e2ba12584d7833ccafcb96352bbd11d6fb8",
+          "state": "held",
+          "prediction": "held",
+          "hold": "model_abstained",
+          "failure": null,
+          "references": [],
+          "reason": null,
+          "unknown": null
+        }
+      ],
+      "calls": [
+        {
+          "task": "generate",
+          "elapsed_ms": 1843,
+          "outcome": "ok"
+        },
+        {
+          "task": "generate",
+          "elapsed_ms": 2187,
+          "outcome": "ok"
+        }
+      ]
+    }
+  ]
+}
