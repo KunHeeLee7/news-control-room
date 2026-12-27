@@ -15,6 +15,7 @@ AT = time_of("2026-12-25T14:00:00Z")
 URLS = {"fed": fed.FEED, **{key: v.url for key, v in FEEDS.items()}}
 TITLES = {"fed": "FRB: Press Release - Monetary Policy", **{k: v.channel for k, v in FEEDS.items()}}
 LINKS = {
+    "facts": "https://www.whitehouse.gov/fact-sheets/2026/12/facts-{}/",
     "fed": "https://www.federalreserve.gov/newsevents/pressreleases/monetary2026122{}a.htm",
     "wh": "https://www.whitehouse.gov/presidential-actions/2026/12/action-{}/",
     "dol": "http://www.dol.gov/newsroom/releases/eta/eta2026122{}",
@@ -251,3 +252,39 @@ def test_supply_uses_rss_time_not_download(group):
         assert source["windows"]["1"]["published"] == 0
         assert source["windows"]["7"]["published"] == 1
         assert source["windows"]["30"]["starts_after_window"]
+
+
+def test_fact_sheets_are_separate_and_include_bullets():
+    fragment = item("facts", 0).replace(
+        "</p><p>Share",
+        '</p><ul class="wp-block-list"><li>One<ul><li>Nested</li></ul></li><li>Two</li></ul><p>Share',
+    )
+    rows, rejects, count = parse_items(
+        "facts", rss("facts", fragment, fragment, item("facts", 1, link=LINKS["wh"].format(1)))
+    )
+    assert len(rows) == len(rejects) == 1 and count == 3
+    assert rows[0]["body"] == "Official text.\n\nOne\n\nNested\n\nTwo"
+    assert rejects[0]["reason"] == "invalid_link"
+    with pytest.raises(fed.FeedError, match="wrong_feed"):
+        parse_items("wh", rss("facts", fragment))
+
+
+@pytest.mark.parametrize("code", ["http_429", "timeout", "invalid_xml"])
+def test_facts_opt_in_outage_and_recovery(tmp_path, code):
+    db = Database(tmp_path / "extra.sqlite3")
+    server = Server()
+    server.override["facts"] = lambda: failure(code)
+    with Collectors(
+        db, transport=httpx.MockTransport(server.handle), pause=lambda _: None, include_facts=True
+    ) as pool:
+        first = cycle(server, pool, 0)
+        assert first["facts"]["error"] == code
+        assert all(first[k]["new"] == 1 for k in KEYS)
+        server.override.clear()
+        assert cycle(server, pool, 1)["facts"]["status"] == "waiting"
+        assert cycle(server, pool, 4)["facts"]["new"] == 5
+        server.round = 4
+        jobs = pool.submit(now=AT + timedelta(minutes=120))
+        assert all(job.result(timeout=10)["new"] == 0 for job in jobs.values())
+    verify(db, 5)
+    assert supply(db, AT)["facts"]["stored"] == 5

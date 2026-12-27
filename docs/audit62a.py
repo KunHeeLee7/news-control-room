@@ -72,13 +72,15 @@ def audit(folder):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
     from app import fed_feed as fed
     from app.db import Database, time_of
-    from app.us_feeds import FEEDS, KEYS, Collectors, supply
+    from app.us_feeds import FEEDS, KEYS, WITH_FACTS, Collectors, supply
 
     report = json.loads((folder / "result.json").read_text(encoding="utf-8"))
     at = time_of(report["utc"])
     file = folder / "test.sqlite3"
-    urls = {fed.FEED: "fed", **{v.url: k for k, v in FEEDS.items()}}
-    require(len(urls) == len(KEYS), "Shared URL")
+    include_facts = "facts" in report["results"]
+    keys = WITH_FACTS if include_facts else KEYS
+    urls = {fed.FEED: "fed", **{FEEDS[k].url: k for k in keys if k != "fed"}}
+    require(len(urls) == len(keys), "Shared URL")
     with closing(
         sqlite3.connect(file.resolve().as_uri() + "?mode=ro", uri=True)
     ) as conn:
@@ -106,18 +108,26 @@ def audit(folder):
         return httpx.Response(200, content=(folder / key / name).read_bytes())
 
     # A new DB per outage. The failed publisher is the only one that must wait.
-    for target in KEYS:
+    for target in keys:
         with TemporaryDirectory() as tmp:
             db = Database(Path(tmp) / "replay.sqlite3")
             with Collectors(
-                db, transport=httpx.MockTransport(replay), pause=lambda _: None
+                db,
+                transport=httpx.MockTransport(replay),
+                pause=lambda _: None,
+                include_facts=include_facts,
             ) as group:
-                for delay in (0, 15, 30, 45):
+                for delay in (
+                    (0, 15, 30, 45, 60, 120) if include_facts else (0, 15, 30, 45)
+                ):
                     down = target if delay == 0 else None
                     jobs = group.submit(now=at + timedelta(minutes=delay))
                     results = {k: f.result(timeout=30) for k, f in jobs.items()}
                     for url, key in urls.items():
                         r = results[key]
+                        if key == "facts" and delay % 60:
+                            require(r["status"] == "waiting", "Early fact sheet poll")
+                            continue
                         if key == target and delay < 30:
                             require(
                                 r.get("error") == "http_429"
@@ -126,7 +136,11 @@ def audit(folder):
                                 "Missing cooldown",
                             )
                         else:
-                            initial = delay == 30 if key == target else delay == 0
+                            initial = (
+                                delay == (60 if key == "facts" else 30)
+                                if key == target
+                                else delay == 0
+                            )
                             require(
                                 r["status"] == "ok"
                                 and r["new"] == (counts[url] if initial else 0),
@@ -137,10 +151,11 @@ def audit(folder):
             require(rejected(file) == rejected(db.path), "Rejected set differs")
             require(supply(db, at) == report["supply"], "Time windows differ")
     return {
-        "publishers": len(counts),
+        "publishers": len(counts) - int(include_facts),
+        "feeds": len(counts),
         "urls": len(original),
         "quarantined": len(rejected(file)),
-        "recovered_outages": len(KEYS),
+        "recovered_outages": len(keys),
         "windows": report["supply"],
     }
 

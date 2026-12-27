@@ -47,23 +47,52 @@ FEEDS = {
         "Presidential Actions – The White House",
         r"https://www\.whitehouse\.gov/presidential-actions/[0-9]{4}/[0-9]{2}/[A-Za-z0-9_-]+/",
     ),
+    "facts": Source(
+        "The White House · Fact Sheets",
+        "https://www.whitehouse.gov/fact-sheets/feed/",
+        "Fact Sheets – The White House",
+        r"https://www\.whitehouse\.gov/fact-sheets/[0-9]{4}/[0-9]{2}/[A-Za-z0-9_-]+/",
+        interval=60,
+    ),
 }
-KEYS = ("fed", *FEEDS)
+KEYS = ("fed", "dol", "eia", "wh")
+WITH_FACTS = (*KEYS, "facts")
 
 
 class _Paragraphs(HTMLParser):
     """Exclude WordPress menus, share links, code and the syndicated footer."""
 
-    def __init__(self):
+    def __init__(self, *, lists=False):
         super().__init__()
         self.parts = []
         self.line = None
         self.skip = 0
+        self.lists = lists
+        self.list_depth = 0
+
+    def _flush(self):
+        if self.line is not None:
+            line = " ".join("".join(self.line).split())
+            if line:
+                self.parts.append(line)
+            self.line = None
 
     def handle_starttag(self, tag, attrs):
         if tag in ("nav", "script", "style", "template", "noscript"):
             self.skip += 1
-        if not self.skip and tag == "p":
+        if self.skip:
+            return
+        if (
+            self.lists
+            and tag in ("ul", "ol")
+            and (self.list_depth or "wp-block-list" in (dict(attrs).get("class") or "").split())
+        ):
+            self._flush()
+            self.list_depth += 1
+        if self.list_depth and tag == "li":
+            self._flush()
+            self.line = []
+        if tag == "p":
             classes = (dict(attrs).get("class") or "").split()
             self.line = [] if "wp-block-paragraph" in classes else None
 
@@ -74,16 +103,18 @@ class _Paragraphs(HTMLParser):
     def handle_endtag(self, tag):
         if tag in ("nav", "script", "style", "template", "noscript"):
             self.skip = max(0, self.skip - 1)
-        if tag == "p" and not self.skip and self.line is not None:
-            line = " ".join("".join(self.line).split())
-            if line:
-                self.parts.append(line)
-            self.line = None
+        if self.skip:
+            return
+        if self.list_depth and tag in ("ul", "ol"):
+            self._flush()
+            self.list_depth -= 1
+        if tag == "p" or (self.list_depth and tag == "li"):
+            self._flush()
 
 
 def _body(key, node):
-    if key == "wh":
-        parser = _Paragraphs()
+    if key in ("wh", "facts"):
+        parser = _Paragraphs(lists=key == "facts")
         parser.feed(node.findtext("{http://purl.org/rss/1.0/modules/content/}encoded") or "")
         parser.close()
         return "\n\n".join(parser.parts)
@@ -160,14 +191,15 @@ def _poll(db, key, client, now, pause, folder):
 class Collectors:
     """Submit without waiting for a different source. At most one in-flight poll per key."""
 
-    def __init__(self, db, *, transport=None, pause=time.sleep, record=None):
+    def __init__(self, db, *, transport=None, pause=time.sleep, record=None, include_facts=False):
         self.db = db
         self.transport = transport
         self.pause = pause
         self.record = record
         self.lock = Lock()
         self.pending = {}
-        self.pool = ThreadPoolExecutor(max_workers=len(KEYS))
+        self.keys = WITH_FACTS if include_facts else KEYS
+        self.pool = ThreadPoolExecutor(max_workers=len(self.keys))
 
     def __enter__(self):
         return self
@@ -194,7 +226,7 @@ class Collectors:
         """Returns only newly submitted futures. A busy source keeps its original future."""
         with self.lock:
             jobs = {}
-            for key in KEYS:
+            for key in self.keys:
                 if key in self.pending and not self.pending[key].done():
                     continue
                 jobs[key] = self.pending[key] = self.pool.submit(self._run, key, now)
@@ -205,7 +237,7 @@ def supply(db, at):
     """Count stored unique releases in a clean capture. Publication time is from RSS."""
     report = {}
     with db.transaction() as c:
-        for key in KEYS:
+        for key in WITH_FACTS:
             url = fed.FEED if key == "fed" else FEEDS[key].url
             times = [
                 time_of(row[0])
@@ -237,15 +269,24 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true", help="Capture four feeds in a new test database")
     mode.add_argument("--run", action="store_true", help="One due cycle against the service database")
+    parser.add_argument(
+        "--facts",
+        action="store_true",
+        help="Include White House fact sheets (same publisher, separate feed)",
+    )
     args = parser.parse_args()
     folder = None
     if args.check:
-        folder = LIVE.parent / "check62a" / time_of().strftime("%Y%m%dT%H%M%S%fZ")
+        folder = (
+            LIVE.parent
+            / ("check62b" if args.facts else "check62a")
+            / time_of().strftime("%Y%m%dT%H%M%S%fZ")
+        )
         folder.mkdir(parents=True)
         print(folder, flush=True)
     db = Database(folder / "test.sqlite3" if folder else LIVE)
     results = {}
-    with Collectors(db, record=folder) as collectors:
+    with Collectors(db, record=folder, include_facts=args.facts) as collectors:
         jobs = {f: k for k, f in collectors.submit().items()}
         for future in as_completed(jobs):
             key = jobs[future]

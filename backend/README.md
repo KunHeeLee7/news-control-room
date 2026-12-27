@@ -573,6 +573,31 @@ with TemporaryDirectory() as folder:
 
 현재는 SQLite와 파이썬 표준 라이브러리로 조회한다. 기존 기사 벡터 실험 모듈을 호출하지 않는다. 대량 누적 시 제목 비교 비용과 실제 사건 30건의 판별 정확도는 아직 측정하지 않았다.
 
+## 6.2-B 보조 피드와 공급량 조사
+
+[측정값과 이용 조건](../docs/검증결과.md#62-b-공급량과-이용-조건) · [처리 흐름](../docs/로직흐름도.md) · [조사 코드](app/supply_audit.py) · [기간 검산](../docs/audit62b.py)
+
+기존 네 기관은 기본값을 유지한다. 백악관 팩트시트는 같은 발행기관의 추가 피드다. 다음 명령은 backend 폴더에서 **테스트 DB**로 한 번씩 실행한다. 외부 NPU 키가 필요 없다.
+
+```powershell
+uv run --frozen python -m app.us_feeds --check --facts
+uv run --frozen python -m app.supply_audit --check
+```
+
+- 첫 명령은 기본 네 피드에 팩트시트를 더한다. 팩트시트 재조회 최소 간격은 60분이다. 상시 실행은 하지 않는다. 시험 DB·XML·결과는 `data/check62b/<실행 ID>/`에 저장한다. `--check`를 `--run`으로 바꾸면 서비스 DB에 기록하므로 점검 때 바꾸지 않는다.
+- 둘째는 NVIDIA·AMD IR과 BLS의 RSS 목록만 확인한다. 실제 뉴스로 등록하지 않는다. 응답 원문과 연락처는 저장하지 않는다. 시각·해시·유형·집계 정보는 별도 실행 폴더의 `counts.json`에 남긴다. 일부 실패 시 0이 아닌 종료 코드와 발행처별 상태를 확인한다.
+- SEC를 더하려면 둘째 명령 대신 `uv run --frozen python -m app.supply_audit --check --sec`를 쓴다. 연락용 이메일을 숨김 입력하면 SEC 요청 헤더로만 전송한다. 빈 입력은 SEC를 생략한다. API 키를 넣지 않는다. 403·429·503 때 남은 SEC 요청은 중단한다. 회사 10개를 조회하는 기능은 공급량 조사 전용이며 공시 구축과 다르다.
+- 5피드 점검이 성공했으면 아래처럼 재생한다. 기간 비교에는 가까운 시간에 수집한 점검 두 개를 사용한다. 오래된 실행과 섞지 않도록 폴더명을 확인한다.
+
+```powershell
+$feed = Get-ChildItem .\data\check62b\*\result.json | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$survey = Get-ChildItem .\data\check62b\*\counts.json | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+uv run --frozen python ..\docs\audit62a.py $feed.DirectoryName
+uv run --frozen python ..\docs\audit62b.py $feed.DirectoryName --counts $survey.FullName
+```
+
+첫 검산은 저장 내용과 가상 장애 복구를 대조한다. 둘째 검산은 더 이른 기준 시각을 택해 24시간·7일·30일의 고유 건수와 일별 최고·빈 날을 계산한다. `--counts` 없이도 피드 검산은 가능하다. [GDELT Project](https://www.gdeltproject.org/)의 같은 기준일 TimelineVolRaw 일별 JSON이 있으면 `--gdelt 파일경로`로 더한다. 집계가 빠진 날짜는 미측정이다. 재현 시점의 피드와 외부 집계는 바뀔 수 있다.
+
 ## 6.2-A 미국 공식 발표 4곳 수집
 
 [수집 코드](app/us_feeds.py) · [장애 시험](tests/test_us_feeds.py) · [실측](../docs/검증결과.md#62-a-실제-공급량과-장애-격리) · [오프라인 검증](../docs/audit62a.py)
