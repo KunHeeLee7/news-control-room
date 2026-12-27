@@ -89,12 +89,14 @@ def collect(transport=None):
 class MeasuredClient(RngdClient):
     """Bound this run in addition to the existing shared quota reservation."""
 
+    limit = LIMIT
+
     def __init__(self, settings, ledger, transport=None):
         super().__init__(replace(settings, max_retries=0), db=ledger, transport=transport)
         self.ids = []
 
     def _reserve(self, task, model, attempt):
-        if len(self.ids) >= LIMIT:
+        if len(self.ids) >= self.limit:
             raise RngdError("run_limit")
         request_id = super()._reserve(task, model, attempt)
         self.ids.append(request_id)
