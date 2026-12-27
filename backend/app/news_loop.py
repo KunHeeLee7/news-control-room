@@ -13,6 +13,7 @@ from pathlib import Path
 import httpx
 from chromadb.errors import ChromaError
 
+from . import storage_policy
 from .annual_setup import DIM, MODEL, live_client
 from .annual_sync import apply_scan
 from .budgets import allowances, remaining
@@ -255,6 +256,8 @@ def run(
     with feeds_factory(db, include_facts=True) as feeds:
         number = 0
         while rounds is None or number < rounds:
+            storage_policy.check_space(db.path.parent)
+            storage_policy.check_usage(db.path)
             number += 1
             maintenance = {}
             current = meter.settings.window(time_of())[0]
@@ -446,6 +449,6 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except KeyboardInterrupt:
         print("Worker stopped")
-    except (Problem, RngdError) as exc:
+    except (Problem, RngdError, storage_policy.StorageFull, storage_policy.UsageBlocked) as exc:
         print("Worker stopped", str(exc))
         raise SystemExit(2) from None

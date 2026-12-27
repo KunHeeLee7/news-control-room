@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from . import snapshots
+from . import snapshots, storage_policy
 from .budgets import remaining
 from .rules import title_matcher, topic_key
 
@@ -113,6 +113,8 @@ class Database:
         self.demo = demo
         self._batch = threading.local()
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not self.path.exists():
+            storage_policy.check_space(self.path.parent)
         with closing(self._connect()) as c:
             if (
                 c.execute("PRAGMA user_version").fetchone()[0] == 0
@@ -182,6 +184,8 @@ class Database:
 
     @contextmanager
     def transaction(self, write=False):
+        if write:
+            storage_policy.check_space(self.path.parent)
         handle = getattr(self._batch, "connection", None)
         if handle is not None and not handle.in_transaction:
             with handle:
@@ -849,6 +853,7 @@ class Database:
     ):
         """One shared database per actual quota scope. Reserve before calling the model."""
         with self.transaction(True) as c:
+            storage_policy.check_usage(self.path)
             at = stamp(now)
             if not stamp(start) <= at < stamp(end):
                 raise ValueError("Invalid quota window")

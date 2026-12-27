@@ -1033,3 +1033,14 @@ ORDER BY m.event_id, m.company_id
 ## 이번 구현의 경계
 
 [별도 예약 작업자](#65-뉴스-자동-처리-작업자)가 생성한 카드의 실제 브라우저 갱신, 장시간 운영, 새 평가 자료의 정확도 측정은 남아 있다. 자동 시험은 임시 SQLite와 로컬 Chroma의 합성 벡터를 사용한다. 키를 직접 입력해 측정한 [2.5 검색·판정](../docs/RNGD-2.5.md)과 [5.1.4 질문 실험](../docs/개발기록.md#작업-514-gemma-질문-검증)을 구분한다. API 키와 원문, DB, WAL, 백업은 커밋하지 않는다.
+
+## 6.5-C 서비스 백업과 복원
+
+서비스를 멈춘 뒤 같은 OS와 잠금 파일의 의존성을 사용한다. API·작업자·별도 SEC 갱신기·색인 작업이 모두 종료된 상태에서 backend 폴더를 기준으로 실행한다. 새 경로만 허용한다. Windows에서는 짧은 영문 경로를 사용한다. 아래는 예시다. 실험 DB에는 운영 경로 대신 실험 전용 폴더를 쓴다.
+
+1. `uv run --frozen python -m app.service_snapshot backup data data/save-01` 실행 후 출력된 SHA-256 확인값을 백업과 별도로 보관한다. 예시 경로는 같은 디스크이므로 기기 손실 대비용은 별도 보호된 저장장치에 보관한다. 운영자 본인이 만든 신뢰할 수 있는 백업만 사용한다.
+2. `uv run --frozen python -m app.service_snapshot restore data/save-01 data/recovered-01 --sha256 확인값`에서 확인값을 바꾼다. 새 폴더에서 SQLite·공시·추적·정정·격리·SEC·Chroma를 검사한다. 키와 개인 설정은 포함하지 않는다. 서비스가 자동 전환되지는 않는다.
+3. `usage=blocked`는 정상이다. 원본 서비스의 가장 최근 장부와 외부 사용량이 확인됐을 때만 `uv run --frozen python -m app.service_snapshot reconcile data/recovered-01 --confirmed-current-ledger data/news.sqlite3`를 실행한다. 원본이 계속 정지돼 있어야 한다. 공통 요청 기록이 없거나 다른 기록이면 중지한다. 마지막 장부가 없거나 최신인지 불분명하면 호출을 보류한다. 확인 파일을 임의로 삭제하지 않는다.
+4. 원본을 보존한 채 검증된 폴더 전체를 별도 설치본의 새 data 경로로 사용한다. DB 하나만 옮기면 공시와 호출 보호가 빠진다. 애플리케이션 재기동과 화면 대조는 6.7~6.8에서 확인한다. 10개사 공시·색인 완성 뒤 사용하는 절차이며 기존 SQLite 단독 도구와 구분한다.
+
+디스크 여유 2GiB 미만 경고, 512MiB 미만 신규 DB 쓰기와 작업자 주기 중지. `uv run --frozen python -m app.service_snapshot logs data`는 diagnostics 안에서 이름의 날짜와 최종 수정일이 모두 30일을 넘긴 worker-YYYY-MM-DD.log만 나열한다. 승인한 정리 때만 `--apply`를 붙인다. 기존 worker.json, 실험 보고서, 백업과 근거 파일은 자동으로 지우지 않는다.
