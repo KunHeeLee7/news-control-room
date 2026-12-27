@@ -132,7 +132,7 @@ def chunks(rows):
         yield " ".join(heading)
 
 
-def extract(raw, meta):
+def extract(raw, meta, *, form="10-K"):
     parser = AnnualHTML()
     try:
         parser.feed(raw.decode("utf-8-sig"))
@@ -141,9 +141,11 @@ def extract(raw, meta):
     except (UnicodeError, ValueError, AssertionError) as exc:
         raise Problem("malformed_html") from exc
     fields = parser.fields
-    if fields.get("dei:documenttype") != {"10-K"} or {
-        v.lstrip("0") for v in fields.get("dei:entitycentralindexkey", ())
-    } != {str(meta["cik"])}:
+    if (
+        form not in ("10-K", "10-K/A")
+        or fields.get("dei:documenttype") != {form}
+        or {v.lstrip("0") for v in fields.get("dei:entitycentralindexkey", ())} != {str(meta["cik"])}
+    ):
         raise Problem("filing_identity")
     if meta["ticker"] not in fields.get("dei:tradingsymbol", set()):
         raise Problem("ticker_mismatch")

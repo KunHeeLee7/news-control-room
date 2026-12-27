@@ -98,6 +98,7 @@ class FilingIndex:
         embed: Callable[[str], Sequence[float]],
         embed_batch: Callable[[list[str]], Sequence[Sequence[float]]] | None = None,
         batch_size: int = 32,
+        reuse_from: tuple[str, int] | None = None,
     ) -> int:
         """Write one complete registered version. Return the number of rows written."""
         if type(batch_size) is not int or not 1 <= batch_size <= 32:
@@ -121,18 +122,29 @@ class FilingIndex:
 
         # Unchanged text can reuse a vector, but citations still need the new version and URL.
         cache = {}
-        if version > 1:
+        prior = (document_id, version - 1) if version > 1 else reuse_from
+        if prior:
+            old_parts = load_version(self.db, prior[1], company_id=company_id, document_id=prior[0])
+            trusted = {_id(p): p for p in old_parts}
             previous = self.collection.get(
-                where={
-                    "$and": [
-                        {"company_id": company_id},
-                        {"document_id": document_id},
-                        {"document_version": version - 1},
-                    ]
-                },
-                include=["documents", "embeddings"],
+                ids=list(trusted), include=["documents", "metadatas", "embeddings"]
             )
-            for text, vector in zip(previous["documents"], previous["embeddings"], strict=True):
+            for key, text, meta, vector in zip(
+                previous["ids"],
+                previous["documents"],
+                previous["metadatas"],
+                previous["embeddings"],
+                strict=True,
+            ):
+                if text == trusted[key].text and meta == _metadata(trusted[key]):
+                    cache[text] = self._vector(vector.tolist())
+        # On resume a repeated paragraph may already be in a completed batch of this revision.
+        done = [
+            key for key, p in zip(ids, parts, strict=True) if existing.get(key) == (p.text, _metadata(p))
+        ]
+        if done:
+            partial = self.collection.get(ids=done, include=["documents", "embeddings"])
+            for text, vector in zip(partial["documents"], partial["embeddings"], strict=True):
                 cache[text] = self._vector(vector.tolist())
         # Keep completed batches if the provider stops mid-filing. Search requires every ID.
         for batch in batched(pending, batch_size):

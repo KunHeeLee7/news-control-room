@@ -179,7 +179,34 @@ def versions_at(c, company_id, at):
         "WHERE company_id=? ORDER BY document_version",
         (company_id,),
     ).fetchall()
-    return {r["doc_id"]: r for r in rows if time_of(r["published_at"]) <= at}
+    eligible = {r["doc_id"]: r for r in rows if time_of(r["published_at"]) <= at}
+    if not eligible or not re.fullmatch("[a-z]{1,10}", company_id):
+        return eligible
+    # Fail closed after a newly detected filing until its complete index is verified.
+    path = c.execute("PRAGMA database_list").fetchone()[2]
+    if not path:
+        return eligible
+    progress = Path(path + ".filings") / "tracking" / (company_id.upper() + ".json")
+    try:
+        state = json.loads(progress.read_text(encoding="utf-8"))
+        entries = list(state["entries"].values())
+        active = [r for r in entries if time_of(r["accepted"]) <= at]
+        if not active:
+            return eligible
+        period = max(r["period"] for r in active)
+        relevant = [r for r in active if r["period"] == period and r["state"] != "reviewed_unchanged"]
+        if not relevant or any(r["state"] not in ("ready", "baseline") for r in relevant):
+            return {}
+        current = max(relevant, key=lambda r: (r["accepted"], r["number"]))
+        doc = current["doc_id"]
+        if doc not in eligible or eligible[doc]["url"] != current["url"]:
+            return {}
+        tracked = {r["doc_id"] for r in entries}
+        return {k: v for k, v in eligible.items() if k == doc or k not in tracked}
+    except FileNotFoundError:
+        return eligible
+    except (ValueError, KeyError, TypeError, OSError, AttributeError):
+        return {}
 
 
 def read_version(
