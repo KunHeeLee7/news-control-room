@@ -16,6 +16,9 @@ import { MINUTE, poll } from './lib/poll'
 const EMPTY = []
 const NO_FEED = { fresh: EMPTY, past: EMPTY, major: EMPTY, sources: EMPTY }
 
+// 상세를 열지 않고 목록 맨 위에 있을 때. 채팅은 찾아 둔 소식이 잠깐 사라지므로 뺀다.
+const atRest = () => !/\/|^#chat/.test(window.location.hash) && !document.querySelector('.list .in')?.scrollTop
+
 export default function App() {
   const { view, id } = useRoute()
   const [clock, setClock] = useState(isDemo ? DEMO_TIMES[0] : {}) // 시안용 시계. 서버 모드에서는 비어 있다
@@ -49,7 +52,7 @@ export default function App() {
     }
   }, [clock])
 
-  // 목록을 한 번도 받지 못했으면 1분마다 다시 시도한다. 받은 뒤에는 읽던 목록을 저절로 바꾸지 않는다.
+  // 목록을 한 번도 받지 못했으면 1분마다 다시 시도한다.
   useEffect(() => {
     if (failed && !feed) return poll(() => setClock((c) => ({ ...c })), MINUTE)
   }, [failed, feed])
@@ -64,10 +67,12 @@ export default function App() {
   }, [])
 
   // 새 소식 확인. 서버에는 1분마다 묻고, 시안에서는 밤 시간대를 고르면 한 번만 묻는다.
+  // 발표된 지 하루가 넘어 늦게 모은 소식은 알림이 없다. 읽는 중이 아니면 목록을 새로 받아 보여준다.
   useEffect(() => {
     if (!feed?.checkAfter) return
     let active = true
     let since = feed.checked_at
+    let alerted = false
     const check = async () => {
       const reply = await getNewEvents(since).catch(() => null)
       if (!active) return
@@ -77,8 +82,10 @@ export default function App() {
         const ids = reply.events.map((e) => e.id)
         setWaiting((old) => [...old.filter((e) => !ids.includes(e.id)), ...reply.events])
         setToastOpen(true)
+        alerted = true
       }
       if (isDemo) stop()
+      else if (reply && !alerted && atRest()) setClock((c) => ({ ...c }))
     }
     const stop = poll(check, feed.checkAfter)
     return () => {
@@ -183,7 +190,7 @@ export default function App() {
       if (!watch.result?.items) return null
       const inNews = { '전체 뉴스에서 열기': () => go(`home/${shownId}`) }
       const checked = watch.result.analysis_status === 'ready'
-      const later = checked ? '' : ' 아직 확인 중인 소식이 있어 나중에 나올 수도 있어요.'
+      const later = checked ? '' : ' 관련이 확인되면 나중에 나올 수도 있어요.'
       return (
         <BriefingDetail
           key={JSON.stringify([shownId, isOpen])}

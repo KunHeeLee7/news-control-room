@@ -59,11 +59,15 @@ export function evidenceKey(evidence) {
 
 export const isConfirmed = ({ evidence }) => evidenceKey(evidence) !== null
 
-// 확인되지 않은 연결은 빼고, 뺀 것이 있으면 '일부 확인 중'(partial)으로 바꾼다.
+const dayOf = (card) => card.matches[0].evidence[0].published_on
+
+// 확인되지 않은 연결은 빼고, 뺀 것이 있으면 '일부 미확인'(partial)으로 바꾼다.
+// 서버는 처리한 순서로 준다. 밀린 기사를 처리하면 오래된 소식이 위로 오므로 발표일이 늦은 순서로 놓는다.
 export function confirmed(result) {
   const items = result.items
     .map((card) => ({ ...card, matches: card.matches.filter(isConfirmed) }))
     .filter((card) => card.matches.length)
+    .sort((a, b) => dayOf(b).localeCompare(dayOf(a)))
   const dropped = result.items.some((card) => !card.matches.every(isConfirmed))
   const analysis_status = dropped && result.analysis_status === 'ready' ? 'partial' : result.analysis_status
   return { ...result, items, analysis_status }

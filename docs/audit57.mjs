@@ -125,11 +125,11 @@ function open({demo=false,picks=[],hash='',mock=()=>null}={}) {
   ui = {w,one,all,text,requests,click,type,close:()=>w.close(),
     submit:async value=>{await type(value); await click(one('main.on .detail textarea')?'.detail button[aria-label="보내기"]':'.list button[aria-label="보내기"]')},
     tick:async ()=>{
-      await until(()=>timers.size>0,'60s timer registered')
-      assert.equal(timers.size,1)
-      const [id,fn]=timers.entries().next().value
-      timers.delete(id)
-      await fn()
+      await until(()=>timers.size>1,'60s timers registered')
+      assert.equal(timers.size,2,'new events + company list')
+      const due=[...timers.values()]
+      timers.clear()
+      await Promise.all(due.map(fn=>fn()))
       await delay(35)
     },
     // One minute passes: fire every registered 60s timer without waiting for slow replies.
@@ -312,7 +312,7 @@ await test('T08 reject unsafe or incomplete evidence',async()=>{
   data.items[0].matches[0].evidence[1].url='not-a-web-link'
   data.items[0].matches[1].evidence.pop()
   const u=open({picks:['NVDA','AAPL'],mock:p=>p==='/briefings'?response(data):null})
-  await until(()=>u.text('.list').includes('아직 확인 중'),'pending')
+  await until(()=>u.text('.list').includes('아직 확인하지 못한'),'pending')
   assert.equal(u.all('.list .news').length,0)
 })
 await test('T09 unavailable and retry to empty',async()=>{
@@ -368,7 +368,8 @@ await test('R4 pending watchlist can recover in place',async()=>{
   let ready=false
   const u=open({picks:['NVDA'],mock:p=>p==='/briefings'&&!ready?
     response({checked_at:at,analysis_status:'partial',items:[]}):null})
-  await until(()=>u.text('.list').includes('아직 확인 중'),'pending')
+  await until(()=>u.text('.list').includes('아직 확인하지 못한'),'pending')
+  assert.ok(u.text('.list').includes('확인된 소식이 아직 없어요. 관련이'))
   ready=true
   await u.minute()
   await u.minute()
@@ -516,14 +517,14 @@ await test('W1 judgement finished later appears in the open tab without a new ev
   let done=false
   const u=open({picks:['NVDA','AAPL'],mock:p=>p==='/briefings'&&!done?
     response({...cards(['NVDA']),analysis_status:'partial'}):null})
-  await until(()=>u.text('.list').includes('아직 확인 중'),'one company judged')
-  assert.ok(!u.text('.list .news').includes('애플'))
+  await until(()=>u.text('.list').includes('아직 확인하지 못한'),'one company judged')
+  assert.ok(!u.text('.list .news').includes('애플')&&!u.text('.list').includes('확인된 소식이 아직 없어요'))
   done=true
   await u.minute()
   await until(()=>u.text('.list .news').includes('애플'),'second company in the open tab')
-  assert.ok(!u.text('.list').includes('아직 확인 중')&&!u.one('.toast'))
+  assert.ok(!u.text('.list').includes('아직 확인하지 못한')&&!u.one('.toast'))
   assert.equal(u.all('.list .news').length,1)
-  assert.equal(u.count('/events'),1)
+  assert.deepEqual([u.count('/briefings'),u.count('/events/new')],[2,1])
 })
 await test('W2 failed refresh keeps card, detail and draft, then recovers by itself',async()=>{
   let state='ok'
@@ -584,17 +585,17 @@ await test('W5 one timer per loop after switching tabs, companies and retrying',
     response({...cards(ts),analysis_status:'partial'}):null})
   for(let i=0;i<3;i++){
     u.w.location.hash='watch'
-    await until(()=>u.text('.list').includes('아직 확인 중'),'watch')
+    await until(()=>u.text('.list').includes('아직 확인하지 못한'),'watch')
     await u.click('.side .pick:nth-child(2)');await u.click('.side .pick:nth-child(2)')
     u.all('.list button').find(b=>b.textContent==='다시 시도').click()
     await delay(60)
-    assert.equal(u.timers(),2,'new events + open watch tab')
+    assert.equal(u.timers(),3,'new events + company list + open watch tab')
     u.w.location.hash='home'
     await until(()=>u.text('.list').includes('일반 기사'),'home')
-    assert.equal(u.timers(),1,'new events only')
+    assert.equal(u.timers(),2,'new events + company list')
   }
   u.w.location.hash='watch'
-  await until(()=>u.text('.list').includes('아직 확인 중'),'watch again')
+  await until(()=>u.text('.list').includes('아직 확인하지 못한'),'watch again')
   await delay(35)
   const before=['/briefings','/events/new'].map(u.count)
   await u.minute()
@@ -627,18 +628,18 @@ await test('W7 page opened while the server is down recovers by itself, alerts i
   down=false
   await u.minute()
   await until(()=>u.text('.list').includes('NVDA 이유'),'cards without a click')
-  await until(()=>u.timers()===2,'new events + open watch tab')
+  await until(()=>u.timers()===3,'new events + company list + open watch tab')
   await u.minute()
   await until(()=>u.text('.toast').includes('1개'),'new event alert')
 })
 await test('W8 demo clock asks for new news only once',async()=>{
   const u=open({demo:true})
   await until(()=>u.one('.list .news'),'demo')
-  assert.equal(u.timers(),0)
+  assert.equal(u.timers(),1,'company list only')
   await u.click('.demo button:nth-child(4)')
   await u.minute()
   await until(()=>u.text('.toast').includes('새 소식'),'alert')
-  assert.equal(u.timers(),0)
+  assert.equal(u.timers(),1,'company list only')
 })
 // 6.6.3-6.6.4: a follow-up or new evidence arrives while the detail is open.
 const none=status=>response({checked_at:at,analysis_status:status,items:[]})
@@ -783,6 +784,80 @@ await test('V7 same version back after a gap keeps the conversation',async()=>{
   assert.ok(!u.text('.detail').includes('내용이 바뀌었어요'))
   await u.submit('이어서')
   assert.deepEqual(u.asks().at(-1).history,[{question:'첫 질문',answer:'NVDA 응답'}])
+})
+// 6.6.5: the page is already open while the filings are being prepared.
+await test('V8 companies registered later appear in the open page one by one',async()=>{
+  let ready=0
+  const u=open({picks:['NVDA','AAPL'],hash:'#watch',mock:p=>p==='/companies'?response(companies.slice(0,ready)):null})
+  await until(()=>u.text('.list').includes('아직 고를 수 있는 기업이 없어요'),'not ready')
+  await u.minute()
+  assert.ok(u.text('.list').includes('아직 고를 수 있는 기업이 없어요'),'still not ready')
+  assert.equal(u.count('/briefings'),0)
+  ready=1
+  await u.minute()
+  await until(()=>u.text('.list').includes('NVDA 이유'),'first company')
+  assert.equal(u.all('.side .pick').length,1)
+  ready=2
+  await u.minute()
+  await until(()=>u.all('.side .pick').length===2,'second company')
+  await until(()=>u.text('.list .news').includes('애플'),'news of the second company')
+  assert.deepEqual(JSON.parse(u.w.localStorage.getItem('watch-tickers')),['NVDA','AAPL'])
+})
+await test('V9 older news collected late fills the open list only while it is at rest',async()=>{
+  const old=(id,title_ko)=>({...event,id,title_ko,place:'past'})
+  let lists={...feed,fresh:[],sources:[]}
+  let news=[]
+  const u=open({mock:p=>p==='/events'?response(lists):p==='/events/new'?response({checked_at:later,events:news}):null})
+  await until(()=>u.text('.list').includes('새로 들어온 소식은 없어요'),'empty')
+  lists={...lists,past:[old('a','지난 기사')]}
+  await u.minute()
+  await until(()=>u.text('.list').includes('지난 기사'),'late news without a reload')
+  assert.ok(!u.one('.toast'))
+
+  await u.click('.list .news h3 button') // reading a detail
+  lists={...lists,past:[old('b','둘째 기사'),...lists.past]}
+  await u.minute()
+  assert.ok(!u.text('.list').includes('둘째 기사'),'detail open')
+  await u.click('.detail .bar button')
+  u.one('.list .in').scrollTop=300 // reading further down
+  await u.minute()
+  assert.ok(!u.text('.list').includes('둘째 기사'),'scrolled')
+  u.one('.list .in').scrollTop=0
+  await u.minute()
+  await until(()=>u.text('.list').includes('둘째 기사'),'back at the top')
+
+  news=[feed.fresh[0]]
+  await u.minute()
+  await until(()=>u.text('.toast').includes('1개'),'alert')
+  news=[]
+  const loads=u.count('/events')
+  await u.minute()
+  assert.ok(u.text('.toast').includes('1개'),'the alert waits for its button')
+  assert.equal(u.count('/events'),loads)
+})
+await test('V10 newest announcement first, and the reason says whose it is',async()=>{
+  const card=(event_id,day,tickers)=>{
+    const [item]=cards(tickers).items
+    return {...item,event_id,title_ko:day,matches:item.matches.map(m=>
+      ({...m,evidence:[{...m.evidence[0],published_on:day},m.evidence[1]]}))}
+  }
+  const u=open({picks:['NVDA','AAPL'],mock:p=>p==='/briefings'?response({checked_at:at,analysis_status:'ready',
+    items:[card('old','2026-10-08',['NVDA']),card('new','2026-12-24',['NVDA','AAPL']),card('mid','2026-12-16',['AAPL'])]}):null})
+  await until(()=>u.all('.list .news').length===3,'cards')
+  assert.deepEqual(u.all('.list .news h3').map(h=>h.textContent),['2026-12-24','2026-12-16','2026-10-08'])
+  assert.deepEqual(u.all('.list .two').map(p=>p.textContent),['엔비디아 · NVDA 이유 1','AAPL 이유 1','NVDA 이유 1'])
+})
+await test('V11 only a short key value takes the large slot',async()=>{
+  const long='화이트칼라 일자리 해외 이전 방지'
+  const u=open({mock:p=>p==='/events'?response({...feed,fresh:[],past:[
+    {...event,id:'long',place:'past',key_value:long},{...event,id:'rate',place:'past',key_value:'4.25%'}]}):null})
+  await until(()=>u.all('.list .news').length===2,'cards')
+  assert.deepEqual(u.all('.list .n').map(n=>n.textContent),['4.25%'])
+  assert.ok(u.text('.list .news .sm').includes('요건 · '+long))
+  await u.click('.list .news h3 button')
+  assert.ok(!u.one('.detail .big')&&u.text('.detail .kv').includes(long))
+  await u.click('.list .news:nth-of-type(2) h3 button')
+  assert.equal(u.text('.detail .big'),'4.25%')
 })
 const baseline=tests.filter(t=>/^[TR]/.test(t.name))
 assert.equal(baseline.length,20)

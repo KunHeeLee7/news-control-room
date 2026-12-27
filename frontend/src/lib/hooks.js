@@ -33,20 +33,19 @@ export function useWatch(open) {
   const [picked, setPicked] = useState(loadPicked)
   const [result, setResult] = useState(null) // { tickers, checked_at, analysis_status, items, requestError }
 
+  // 공시 준비가 끝나거나 기업이 늘면 열어 둔 화면에도 나타나도록 1분마다 다시 받는다.
   useEffect(() => {
     let active = true
-    getCompanies()
-      .then((list) => active && setCompanies(list))
-      .catch(() => active && setFailed(true))
+    const load = () =>
+      getCompanies()
+        .then((list) => active && setCompanies(list))
+        .catch(() => active && setFailed(true))
+    const stop = poll(load, MINUTE, 0)
     return () => {
       active = false
+      stop()
     }
   }, [tries])
-
-  // 기업 목록을 받지 못했으면 1분마다 다시 시도한다.
-  useEffect(() => {
-    if (failed && !companies) return poll(() => setTries((n) => n + 1), MINUTE)
-  }, [failed, companies])
 
   // 서버에 없는 티커가 하나라도 섞이면 요청 전체가 거절되므로 목록에 있는 것만 보낸다.
   const tickers = (companies ?? []).map((c) => c.ticker).filter((t) => picked.includes(t)).join()
