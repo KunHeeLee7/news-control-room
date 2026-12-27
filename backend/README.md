@@ -573,6 +573,43 @@ with TemporaryDirectory() as folder:
 
 현재는 SQLite와 파이썬 표준 라이브러리로 조회한다. 기존 기사 벡터 실험 모듈을 호출하지 않는다. 대량 누적 시 제목 비교 비용과 실제 사건 30건의 판별 정확도는 아직 측정하지 않았다.
 
+## 6.2-A 미국 공식 발표 4곳 수집
+
+[수집 코드](app/us_feeds.py) · [장애 시험](tests/test_us_feeds.py) · [실측](../docs/검증결과.md#62-a-실제-공급량과-장애-격리) · [오프라인 검증](../docs/audit62a.py)
+
+`backend`에서 아래 두 방식 중 하나를 실행한다. API 키는 쓰지 않는다. 한 번의 명령으로 네 곳을 독립적으로 확인하고 종료한다. 수집한 글은 SQLite에서 분석 대기 상태다. 서버 자동 시작과 주기 실행은 6.5 범위다.
+
+| 목적 | 명령 |
+|---|---|
+| 별도 DB로 1회 점검 | `uv run --frozen python -m app.us_feeds --check` |
+| 실제 서비스 DB로 1회 수집 | `uv run --frozen python -m app.us_feeds --run` |
+
+점검은 `data/check62a/<실행 ID>/`에 각 출처 응답, `test.sqlite3`, `result.json`을 남긴다. 원문 및 DB는 Git에 넣지 않는다. 점검 직후 다음 명령을 실행하면 점검 DB를 읽기 전용으로 열고, 별도 임시 DB에서 출처별로 429를 모의해 복구 결과까지 비교한다.
+
+```powershell
+$check = Get-ChildItem -Directory .\data\check62a | Where-Object Name -Match '^\d{8}T\d{12}Z$' | Sort-Object Name -Descending | Select-Object -First 1
+uv run --frozen python ..\docs\audit62a.py $check.FullName
+```
+
+### 출처와 저장 범위
+
+| 원발행 주체 | 수집 경로 | 저장할 자료와 주의점 |
+|---|---|---|
+| 연방준비제도 이사회 | [통화정책](https://www.federalreserve.gov/feeds/press_monetary.xml) | [기존 수집기](#62-연준-공식-발표-수집)를 그대로 호출한다. 발표 HTML 문단만 읽는다. |
+| 미국 노동부 | [보도자료](https://www.dol.gov/rss/releases.xml) | 고용·실업수당·노동정책 등의 RSS 설명을 저장한다. 노동부의 HTTP 원문 주소는 같은 호스트의 HTTPS로 통일한다. |
+| 미국 에너지정보청 | [Today in Energy](https://www.eia.gov/rss/todayinenergy.xml) | 에너지 동향의 RSS 요약을 저장한다. 전체 기사나 그래프는 포함하지 않는다. |
+| 미국 백악관 | [대통령 조치](https://www.whitehouse.gov/presidential-actions/feed/) | 무역·산업 정책 등을 포함한다. 피드의 공식 본문 문단만 추출하고 메뉴와 전재 문구를 제외한다. 모든 항목이 경제 관련인 것은 아니다. |
+
+[연준](https://www.federalreserve.gov/disclaimer.htm) · [노동부](https://www.dol.gov/general/aboutdol/copyright) · [에너지정보청](https://www.eia.gov/about/copyrights_reuse.php) · [백악관](https://www.whitehouse.gov/copyright/)의 이용 안내를 참고한다. 정부가 직접 제공한 텍스트에 한정한다. 출처·발표일·원문 링크를 유지하고 제3자 권리 표시 자료를 제외한다. EIA 번역을 표시할 때는 번역 주체도 명시한다. 시각은 RSS가 제공한 값이며 실제 최초 공개 순간을 독립 검증한 값은 아니다.
+
+### 장애가 생기면
+
+- 기본 확인 간격은 출처별 최소 15분이다. 점검은 매번 빈 DB를 만들기 때문에 예약용으로 쓰지 않는다. 429는 서버의 대기 지시와 기본 간격 중 긴 쪽을 따른다. 실패한 출처는 기존 성공 위치를 유지한다. 다음 회차에 피드에 남은 URL을 다시 대조한다.
+- 같은 서비스 DB에는 `Collectors` 인스턴스 하나를 유지한다. `submit()`은 출처별 작업을 즉시 반환한다. 아직 실행 중인 출처만 건너뛴다. 6.5에서 예약할 때는 이전 회차가 전부 끝나기를 기다리지 않고 다시 호출한다. 별도 명령을 중복 실행하거나 기존 연준 명령과 동시에 실행하지 않는다.
+- 정상 빈 피드와 장애를 구별한다. `results`에서 출처별 `ok`, `waiting`, `disabled`, `error`와 `quarantined`를 확인한다. 한 곳이 실패해도 나머지 저장은 유지된다. 점검 중 저장 건수가 0인 출처가 있으면 완전 성공으로 표시하지 않는다.
+- 새 세 피드에서 불완전한 URL과 한 응답 내 서로 다른 내용이 같은 URL을 쓰는 경우 모두 `<DB>.quarantine/`에 보류한다. 동일 항목의 반복은 한 번만 센다. 모든 링크가 잘못되면 해당 출처는 오류다. 회차 간 같은 URL의 변경분은 기존 `<DB>.corrections/`에 보존한다. 두 폴더를 6.5-C 복원 범위에 포함한다.
+- 발행 기관과 도메인은 분리돼도 네트워크, DNS, 저장 공간과 SQLite는 공유한다. 같은 사건을 서로 보도했을 때 신뢰도를 네 배로 계산할 수 없다. 서비스 중단으로 피드에서 사라진 자료의 복구는 6.7-A에서 따로 확인한다.
+
 ## 6.2 연준 공식 발표 수집
 
 [수집기](app/fed_feed.py) · [시험](tests/test_fed_feed.py) · [검증 결과](../docs/검증결과.md#62-연준-공식-발표-수집) · [오프라인 대조](../docs/audit62.py)

@@ -141,6 +141,11 @@ def parse_release(data):
 def _download(client, url, clock):
     if url != FEED and not LINK.fullmatch(url):
         raise FeedError("invalid_url")
+    return request_bytes(client, url, clock)
+
+
+def request_bytes(client, url, clock):
+    """Read a fixed, caller-approved feed or a validated Fed detail URL."""
     with client.stream("GET", url, follow_redirects=False) as response:
         if response.status_code != 200:
             wait = response.headers.get("retry-after", "").strip()
@@ -161,10 +166,10 @@ def _download(client, url, clock):
         return bytes(data)
 
 
-def _archive(db, item):
+def _archive(db, item, *, suffix="corrections"):
     """Durably preserve changed input before advancing the source position."""
     content = json.dumps(item, ensure_ascii=False, sort_keys=True)
-    folder = db.path.with_name(db.path.name + ".corrections")
+    folder = db.path.with_name(db.path.name + "." + suffix)
     folder.mkdir(exist_ok=True)
     target = folder / (_digest(content) + ".json")
     if target.exists():
@@ -186,15 +191,24 @@ def _archive(db, item):
 
 
 def _collect(db, sid, client, clock, position, pause, record):
-    now = clock()
-
     def get(url):
         data = _download(client, url, clock)
         if record:
             (record / url.rsplit("/", 1)[1]).write_bytes(data)
         return data
 
+    requested_at = clock()
     items = parse_feed(get(FEED))
+
+    def detail(url):
+        pause(1)
+        return parse_release(get(url))
+
+    return save_entries(db, sid, clock, position, items, requested_at, detail=detail)
+
+
+def save_entries(db, sid, clock, position, items, now, *, detail=None):
+    """Commit a feed snapshot only after all changed inputs have been preserved."""
     recent = position.get("recent", {})
     latest = position.get("through", "")
     updated = dict(recent) if not items else {}
@@ -214,8 +228,8 @@ def _collect(db, sid, client, clock, position, pause, record):
         if existing and saved and saved["meta"] == meta and now < time_of(saved["checked"]) + REFRESH:
             updated[url] = saved
             continue
-        pause(1)
-        item["body"] = parse_release(get(url))
+        if detail is not None:
+            item["body"] = detail(url)
         digest = _digest(item["title"] + "\n" + item["body"])
         if existing and (
             existing["content_hash"] != digest or existing["published_at"] != item["published_at"]
@@ -230,7 +244,7 @@ def _collect(db, sid, client, clock, position, pause, record):
         "phase": "incremental" if position else "initial",
         "source_id": sid,
         "items": len(items),
-        "details": len(fetched),
+        "details": len(fetched) if detail is not None else 0,
         "new": len(result["new"]),
         "corrections": corrections,
         "through": latest or None,
@@ -239,18 +253,27 @@ def _collect(db, sid, client, clock, position, pause, record):
 
 def poll(db, client, *, now=None, pause=time.sleep, record=None):
     """Poll once when due. Persist wait periods even across process restarts."""
+
+    def collect(sid, clock, position):
+        return _collect(db, sid, client, clock, position, pause, record)
+
+    return poll_source(db, NAME, FEED, INTERVAL, collect, now=now)
+
+
+def poll_source(db, name, feed_url, interval, collect, *, now=None):
+    """Keep cooldowns, cursors and commits scoped to the registered source."""
     fixed = time_of(now) if now is not None else None
 
     def clock():
         return fixed or time_of()
 
     now = clock()
-    sid = db.source(NAME, "official", FEED, INTERVAL)
+    sid = db.source(name, "official", feed_url, interval)
     with db.transaction() as c:
         row = c.execute("SELECT * FROM sources WHERE id=?", (sid,)).fetchone()
     if not row["enabled"]:
         return {"status": "disabled", "source_id": sid}
-    delay = timedelta(minutes=max(row["interval_min"], INTERVAL))
+    delay = timedelta(minutes=max(row["interval_min"], interval))
     if row["last_error"] and "|" in row["last_error"]:
         due = time_of(row["last_error"].split("|", 1)[1])
     elif row["last_success_at"]:
@@ -259,15 +282,18 @@ def poll(db, client, *, now=None, pause=time.sleep, record=None):
         due = now
     if now < due:
         return {"status": "waiting", "source_id": sid, "retry_at": stamp(due)}
-    position = json.loads(row["cursor_value"] or "{}")
     try:
-        return _collect(db, sid, client, clock, position, pause, record)
+        position = json.loads(row["cursor_value"] or "{}")
+        return collect(sid, clock, position)
     except FeedError as exc:
         code, retry = exc.code, exc.retry
     except httpx.HTTPError as exc:
         code, retry = ("timeout" if isinstance(exc, httpx.TimeoutException) else "network"), None
     except (sqlite3.Error, OSError):
         code, retry = "storage", None
+    except Exception:
+        db.source_error(sid, f"source_exception|{stamp(clock() + delay)}")
+        raise
     until = stamp(max(clock() + delay, retry or now))
     db.source_error(sid, f"{code}|{until}")
     return {"status": "error", "source_id": sid, "error": code, "retry_at": until}
