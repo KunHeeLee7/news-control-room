@@ -11,7 +11,7 @@ from .db import KST
 from .rngd import RngdClient
 from .schemas import HISTORY
 
-PROMPT_VERSION = 10
+PROMPT_VERSION = 11
 STYLE = (
     "경제를 처음 접하는 사람에게 친구처럼 설명하듯 쓰세요. 모든 문장은 ‘~요’로 끝내세요. "
     "한 문장에는 한 가지 내용만 담고 짧게 끊으세요. "
@@ -80,8 +80,12 @@ def prompt(data: AnswerInput) -> str:
             fact.update(kind="event" if fact["number"] == 1 else "filing", published_on=date)
         filing_day = _display_date(data.published_on[1])
         focus = (
-            "이어서 묻는 질문입니다. 앞선 답변을 반복하지 말고 새로 묻는 내용만 답하세요. "
+            # A fixed event-filing-limits outline made every follow-up repeat the first answer (issue 4).
+            "이어 묻는 질문입니다. 첫 문장부터 새로 물은 내용만 답하고 history의 문장과 설명을 다시 쓰지 마세요. "
             "앞선 문답이 이 소식이나 기업에 관한 것이고 막연히 더 물으면 앞에서 말하지 않은 사실을 하나 골라 쓰세요. "
+            "공시 설명을 물었는데 앞에서 말한 내용뿐이면 그 내용만 한 문장으로 답하고 보류하지 마세요. "
+            "‘더 확인할 점’이나 ‘아직 모르는 점’을 물으면 보류하지 말고, 이 발표의 어떤 조치가 이 회사의 어떤 사업에 "
+            "미칠 영향을 더 확인해야 하는지 두 자료를 들어 한두 문장으로 쓰세요. "
             if data.history
             else "연관성을 물었다면 소식의 어떤 내용이 이 기업의 어떤 사업에 닿는지 짧게 설명하세요. "
         )
@@ -97,6 +101,7 @@ def prompt(data: AnswerInput) -> str:
             "좋은 소식인지 나쁜 소식인지 물으면 단정하지 말고, 자료에 적힌 조치와 위험을 말한 뒤 "
             "실제 영향은 아직 확인되지 않았다고 쓰세요. 자료에 없는 개별 적용이나 실제 결과는 "
             "추정하거나 관련 설명으로 대신하지 말고 보류하세요. "
+            "facts는 원문의 일부이므로 금액이나 조건이 원문에 없다고 단정하지 마세요. "
             "citations에는 답에 실제로 쓴 자료 번호만 한 번씩 넣으세요. "
             '예시는 {"answer":"한국어 답변","citations":[1]}입니다. ' + focus
         )

@@ -114,12 +114,37 @@ def test_company_match_and_generated_answer_share_rules(tmp_path):
         "경로: //가짜",
         "매출: $변수",
         "매출: $100\n자료",
-        "업종: A&B",
+        "업종: &lt;b&gt;",
+        "업종: A&amp;B",
+        "업종: A&#38;B",
+        "검색: 가&나=다",
+        "업종: A&&B",
+        "&업종",
+        "업종&",
     ],
 )
 def test_symbols_cannot_introduce_markup_or_references(value):
     with pytest.raises(ValueError):
         plain_korean(value)
+
+
+@pytest.mark.parametrize(
+    "name", ["DB&I", "AT&T", "R&D", "S&P 500", "Johnson & Johnson", "연구&개발", "Ｒ＆Ｄ"]
+)
+def test_company_answer_keeps_names_with_an_ampersand(tmp_path, name):
+    """Issue 3. A filing's own wording such as DB&I made the whole answer fail with 503."""
+    db = make_db(tmp_path)
+    Probe(db).run()
+    answer = f"공시에서 {name}(이)라는 표현을 확인했습니다."
+
+    def generate(data):
+        return {"answer": answer, "citations": (1, 2)}
+
+    with TestClient(create_app(db, answerer=generate)) as client:
+        question = {"event_id": "rule", "ticker": "CHIP", "question": "어떤 관련이 있어?"}
+        reply = client.post("/ask", json=question)
+        assert reply.status_code == 200
+        assert unicodedata.normalize("NFKC", answer) in reply.json()["answer"]
 
 
 def test_rejected_output_never_echoes_provider_text(db):
