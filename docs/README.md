@@ -28,7 +28,7 @@
 
 ## 발표 자료
 
-[화면 시안](diagrams/화면설계_전체.png) · [전체 구조](diagrams/NewsControlRoom_Overview.png) · [알림 동작](diagrams/흐름도5_새소식알림.png)
+[현재 화면](images/화면_기업별소식.png) · [기획 때 화면 시안](diagrams/화면설계_전체.png) · [전체 구조](diagrams/NewsControlRoom_Overview.png) · [알림 동작](diagrams/흐름도5_새소식알림.png)
 
 - [프로그램 흐름 PDF 5쪽](diagrams/NewsControlRoom_Flows.pdf) · 전체, 수집, 발행, 브리핑, 질문 순서
 - [데이터 설계 PDF 3쪽](diagrams/NewsControlRoom_DB_Atlas.pdf) · 저장 위치, 관계도, 평가 기준
