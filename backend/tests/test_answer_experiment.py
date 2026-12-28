@@ -39,9 +39,12 @@ def test_dates_and_history_no_fourth_call(corpus):
     assert [row["evidence"] for row in rows] == [2, 2, 0, 0]
     for i, call in enumerate(client.generate.call_args_list):
         body = json.loads(call.args[0].splitlines()[-1])
-        assert run.PROMPT_VERSION == 5
+        assert run.PROMPT_VERSION == 6
         assert list(body)[-1] == "question"
-        assert ("앞선 답변을 반복하지 말고" in call.args[0]) == (i > 0)
+        assert ("이어 묻는 질문입니다" in call.args[0]) == (i > 0)
+        # Issue 4. A fixed two-part outline made each follow-up repeat the first answer.
+        assert ("두 번째 문장은" in call.args[0]) == (i == 0)
+        assert "citations" in call.args[0] and "[1,2]" in call.args[0]
         assert ("연관성을 물었다면" in call.args[0]) == (i == 0)
         assert (
             "2023년 10월 17일 기준 원문" in call.args[0] and "2023년 2월 24일 공시 당시" in call.args[0]
