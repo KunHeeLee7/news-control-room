@@ -2,7 +2,7 @@
 
 [경제 뉴스 RSS 기획서](prd-경제뉴스RSS.md) · [작업 분해 지침](../ai-dev-tasks/generate-tasks.md) · [실행 지침](../ai-dev-tasks/process-task-list.md)
 
-2026년 12월 28일 · 박민호 · [1.4 검증 결과](검증결과.md#rss-14-출처별-요청-검증) 승인 완료 · 하위 작업 4/22 승인 · 다음 1.5
+2026년 12월 29일 · 박민호 · [장중 공급량·약관 비교](RSS-1.5-A.md) · 1.4 승인 및 커밋 `c373c54` · 하위 작업 4/22 승인 · [1.5 앱 실수신 검증 보류](검증결과.md#rss-15-두-피드-실수신-확인)
 
 **먼저 보여 줄 결과**　1.5에서 앱이 실제로 읽은 시장 보도와 은행규제 발표 건수를 각각 보여 준다. 3.4에서는 공식 발표가 없는 날에도 홈에서 원문을 열 수 있게 한다. 번역을 켜기 전까지 수집·저장·표시에 쓰는 모델 호출은 0회다.
 
@@ -12,6 +12,7 @@
 - 1.2 · [HTTP 수신](../backend/app/rss_fetch.py) · [모의 HTTP 시험](../backend/tests/test_rss_fetch.py) · [개발 기록](개발기록.md#rss-12-등록된-피드-수신) · [검증 결과](검증결과.md#rss-12-http-수신-검증)
 - 1.3 · [RSS·Atom 판독](../backend/app/rss_parse.py) · [항목 시험](../backend/tests/test_rss_parse.py) · [개발 기록](개발기록.md#rss-13-제목과-발행-시각-검증) · [검증 결과](검증결과.md#rss-13-기사-항목-검증)
 - 1.4 · [조건부 요청](../backend/app/rss_fetch.py) · [출처별 대기](../backend/app/rss_poll.py) · [가상 시계 시험](../backend/tests/test_rss_poll.py) · [개발 기록](개발기록.md#rss-14-출처별-재시도와-요청-간격) · [검증 결과](검증결과.md#rss-14-출처별-요청-검증)
+- 1.5 · [일회성 수신 도구](../backend/app/rss_probe.py) · [수신 결과 시험](../backend/tests/test_rss_probe.py) · [개발 기록](개발기록.md#rss-15-두-출처-실수신-실험) · [검증 결과](검증결과.md#rss-15-두-피드-실수신-확인)
 
 아래 경로는 저장소 루트 기준이다. 나머지 신규 파일명은 제안이며 공용 파일은 실제 연결 위치가 확정된 뒤 필요한 부분만 수정한다.
 
@@ -22,7 +23,7 @@
 | 3.1 | `backend/app/rss_api.py`, `frontend/src/api/rss.js` | `backend/app/main.py`, `frontend/src/api/http.js`, `frontend/src/api/index.js`에서 합의한 조회 방식과 서버·예시 구분을 적용한다 |
 | 3.2~3.4 | `frontend/src/components/RssHeadlines.jsx`, `frontend/src/lib/rss.js`, `frontend/src/lib/rss.test.js` | `frontend/src/App.jsx`, `frontend/src/components/ListPane.jsx`, `frontend/src/lib/time.js`, `frontend/src/index.css`는 기준본의 연결 후보이다. 화면 개편본에서 위치를 다시 확인한다. `frontend/src/lib/poll.js`와 `frontend/src/components/ExternalLink.jsx`는 재사용을 검토한다 |
 | 4.1~4.4 | `backend/app/rss_translate.py` | `backend/app/budgets.py`, `backend/app/rngd.py`, `backend/app/news_loop.py`의 기존 호출 장부와 자동 분석 예산을 사용한다. 3단계 목록에 번역 상태만 추가한다 |
-| 1~5 검증 | `backend/tests/test_rss_sources.py`, `backend/tests/test_rss_fetch.py`, `backend/tests/test_rss_parse.py`, `backend/tests/test_rss_poll.py`, `backend/tests/test_rss_store.py`, `backend/tests/test_rss_worker.py`, `backend/tests/test_rss_api.py`, `backend/tests/test_rss_translate.py`, `backend/tests/test_rss_integration.py` | 기존 `backend/tests/`의 피드·공시·API·질문·저장 시험과 `frontend/src/lib/poll.test.js`를 함께 확인한다. 5단계 실측에 1.5의 관찰 도구를 재사용한다 |
+| 1~5 검증 | `backend/tests/test_rss_sources.py`, `backend/tests/test_rss_fetch.py`, `backend/tests/test_rss_parse.py`, `backend/tests/test_rss_poll.py`, `backend/tests/test_rss_probe.py`, `backend/tests/test_rss_store.py`, `backend/tests/test_rss_worker.py`, `backend/tests/test_rss_api.py`, `backend/tests/test_rss_translate.py`, `backend/tests/test_rss_integration.py` | 기존 `backend/tests/`의 피드·공시·API·질문·저장 시험과 `frontend/src/lib/poll.test.js`를 함께 확인한다. 5단계 실측에 1.5의 관찰 도구를 재사용한다 |
 | 기록 | 이 작업 목록 | 합의한 변경만 [API 명세서](API명세서.md)·[ERD](ERD.md)·[로직 흐름도](로직흐름도.md)·[실행 안내](실행안내.md)에 반영한다. 실제 변경과 시험 기록은 [개발 기록](개발기록.md)·[검증 결과](검증결과.md)에 남긴다 |
 
 ## 작업
@@ -37,6 +38,10 @@
   - [x] **1.3 제목과 발행 시각 검증** · RSS-02, RSS-06. 피드 형식을 XML 루트로 판별하고 ID·매체·제목·원문 URL·발행·수정 시각을 읽는다. **확인**　본문 없는 유효 기사는 남긴다. 날짜 누락·미래 발행·허용 밖 링크는 해당 항목만 제외한다. 수집·수정 시각을 발행 시각으로 대신 쓰지 않는다. DTD·외부 엔티티·깨진 XML은 거부하고 HTML은 실행하지 않는다.
   - [x] **1.4 출처별 재시도와 요청 간격 적용** · RSS-01, RSS-06. 조건부 요청과 대기 상태를 출처별로 둔다. **확인**　가상 시계로 304는 정상 무변경, 403은 점검, 429·503은 Retry-After 또는 재시도 대기로 구분한다. 대기 중인 출처의 재요청은 0회이고 다른 출처는 정시에 조회한다.
   - [ ] **1.5 앱에서 실제 피드 두 곳 읽기** · RSS-01, RSS-02, RSS-06. 허용된 출처만 일회성으로 읽고 응답 상태·수신 건수·제외 사유·고유 URL 수·최신 발행 시각을 출력한다. **확인**　두 출처별 원문 표본과 결과를 대조한다. 브라우저에서 본 40건과 15건은 과거 관측치다. 연결 실패는 그대로 기록한다. 운영 DB 쓰기·모델 호출·원문 덤프 저장은 0건이다.
+    - 12/29 보완 · [공급량 비교](검증결과.md#rss-15-공급량-비교). 같은 시각 기준 1·6·24시간의 URL 중복 제거 수, 발행이 있었던 시간대 수와 간격을 검산한다. 경계 시각·중복·몰림·빈 응답·연결 실패를 나눠 시험한다. 두 등록처의 실행 결과는 Git 제외 경로에 집계만 남긴다. 저장 실패를 알리고 이전 기록을 보존한다.
+    - 추가 후보는 브라우저에서 공급량·주제·이용 조건만 비교한다. 장중·장외·주말 반복 관측과 새 출처 연결은 별도 제안으로 둔다. 이번 관측으로 1.5 실수신이나 사이트 반영을 통과 처리하지 않는다.
+    - [x] **1.5-A 공급처 비교 조사** · 12/29 요청. Benzinga 및 추가 미국 뉴스 출처에서 공통 관측 시각, 시간별 발행량, 주제·중복 제외, 출처별 사용 조건과 불확실성을 남긴다. 뉴욕 현지 09:30부터 한 시간씩 6구간 각각 10건, 끝 30분은 비례 5건으로 점검하고 일일 100건은 현지 달력일로 구분한다. 진행 중인 구간과 최근 24시간은 참고치다. 표본 잘림·장애·앱 표시 권한 미확인을 구분하고 실제로 보지 못한 구간은 보류한다. 새 수집기 등록과 운영 연동은 범위 밖이다.
+      - [실측·약관 대조](RSS-1.5-A.md) · [판정](검증결과.md#rss-15-a-장중-공급량과-이용-범위). 2시간 294개 고유 링크, 사건 표본 5·7건. 계량 목표 미입증. 후속 후보는 TickerTick 종합과 관심 기업 별도 조회다. 조사분 승인. 1.5-B~F 시험은 별도 일괄 승인했고 운영 활성화는 보류한다.
 
 ### 2. 저장과 장애 복구
 
