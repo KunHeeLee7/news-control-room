@@ -1,0 +1,240 @@
+{
+  "phase": "5.5",
+  "base_commit": "869a4a1",
+  "mode": "live",
+  "case_count": 1,
+  "scope": "과거 공식 문서 1건을 두 번 수집. 날짜는 UTC, 지연은 클라이언트에서 측정한 밀리초.",
+  "ticker": "NVDA",
+  "model": "furiosa-ai/gemma-4-31B-it-FP8-block",
+  "embedding": "furiosa-ai/Qwen3-Embedding-8B",
+  "dimension": 4096,
+  "source": "https://www.govinfo.gov/content/pkg/FR-2023-10-25/html/2023-23055.htm",
+  "filed_utc": "2023-10-18T12:45:00Z",
+  "source_sha256": "11a0e6c10dd0ca87913d7e27a8ca38717d03dab20dfb930593ce6249cd712752",
+  "filing": "https://www.sec.gov/Archives/edgar/data/1045810/000104581023000017/nvda-20230129.htm",
+  "document_id": "nvda-fy23",
+  "document_version": 1,
+  "filing_published_on": "2023-02-24",
+  "verified_paragraphs": 289,
+  "runs": [
+    {
+      "run": 1,
+      "utc": "2026-12-26T15:23:50.749590+00:00",
+      "collected_utc": "2026-12-26T15:23:52.783158Z",
+      "report_sha256": "ddd0a1dc5cbf0a48c4f492cbd9f58805209a756d5fc53ef08c7be2c6d753aec9",
+      "prompt_versions": {
+        "match": 5,
+        "answer": 2
+      },
+      "article_id": 1,
+      "event_id": "a6c08f27cf1c488db8c6cc209bcf176d",
+      "revision": 1,
+      "importance": 4,
+      "relation": "indirect",
+      "top5": [
+        "risk-151",
+        "business-65",
+        "risk-150",
+        "risk-153",
+        "risk-148"
+      ],
+      "cited_part": "risk-151",
+      "replay": {
+        "counts": {
+          "articles": 1,
+          "events": 1,
+          "event_versions": 1,
+          "event_companies": 1
+        },
+        "extra_calls": 0,
+        "idle": true
+      },
+      "missing_filing_control": {
+        "held": true,
+        "feed_kept": true,
+        "no_briefing": true,
+        "abstained": true,
+        "no_calls": true
+      },
+      "questions": [
+        {
+          "turn": 1,
+          "history": 0,
+          "citations": [
+            1,
+            2
+          ],
+          "http": 200,
+          "status": "answered",
+          "same_pair": true
+        },
+        {
+          "turn": 2,
+          "history": 1,
+          "citations": [
+            1,
+            2
+          ],
+          "http": 200,
+          "status": "answered",
+          "same_pair": true
+        }
+      ],
+      "calls": [
+        {
+          "stage": "label",
+          "task": "generate",
+          "ms": 1063,
+          "outcome": "ok"
+        },
+        {
+          "stage": "card",
+          "task": "generate",
+          "ms": 4172,
+          "outcome": "ok"
+        },
+        {
+          "stage": "query",
+          "task": "embed",
+          "ms": 359,
+          "outcome": "ok"
+        },
+        {
+          "stage": "relation",
+          "task": "generate",
+          "ms": 2859,
+          "outcome": "ok"
+        },
+        {
+          "stage": "question",
+          "task": "generate",
+          "ms": 2703,
+          "outcome": "ok"
+        },
+        {
+          "stage": "follow_up",
+          "task": "generate",
+          "ms": 2890,
+          "outcome": "ok"
+        }
+      ],
+      "model_calls_ms": 14046,
+      "server_ms": 14672,
+      "automated_checks": true,
+      "ledger_verified": true,
+      "review": "접수일을 발표일로 설명해 수정 필요. 과거 공시와 새 조치의 적용 범위 구분 필요."
+    },
+    {
+      "run": 2,
+      "utc": "2026-12-26T15:27:03.100776+00:00",
+      "collected_utc": "2026-12-26T15:27:05.153625Z",
+      "report_sha256": "f4cda83b26d299a0e5f051d0d53852faac4e8301ab0b6f25b127cc92780042e2",
+      "prompt_versions": {
+        "match": 6,
+        "answer": 3
+      },
+      "article_id": 1,
+      "event_id": "62540b7fb14748abbd6510471bf9ad07",
+      "revision": 1,
+      "importance": 4,
+      "relation": "indirect",
+      "top5": [
+        "risk-151",
+        "business-65",
+        "risk-150",
+        "risk-153",
+        "risk-148"
+      ],
+      "cited_part": "risk-151",
+      "replay": {
+        "counts": {
+          "articles": 1,
+          "events": 1,
+          "event_versions": 1,
+          "event_companies": 1
+        },
+        "extra_calls": 0,
+        "idle": true
+      },
+      "missing_filing_control": {
+        "held": true,
+        "feed_kept": true,
+        "no_briefing": true,
+        "abstained": true,
+        "no_calls": true
+      },
+      "questions": [
+        {
+          "turn": 1,
+          "history": 0,
+          "citations": [
+            1,
+            2
+          ],
+          "http": 200,
+          "status": "answered",
+          "same_pair": true
+        },
+        {
+          "turn": 2,
+          "history": 1,
+          "citations": [
+            1,
+            2
+          ],
+          "http": 200,
+          "status": "answered",
+          "same_pair": true
+        }
+      ],
+      "calls": [
+        {
+          "stage": "label",
+          "task": "generate",
+          "ms": 1484,
+          "outcome": "ok"
+        },
+        {
+          "stage": "card",
+          "task": "generate",
+          "ms": 8031,
+          "outcome": "ok"
+        },
+        {
+          "stage": "query",
+          "task": "embed",
+          "ms": 422,
+          "outcome": "ok"
+        },
+        {
+          "stage": "relation",
+          "task": "generate",
+          "ms": 3125,
+          "outcome": "ok"
+        },
+        {
+          "stage": "question",
+          "task": "generate",
+          "ms": 8375,
+          "outcome": "ok"
+        },
+        {
+          "stage": "follow_up",
+          "task": "generate",
+          "ms": 8484,
+          "outcome": "ok"
+        }
+      ],
+      "model_calls_ms": 29921,
+      "server_ms": 30610,
+      "automated_checks": true,
+      "ledger_verified": true,
+      "review": "원문 기준일과 과거 공시 구분 확인. 날짜 앞 지시어 반복은 별도 오프라인 재생으로 수정 확인."
+    }
+  ],
+  "offline_only": {
+    "answer_prompt": 4,
+    "replayed_answers": 2,
+    "external_calls": 0
+  }
+}

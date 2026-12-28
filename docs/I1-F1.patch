@@ -1,0 +1,316 @@
+diff --git a/backend/app/launch.py b/backend/app/launch.py
+index 39cae12d462fb59e9a8f4bff2cb1cd090d372e91..595254ac2c551d4d2dc699dabf98e6a56846cd0c 100644
+--- a/backend/app/launch.py
++++ b/backend/app/launch.py
+@@ -215,22 +215,45 @@ def place():
+         say("  저장 공간이 2GB보다 적습니다. 512MB보다 적어지면 멈춥니다.")
+
+
+-def keep_copy(version):
+-    """Back up an older set and rehearse a restore elsewhere before the database changes (6.5-C)."""
+-    # Chroma cannot open a non-ASCII path on Windows, so the copy stays beside the relocated index.
+-    folder = default_folder(LIVE).parent / "backups"
+-    folder.mkdir(parents=True, exist_ok=True)
+-    target = folder / f"v{version}-{time_of():%Y%m%dT%H%M%S%fZ}"
++def keep_copy(db, version):
++    """Choose the scope before copying. Never downgrade a failed full backup to SQLite only."""
++    step = "백업 준비"
+     try:
+-        receipt = service_snapshot.backup(HOME, target)
++        with db.transaction() as c:
++            full = service_snapshot.needs_full_backup(HOME, c, version)
++        # Keep the staging path ASCII on Windows, beside the relocated Chroma index.
++        folder = default_folder(LIVE).parent / "backups"
++        folder.mkdir(parents=True, exist_ok=True)
++        target = folder / f"v{version}-{time_of():%Y%m%dT%H%M%S%fZ}"
++        if not full:
++            step = "뉴스 백업"
++            target = target.with_name(target.name + "-news")
++            storage.check_space(folder, required=LIVE.stat().st_size)
++            with TemporaryDirectory(dir=folder) as tmp:
++                staged = Path(tmp) / "snapshot"
++                staged.mkdir()
++                snapshots.copy_verified(LIVE, staged / LIVE.name)
++                service_snapshot.publish(staged, target)
++            return target
++        step = "전체 백업"
++        receipt = service_snapshot.backup_locked(HOME, target)
++        step = "시험 복원"
+         with TemporaryDirectory(dir=folder) as tmp:
+             service_snapshot.restore(target, Path(tmp) / "restored", receipt["sha256"])
+-    except (ValueError, LookupError, sqlite3.Error):
+-        # Without all ten companies there is no complete set. The upgrade changes only this file.
+-        target = target.with_name(target.name + "-news")
+-        target.mkdir()
+-        snapshots.copy_verified(LIVE, target / LIVE.name)
+-    return target
++        return target
++    except (
++        ValueError,
++        LookupError,
++        sqlite3.Error,
++        OSError,
++        ChromaError,
++        IndexUnavailable,
++        TypeError,
++    ) as exc:
++        how = "원본을 그대로 두고 공시·색인 파일과 폴더 권한을 확인한 뒤 다시 실행하세요."
++        if isinstance(exc, storage.StorageFull):
++            how = "백업과 시험 복원에 필요한 저장 공간을 확보한 뒤 다시 실행하세요."
++        raise Stop(f"{step} 실패로 DB 전환을 중단했습니다. ({type(exc).__name__})", how) from exc
+
+
+ def open_data():
+@@ -241,8 +264,8 @@ def open_data():
+             version = snapshots.validate(c, demo=False)
+         if version < snapshots.LATEST_VERSION:
+             say("  예전 자료를 새 형식으로 바꾸기 전에 사본을 만듭니다.")
+-            target = keep_copy(version)
+             with news_loop.exclusive(LIVE):
++                target = keep_copy(db, version)
+                 db.upgrade()
+             say(f"  바꿨습니다. 바꾸기 전 사본: {target}")
+     except sqlite3.OperationalError as exc:
+diff --git a/backend/app/service_snapshot.py b/backend/app/service_snapshot.py
+index 2a491fd19ea8033f7fe77ed7f1f10bf0b604d73e..9f7badf6d00f577942c583ebee7c8ce0fe7f3563 100644
+--- a/backend/app/service_snapshot.py
++++ b/backend/app/service_snapshot.py
+@@ -92,7 +92,12 @@ def raise_error(exc):
+
+
+ def hashes(paths):
+-    return {name: digest(p) for name, p in paths.items()}
++    result = {name: digest(p) for name, p in paths.items()}
++    # Prior filings can outlive the active manifest. Do not bless altered originals.
++    for name, checksum in result.items():
++        if name.startswith(SEC + "/") and name.endswith(".htm"):
++            require(Path(name).stem == checksum, "SEC raw file changed")
++    return result
+
+
+ def copy_assets(paths, target):
+@@ -186,13 +191,42 @@ def destination(target):
+     require(os.name != "nt" or str(target.resolve()).isascii(), "Use an ASCII staging path on Windows")
+
+
++def needs_full_backup(home, conn, version):
++    """Check both the catalog and files. Either may be missing from a damaged service."""
++    if version >= 2 and conn.execute("SELECT 1 FROM company_documents LIMIT 1").fetchone():
++        return True
++    # Include both possible Windows locations. Only absence permits the SQLite-only path.
++    paths = [
++        home / FILES,
++        plain(home / "annual") / "sec",
++        home / INDEX,
++        default_folder(home / DB).with_suffix(".knowledge.chroma"),
++        home / (DB + ".corrections"),
++        home / (DB + ".quarantine"),
++    ]
++    for path in paths:
++        try:
++            path.lstat()
++        except FileNotFoundError:
++            continue
++        return True
++    return False
++
++
+ def backup(home, target):
++    destination(target)
++    with exclusive(plain(home.resolve(strict=True) / DB)):
++        return backup_locked(home, target)
++
++
++def backup_locked(home, target):
++    """Caller holds the worker lock, including any subsequent upgrade."""
+     destination(target)
+     home = home.resolve(strict=True)
+     path = plain(home / DB)
+     require(path.is_file(), "Missing database")
+     check_usage(path)
+-    with exclusive(path), Database(path).transaction(True), TemporaryDirectory(dir=target.parent) as tmp:
++    with Database(path).transaction(True), TemporaryDirectory(dir=target.parent) as tmp:
+         staged = Path(tmp) / "snapshot"
+         staged.mkdir()
+         src = inventory(home, live=True)
+diff --git a/backend/tests/test_launch.py b/backend/tests/test_launch.py
+index 07014db94dc4d439e3a0b306c79cf0ee6402a203..34fc24fc62ad3bd0de0e4d9e90770d16ff0ec923 100644
+--- a/backend/tests/test_launch.py
++++ b/backend/tests/test_launch.py
+@@ -188,6 +188,176 @@ def test_new_and_current_data(home):
+     assert not (home / "backups").exists()
+
+
++def legacy(version=3, *, documents=False):
++    with closing(sqlite3.connect(launch.LIVE)) as c, c:
++        c.executescript(snapshots.V1_SQL.read_text(encoding="utf-8"))
++        for number, sql in snapshots.migrations():
++            if number <= version:
++                c.executescript(sql.read_text(encoding="utf-8"))
++        c.execute(f"PRAGMA user_version={version}")
++        c.execute(
++            "INSERT INTO sources(name,kind,feed_url,interval_min) VALUES('Agency','official','https://example.org/a',1)"
++        )
++        if documents:
++            c.execute("INSERT INTO companies VALUES('x','X','회사','Company','[]')")
++            c.execute(
++                "INSERT INTO company_documents VALUES('doc',1,'x','https://example.org','date','hash')"
++            )
++
++
++def expect_stop(monkeypatch):
++    before = launch.LIVE.read_bytes()
++    monkeypatch.setattr(Database, "upgrade", lambda self: pytest.fail("unexpected upgrade"))
++    with pytest.raises(launch.Stop, match="백업|복원") as error:
++        launch.open_data()
++    assert "다시" in error.value.how
++    assert launch.LIVE.read_bytes() == before
++    assert not list((launch.HOME / "backups").glob("*-news"))
++
++
++@pytest.mark.parametrize("version", [2, 3])
++def test_registered_filing_without_files_stops_upgrade(home, monkeypatch, version):
++    legacy(version, documents=True)
++    expect_stop(monkeypatch)
++
++
++@pytest.mark.parametrize(
++    "folder",
++    [
++        "news.sqlite3.filings",
++        "annual/sec",
++        "news.knowledge.chroma",
++        "news.sqlite3.corrections",
++        "news.sqlite3.quarantine",
++    ],
++)
++def test_partial_files_prevent_news_only_upgrade(home, monkeypatch, folder):
++    legacy()
++    (home / folder).mkdir(parents=True)
++    expect_stop(monkeypatch)
++
++
++@pytest.mark.parametrize("phase", ["backup", "restore"])
++@pytest.mark.parametrize(
++    "failure",
++    [
++        ValueError,
++        KeyError,
++        sqlite3.DatabaseError,
++        storage.StorageFull,
++        PermissionError,
++        launch.IndexUnavailable,
++    ],
++)
++def test_failed_rehearsal_stops_upgrade_and_preserves_source(home, monkeypatch, phase, failure):
++    legacy(documents=True)
++    calls = []
++
++    def backup(*args, **kwargs):
++        calls.append("backup")
++        if phase == "backup":
++            raise failure("injected")
++        return {"sha256": "test"}
++
++    def restore(*args, **kwargs):
++        calls.append("restore")
++        raise failure("injected")
++
++    monkeypatch.setattr(launch.service_snapshot, "backup_locked", backup)
++    monkeypatch.setattr(launch.service_snapshot, "restore", restore)
++    expect_stop(monkeypatch)
++    assert calls == (["backup"] if phase == "backup" else ["backup", "restore"])
++
++
++@pytest.mark.parametrize("version", [1, 2, 3])
++def test_news_only_upgrade_requires_checked_copy(home, monkeypatch, version):
++    legacy(version)
++    before = launch.LIVE.read_bytes()
++
++    def fail(*args, **kwargs):
++        raise sqlite3.OperationalError("copy failed")
++
++    with monkeypatch.context() as m:
++        m.setattr(snapshots, "copy_verified", fail)
++        with pytest.raises(launch.Stop, match="백업"):
++            launch.open_data()
++        assert launch.LIVE.read_bytes() == before
++    launch.open_data()
++    [copy] = (home / "backups").rglob("news.sqlite3")
++    with closing(sqlite3.connect(copy)) as c:
++        assert snapshots.validate(c, demo=False) == version
++        snapshots.check_integrity(c)
++        assert c.execute("SELECT name FROM sources").fetchall() == [("Agency",)]
++    with closing(sqlite3.connect(launch.LIVE)) as c:
++        assert snapshots.validate(c, demo=False) == snapshots.LATEST_VERSION
++
++
++def test_older_sec_raw_outside_current_manifest_must_still_match_name(home, monkeypatch):
++    legacy(documents=True)
++    ss = launch.service_snapshot
++    for name in (ss.FILES, ss.INDEX, ss.SEC):
++        (home / name).mkdir(parents=True)
++    old = home / ss.SEC / ("a" * 64 + ".htm")
++    old.write_bytes(b"changed raw")
++    with pytest.raises(ValueError, match="SEC raw file changed"):
++        ss.backup(home, home / "copy")
++    assert not (home / "copy").exists()
++    expect_stop(monkeypatch)
++
++
++def test_lock_covers_backup_restore_and_upgrade(home, monkeypatch):
++    legacy(documents=True)
++    calls = []
++    original = Database.upgrade
++
++    def check_lock(step):
++        with pytest.raises(sec_annual.Problem, match="worker_locked"), news_loop.exclusive(launch.LIVE):
++            pytest.fail("second worker acquired the lock")
++        calls.append(step)
++
++    def backup(source, target):
++        check_lock("backup")
++        assert source == home
++        return {"sha256": "checksum"}
++
++    def restore(source, target, checksum):
++        check_lock("restore")
++        assert checksum == "checksum" and target != home and not target.exists()
++
++    def upgrade(db):
++        check_lock("upgrade")
++        return original(db)
++
++    monkeypatch.setattr(launch.service_snapshot, "backup_locked", backup)
++    monkeypatch.setattr(launch.service_snapshot, "restore", restore)
++    monkeypatch.setattr(Database, "upgrade", upgrade)
++    launch.open_data()
++    launch.open_data()
++    assert calls == ["backup", "restore", "upgrade"]
++
++
++def test_launcher_stops_before_filings_or_server(home, monkeypatch):
++    legacy(documents=True)
++    before = launch.LIVE.read_bytes()
++    monkeypatch.setattr(launch, "STOPS", [])
++    monkeypatch.setattr(launch, "settings", lambda: MAIL)
++    monkeypatch.setattr(launch, "filings", lambda *_: pytest.fail("filings started"))
++    monkeypatch.setattr(launch, "serve", lambda *_: pytest.fail("server started"))
++    with news_loop.exclusive(launch.LIVE), pytest.raises(launch.Stop, match="이미 실행"):
++        launch.launch(launch.PORT)
++    assert not (home / "backups").exists()
++    with pytest.raises(launch.Stop, match="전체 백업"):
++        launch.launch(launch.PORT)
++    assert launch.LIVE.read_bytes() == before
++
++
++def test_no_news_only_backup_when_disk_space_is_low(home, monkeypatch):
++    legacy()
++    free = SimpleNamespace(free=storage.STOP + launch.LIVE.stat().st_size - 1)
++    monkeypatch.setattr(storage.shutil, "disk_usage", lambda _: free)
++    expect_stop(monkeypatch)
++
++
+ def test_old_data_is_copied_before_the_upgrade(home, capsys):
+     with closing(sqlite3.connect(home / "news.sqlite3")) as c, c:
+         c.executescript(snapshots.V1_SQL.read_text(encoding="utf-8"))

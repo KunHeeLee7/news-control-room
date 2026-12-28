@@ -1,0 +1,678 @@
+diff --git a/backend/README.md b/backend/README.md
+index e304732a57141602d36218756af8a0342bd7fa46..40891608387c39b575b6fe7c718580d0da7b5423 100644
+--- a/backend/README.md
++++ b/backend/README.md
+@@ -1043,6 +1043,8 @@ ORDER BY m.event_id, m.company_id
+ 3. `usage=blocked`는 정상이다. 원본 서비스의 가장 최근 장부와 외부 사용량이 확인됐을 때만 `uv run --frozen python -m app.service_snapshot reconcile data/recovered-01 --confirmed-current-ledger data/news.sqlite3`를 실행한다. 원본이 계속 정지돼 있어야 한다. 공통 요청 기록이 없거나 다른 기록이면 중지한다. 마지막 장부가 없거나 최신인지 불분명하면 호출을 보류한다. 확인 파일을 임의로 삭제하지 않는다.
+ 4. 원본을 보존한 채 검증된 폴더 전체를 별도 설치본의 새 data 경로로 사용한다. DB 하나만 옮기면 공시와 호출 보호가 빠진다. 애플리케이션 재기동과 화면 대조는 6.7~6.8에서 확인한다. 10개사 공시·색인 완성 뒤 사용하는 절차이며 기존 SQLite 단독 도구와 구분한다.
+
++실행기 공시 상태는 현재 작업자의 마지막 SEC 점검과 색인 점검으로 결정한다. 최근 100회 작업 내역이 바뀌어도 각 결과와 시각은 worker.json의 `filing_checks`에 따로 남는다. 시작 직후에는 미확인, 공시 색인이 덜 준비됐으면 부분, SEC에서 전체 대상을 확인하지 못하면 확인 실패를 표시한다. 10개사 모두 양쪽 검사를 통과하면 정상으로 표시한다. 이전 작업자의 기록은 새 작업자의 성공 근거로 쓰지 않는다.
++
+ 실행 시 SEC 목록과 저장된 원문을 확인한다. 목록이 누락되면 남아 있는 진행 기록을 먼저 검사하고 필요한 경우 SEC에서 기존 공시의 주소와 접수 시각을 대조한다. 원문이 누락되거나 해시가 다르면 그 파일만 다시 요청한다. 기존 공시 검색이 가능해도 원문 복구 전에는 갱신과 백업이 불완전할 수 있다. SEC 정기 확인 시 다시 시도한다. 정상 벡터는 재임베딩하지 않는다.
+
+ 디스크 여유 2GiB 미만 경고, 512MiB 미만 신규 DB 쓰기와 작업자 주기 중지. `uv run --frozen python -m app.service_snapshot logs data`는 diagnostics 안에서 이름의 날짜와 최종 수정일이 모두 30일을 넘긴 worker-YYYY-MM-DD.log만 나열한다. 승인한 정리 때만 `--apply`를 붙인다. 기존 worker.json, 실험 보고서, 백업과 근거 파일은 자동으로 지우지 않는다.
+diff --git a/backend/app/launch.py b/backend/app/launch.py
+index 9fe5db6c4279b3c4b63abff972f414778b6d4919..3e14f8ca7491520a1811ad719d2f98bf02b136f7 100644
+--- a/backend/app/launch.py
++++ b/backend/app/launch.py
+@@ -553,9 +553,11 @@ def watch(stop, server, worker, view, url):
+                     show(parts)
+                     say("바뀌는 것이 있으면 알려 드립니다." + " Enter를 누르면 다시 보여 줍니다." * asks)
+                 for name, (state, text) in parts.items():
+-                    if seen.get(name, state) != state:
++                    # While the index is partial, SEC can recover or fail independently.
++                    notice = (state, text) if name == "공시" and state == "부분" else state
++                    if seen.get(name, notice) != notice:
+                         say(f"[{clock(stamp())}] {name}: {text}")
+-                seen |= {name: state for name, (state, _) in parts.items()}
++                    seen[name] = notice
+         if stop.wait(PAUSE):
+             return
+
+diff --git a/backend/app/news_loop.py b/backend/app/news_loop.py
+index 725010481f3bcf31351d7cb6f7bedff529316580..e9e9631f87e9c72757b67a407a80932127f2b723 100644
+--- a/backend/app/news_loop.py
++++ b/backend/app/news_loop.py
+@@ -28,7 +28,7 @@ from .match_recovery import failed_targets, retry_failed
+ from .pipeline import NewsWorker, SourceScope
+ from .quality import VERSION as SERVICE_VERSION
+ from .rngd import RngdClient, RngdError
+-from .sec_annual import EMAIL, Problem, record, saved_contact, secret, source_issues
++from .sec_annual import COMPANIES, EMAIL, Problem, record, saved_contact, secret, source_issues
+ from .sec_watch import UNREACHED, scan
+ from .us_feeds import FEEDS, Collectors
+
+@@ -281,6 +281,14 @@ def ready_backlog(db, now=None):
+         )
+
+
++def index_summary(check):
++    """Count companies, not rows. One broken version keeps its whole company pending."""
++    rows = check.get("rows", [])
++    present = {r["company"].upper() for r in rows}
++    broken = {r["company"].upper() for r in rows if r["state"] != "ready"}
++    return {"at": stamp(), "state": check["status"], "ready": len((present - broken) & COMPANIES.keys())}
++
++
+ def run(
+     db,
+     meter,
+@@ -301,6 +309,7 @@ def run(
+         "companies": companies,
+         "cap": meter.cap,
+         "cycles": [],
++        "filing_checks": {},
+         "requests": meter.ids,
+     }
+     offset = 0
+@@ -315,6 +324,8 @@ def run(
+             storage_policy.check_usage(db.path)
+             number += 1
+             maintenance = {}
++            # Kept separately from the rolling 100 cycles. Never copy from the previous worker.
++            checks = report["filing_checks"]
+             now = time_of()
+             current = meter.settings.window(now)[0]
+             # A Mac's steady clock stands still while it sleeps. The wall clock counts those hours too.
+@@ -336,11 +347,17 @@ def run(
+                     IndexUnavailable,
+                 ) as exc:
+                     maintenance["sec_error"] = type(exc).__name__
++                checks["sec"] = {
++                    "at": stamp(),
++                    "results": maintenance.get("sec", {}),
++                    "error": maintenance.get("sec_error"),
++                }
+                 # Without a connection nothing was asked. Try again next round, not in six hours.
+                 unreached = bool(UNREACHED & set(maintenance.get("sec", {}).values()))
+             with db.batch_connection(), available_index(db) as index:
+                 if index is None:
+                     maintenance["index"] = "unavailable"
++                    checks["index"] = {"at": stamp(), "state": "unavailable", "ready": 0}
+                 elif due:
+                     # Trial must never rebuild an index or spend any model budget on it.
+                     with meter.maintenance():
+@@ -351,10 +368,20 @@ def run(
+                             None if trial else meter.embed_batch,
+                             budget=0 if trial else min(20, free, meter.room()),
+                         )
++                    checks["index"] = index_summary(check)
+                     maintenance["index"] = check["status"]
+                     maintenance["repair_calls"] = check["attempts"]
+                     if trial and (check["status"] != "ready" or len(check["rows"]) != 10):
+                         raise Problem("trial_index_incomplete")
++                elif checks.get("index", {}).get("state") == "unavailable" or (
++                    "sec" in maintenance and not unreached
++                ):
++                    # A reopened index or SEC retry can change the evidence between scheduled repairs.
++                    # Recheck locally. Never spend an extra embedding allowance on a status update.
++                    check = repair(index, None, budget=0)
++                    checks["index"] = index_summary(check)
++                    maintenance["index"] = check["status"]
++                    maintenance["repair_calls"] = 0
+                 poll = trial or time.monotonic() >= next_poll
+                 item = cycle(
+                     db,
+diff --git a/backend/app/service_status.py b/backend/app/service_status.py
+index 75248eda97a18150b1139b23e3f963184d1f0cf0..3ced36488ad739e1c9adf94114ca297e215a4e3d 100644
+--- a/backend/app/service_status.py
++++ b/backend/app/service_status.py
+@@ -9,6 +9,7 @@ import httpx
+
+ from .db import LIVE, stamp, time_of
+ from .fed_feed import FEED
++from .sec_annual import COMPANIES
+ from .sec_watch import UNREACHED
+ from .storage_policy import WARN
+ from .us_feeds import FEEDS
+@@ -31,20 +32,22 @@ def clock(at):
+     return f"{at:%H:%M}" if today else f"{at.month}월 {at.day}일 {at:%H:%M}"
+
+
+-def rounds(worker):
++def current_report(worker):
+     """Rounds of the current worker only. An older file must not be shown as today's state."""
+     try:
+         report = json.loads((LIVE.parent / "worker.json").read_text(encoding="utf-8"))
+-        return report["cycles"] if report["start"] >= worker.began else []
+-    except (OSError, ValueError, KeyError):
+-        return []
++        if report["start"] >= worker.began and isinstance(report["cycles"], list):
++            return report
++    except (OSError, ValueError, KeyError, TypeError):
++        pass
++    return {}
+
+
+ def settling(worker):
+     """A worker proves itself by finishing one round after it started or the computer woke up."""
+     if not worker.alive() or time.monotonic() - worker.started >= STUCK:
+         return False
+-    cycles = rounds(worker)
++    cycles = current_report(worker).get("cycles", [])
+     return not cycles or cycles[-1]["end"] < worker.since
+
+
+@@ -92,24 +95,58 @@ def limit_part(cycle):
+     return "여유", "여유가 있습니다."
+
+
+-def filing_part(cycles, ready):
+-    text = f"{ready}개 기업이 준비됐습니다."
+-    checks = [c for c in cycles if c["maintenance"]]
+-    index = next(
+-        (c["maintenance"]["index"] for c in reversed(checks) if "index" in c["maintenance"]), "ready"
+-    )
+-    if index != "ready":
+-        return "부분", "일부를 다시 준비해야 합니다. 그동안 그 기업의 판단은 기다립니다."
+-    seen = [c for c in checks if "sec" in c["maintenance"] or "sec_error" in c["maintenance"]]
+-    if not seen:
+-        return "정상", text
+-    result = seen[-1]["maintenance"].get("sec", {})
+-    good = sum(status == "ok" for status in result.values())
+-    if not result or good < len(result):
+-        some = f"{good}개 기업만 확인했습니다" if good else "확인하지 못했습니다"
++def previous_checks(cycles):
++    """Read older worker reports conservatively when no separate record was written."""
++    checks = {}
++    for cycle in cycles:
++        row = cycle["maintenance"]
++        if "index" in row:
++            checks["index"] = {"at": cycle["end"], "state": row["index"]}
++        if "sec" in row or "sec_error" in row:
++            checks["sec"] = {
++                "at": cycle["end"],
++                "results": row.get("sec", {}),
++                "error": row.get("sec_error"),
++            }
++    return checks
++
++
++def filing_part(cycles, ready, checks=None):
++    if checks is None:
++        checks = previous_checks(cycles)
++        if "index" in checks:
++            checks["index"]["ready"] = ready
++    if not isinstance(checks, dict):
++        return "미확인", "공시 점검 기록을 읽을 수 없습니다."
++    index = checks.get("index", {})
++    sec = checks.get("sec", {})
++    if not isinstance(index, dict) or not isinstance(sec, dict):
++        return "미확인", "공시 점검 기록을 읽을 수 없습니다."
++    total = len(COMPANIES)
++    count = index.get("ready") if index else ready
++    result = sec.get("results", {})
++    if not isinstance(result, dict) or not all(isinstance(v, str) for v in result.values()):
++        result = {}
++    good = sum(result.get(key) == "ok" for key in COMPANIES)
++    if not sec.get("at"):
++        status, message = "미확인", "아직 SEC 새 공시를 확인하지 않았습니다."
++    elif sec.get("error") or set(result) != set(COMPANIES) or good != total:
+         when = "연결되면 바로" if UNREACHED & set(result.values()) else "6시간 안에"
+-        return "확인 못 함", f"{text} SEC 새 공시는 {some}. {when} 다시 확인합니다."
+-    return "정상", f"{text} SEC 새 공시는 {clock(seen[-1]['end'])}에 확인했습니다."
++        status = "확인 못 함"
++        message = f"SEC 확인 실패 {clock(sec['at'])} (성공 {good}/{total}). {when} 다시 확인합니다."
++    else:
++        status, message = "정상", f"SEC 새 공시는 {clock(sec['at'])}에 모두 확인했습니다."
++
++    if index.get("state") == "unavailable":
++        return "부분", f"공시 색인을 열 수 없습니다. {message}"
++    if type(count) is not int or not 0 <= count <= total:
++        return "미확인", f"색인 확인 기업 수를 검증할 수 없습니다. {message}"
++    if count != total or (index and index.get("state") != "ready"):
++        return "부분", f"공시 색인 일부 준비 ({count}/{total}). {message}"
++    if not index.get("at"):
++        return ("확인 못 함" if status == "확인 못 함" else "미확인"), f"색인 재확인 전입니다. {message}"
++    label = "정상. " if status == "정상" else ""
++    return status, f"{label}공시 색인 {count}/{total}개사 확인 {clock(index['at'])}. {message}"
+
+
+ def source_part(row):
+@@ -136,7 +173,8 @@ def space_part():
+
+ def look(db, worker, ready, url):
+     """One state and one sentence per part. Leave out what the current worker has not checked yet."""
+-    cycles = rounds(worker)
++    report = current_report(worker)
++    cycles = report.get("cycles", [])
+     with db.transaction() as c:
+         sources = c.execute(
+             "SELECT feed_url,last_success_at,last_error,cursor_value FROM sources"
+@@ -148,7 +186,10 @@ def look(db, worker, ready, url):
+     if cycles:
+         parts["RNGD 키"] = key_part(cycles[-1]["model"])
+         parts["오늘 분석 몫"] = limit_part(cycles[-1])
+-        parts["공시"] = filing_part(cycles, ready)
++        filing = filing_part(cycles, ready, report.get("filing_checks"))
++        if filing[0] == "정상" and parts["작업자"][0] != "정상":
++            filing = ("미확인", "작업자가 응답하면 공시 상태를 다시 확인합니다.")
++        parts["공시"] = filing
+     parts |= {SOURCES[s["feed_url"]]: source_part(s) for s in sources if s["feed_url"] in SOURCES}
+     return parts | {"저장 공간": space_part()}
+
+diff --git a/backend/tests/check_filing_status.py b/backend/tests/check_filing_status.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..8cd25ac507ad1e47d729da6dc4ac9152abb60da0
+--- /dev/null
++++ b/backend/tests/check_filing_status.py
+@@ -0,0 +1,156 @@
++"""Opt-in offline acceptance test. Set NCR_FILING_SNAPSHOT to a trusted 6.5-C snapshot-1000."""
++
++import json
++import os
++import shutil
++import time
++from contextlib import closing, nullcontext
++from datetime import timedelta
++from pathlib import Path
++from types import SimpleNamespace
++
++import httpx
++import pytest
++from test_news_loop import NoFeeds, wall_clock
++
++from app import annual_setup, annual_sync, launch, news_loop, sec_annual, sec_watch, service_status
++from app import service_snapshot as ss
++from app.company_knowledge import load_version
++from app.db import Database, stamp, time_of
++from app.filing_index import FilingIndex
++from app.rngd import RngdSettings
++
++
++def test_saved_filings_recovery(tmp_path, monkeypatch):
++    original = Path(os.environ["NCR_FILING_SNAPSHOT"]).resolve(strict=True)
++
++    def files():
++        return {f.relative_to(original): ss.digest(f) for f in original.rglob("*") if f.is_file()}
++
++    before = files()
++    manifest = json.loads((original / "snapshot.json").read_bytes())
++    assert manifest["checked"]["paragraphs"] == 2450
++    assert all(before[Path(k)] == v for k, v in manifest["files"].items())
++    home = tmp_path / "data"
++    shutil.copytree(original, home, ignore=shutil.ignore_patterns("snapshot.json"))
++    db = Database(home / ss.DB)
++    for module in (annual_setup, annual_sync, launch, news_loop, service_status):
++        monkeypatch.setattr(module, "LIVE", db.path)
++    monkeypatch.setattr(launch, "HOME", home)
++    monkeypatch.setattr(service_status, "server_part", lambda _: ("정상", "offline test"))
++    clock = wall_clock(monkeypatch, time_of(manifest["utc"]) + timedelta(days=1))
++    with closing(FilingIndex(db, model=annual_setup.MODEL, dimension=annual_setup.DIM)) as index:
++        with db.transaction() as conn:
++            doc = conn.execute(
++                "SELECT doc_id FROM company_documents WHERE company_id='nvda'"
++            ).fetchone()[0]
++        parts = load_version(db, 1, company_id="nvda", document_id=doc)
++        primary = index._receipt(parts[0])
++        spare = index._spare(primary)
++        assert primary.exists()
++    assert len(launch.ready_companies(db)) == 10
++    saved = spare.read_bytes()
++    primary.unlink()
++    spare.unlink()
++    initial = len(launch.ready_companies(db))
++    assert initial == 9
++    worker = SimpleNamespace(began=stamp(), started=time.monotonic(), alive=lambda: True, log="", why="")
++    output = home / "worker.json"
++    seen = []
++    urls = []
++
++    def respond(request):
++        url = str(request.url)
++        urls.append(url)
++        if len(seen) in (0, 1, 4):
++            return httpx.Response(503)
++        key = next(
++            k
++            for k, num in sec_annual.COMPANIES.items()
++            if url == f"https://data.sec.gov/submissions/CIK{num:010d}.json"
++        )
++        tracking = original / ss.FILES / "tracking" / (key + ".json")
++        entries = json.loads(tracking.read_bytes())["entries"].values()
++        fields = {
++            "form": "form",
++            "accessionNumber": "number",
++            "acceptanceDateTime": "accepted",
++            "reportDate": "period",
++            "primaryDocument": "name",
++        }
++        recent = {field: [e[column] for e in entries] for field, column in fields.items()}
++        return httpx.Response(
++            200, json={"cik": sec_annual.COMPANIES[key], "tickers": [key], "filings": {"recent": recent}}
++        )
++
++    client = httpx.Client
++
++    def offline(**kwargs):
++        return client(**(kwargs | {"transport": httpx.MockTransport(respond)}))
++
++    monkeypatch.setattr(httpx, "Client", offline)
++    monkeypatch.setattr(news_loop, "scan", lambda *args: sec_watch.scan(*args, pause=lambda _: None))
++    cfg = RngdSettings(
++        "https://example.org/v1",
++        "fixture",
++        annual_setup.GENERATOR,
++        annual_setup.MODEL,
++        annual_setup.DIM,
++        5,
++        daily_limit=1,
++        max_retries=0,
++    )
++    meter = news_loop.Meter(
++        cfg, db, None, httpx.MockTransport(lambda _: pytest.fail("model request")), purpose="auto"
++    )
++
++    def observe():
++        data = json.loads(output.read_bytes())
++        state = service_status.look(db, worker, initial, "")["공시"]
++        seen.append(state)
++        print(len(seen), state[0], flush=True)
++        service_status.show({"공시": state})
++        assert data["filing_checks"]["index"]["ready"] == [9, 10, 9, 10, 10, 10][len(seen) - 1]
++
++    def advance(_):
++        observe()
++        if len(seen) in (1, 3):
++            spare.write_bytes(saved)
++        if len(seen) == 2:
++            primary.unlink()
++            spare.unlink()
++        clock["wall"] += timedelta(hours=6)
++
++    with news_loop.exclusive(db.path):
++        report = news_loop.run(
++            db,
++            meter,
++            tuple(k.lower() for k in sec_annual.COMPANIES),
++            rounds=6,
++            jobs=1,
++            interval=60,
++            output=output,
++            contact="test@example.org",
++            sleep=advance,
++            feeds_factory=lambda *args, **kw: nullcontext(NoFeeds()),
++        )
++        observe()
++    assert [s[0] for s in seen] == ["부분", "확인 못 함", "부분", "정상", "확인 못 함", "정상"]
++    assert all("9/10" in seen[i][1] for i in (0, 2))
++    assert "실패" in seen[0][1] and "모두 확인" in seen[2][1]
++    assert all("10/10" in seen[i][1] for i in (1, 3, 4, 5))
++    assert [i + 1 for i, (_, text) in enumerate(seen) if "정상" in text] == [4, 6]
++    assert len(urls) == 33 and not meter.ids and not report["requests"]
++    assert primary.exists() and len(launch.ready_companies(db)) == 10
++    checked = ss.backup(home, tmp_path / "backup")
++    assert all(checked[k] == v for k, v in manifest["checked"].items())
++    assert files() == before
++    print(
++        "Archive files unchanged",
++        len(before),
++        "SEC mock requests",
++        len(urls),
++        "Model calls",
++        len(meter.ids),
++        checked,
++    )
+diff --git a/backend/tests/test_launch.py b/backend/tests/test_launch.py
+index b11966c865ec99044b6b75d39f5cfb27fefc9c89..f8884db1993b1cf17d0d69bd656ba93f5bb4f38d 100644
+--- a/backend/tests/test_launch.py
++++ b/backend/tests/test_launch.py
+@@ -689,9 +689,9 @@ def cycle(**kw):
+         ({"model": {"trouble": "timeout", "answered": None}}, "RNGD 키", "끊김"),
+         ({}, "오늘 분석 몫", "여유"),
+         ({"stop": "budget"}, "오늘 분석 몫", "소진"),
+-        ({}, "공시", "정상"),
++        ({}, "공시", "미확인"),
+         ({"maintenance": {"index": "incomplete"}}, "공시", "부분"),
+-        ({"maintenance": {"index": "ready", "sec": {"AAPL": "ok"}}}, "공시", "정상"),
++        ({"maintenance": {"index": "ready", "sec": {"AAPL": "ok"}}}, "공시", "확인 못 함"),
+         (
+             {"maintenance": {"index": "ready", "sec": {"AAPL": "ok", "AMD": "ConnectError"}}},
+             "공시",
+@@ -715,6 +715,101 @@ def test_each_part_is_reported_separately(home, monkeypatch, last, part, state):
+     assert service_status.look(db, worker, 10, "")[part][0] == state
+
+
++@pytest.mark.parametrize(
++    ("maintenance", "ready", "state"),
++    [
++        ({}, 10, "미확인"),
++        ({}, 9, "부분"),
++        ({"index": "ready"}, 10, "미확인"),
++        ({"sec": dict.fromkeys(sec_annual.COMPANIES, "ok")}, 10, "미확인"),
++        ({"index": "ready", "sec": {}}, 10, "확인 못 함"),
++        ({"index": "ready", "sec": {"AAPL": "ok"}}, 10, "확인 못 함"),
++        ({"index": "ready", "sec": dict.fromkeys(sec_annual.COMPANIES, "ok")}, 9, "부분"),
++        ({"index": "ready", "sec": dict.fromkeys(sec_annual.COMPANIES, "ok")}, 10, "정상"),
++        (
++            {"index": "ready", "sec": dict.fromkeys(sec_annual.COMPANIES, "ok") | {"OTHER": "ok"}},
++            10,
++            "확인 못 함",
++        ),
++        ({"index": "unavailable", "sec": dict.fromkeys(sec_annual.COMPANIES, "ok")}, 10, "부분"),
++    ],
++)
++def test_filing_state_requires_both_checks(maintenance, ready, state):
++    result, text = service_status.filing_part([cycle(maintenance=maintenance)], ready)
++    assert result == state
++    if state == "부분":
++        assert "준비됐습니다" not in text
++
++
++def test_filing_notices_when_only_one_side_recovers(home, monkeypatch, capsys):
++    """Replay the same partial state, then change only SEC, then recover the index."""
++    db = launch.open_data()
++    worker = launch.Worker()
++    monkeypatch.setattr(worker, "alive", lambda: True)
++    monkeypatch.setattr(worker, "keep", lambda: None)
++    monkeypatch.setattr(service_status, "server_part", lambda _: ("정상", "응답"))
++    monkeypatch.setattr(sys, "stdin", io.StringIO())
++    at = stamp()
++    healthy = dict.fromkeys(sec_annual.COMPANIES, "ok")
++    lost = {"AAPL": "http_503"}
++    frames = iter(
++        [(9, lost), (9, lost), (9, healthy), (10, healthy), (10, healthy), (10, lost), (10, healthy)]
++    )
++
++    def advance(_):
++        item = next(frames, None)
++        if item is None:
++            return True
++        n, results = item
++        checks = {
++            "sec": {"at": at, "results": results},
++            "index": {"at": at, "state": "ready", "ready": n},
++        }
++        sec_annual.record(
++            home / "worker.json", {"start": at, "cycles": [cycle()], "filing_checks": checks}
++        )
++        return False
++
++    assert not advance(0)
++    launch.watch(
++        SimpleNamespace(wait=advance),
++        SimpleNamespace(started=True),
++        worker,
++        partial(service_status.look, db, worker, 9, ""),
++        "",
++    )
++    lines = [line for line in capsys.readouterr().out.splitlines() if "공시:" in line]
++    assert len(lines) == 5
++    assert "9/10" in lines[0] and "실패" in lines[0]
++    assert "9/10" in lines[1] and "모두 확인" in lines[1]
++    assert [i for i, line in enumerate(lines) if "정상" in line] == [2, 4]
++    assert "실패" in lines[3]
++    monkeypatch.setattr(worker, "alive", lambda: False)
++    assert service_status.look(db, worker, 10, "")["공시"][0] == "미확인"
++
++
++@pytest.mark.parametrize(
++    "bad",
++    [
++        [],
++        {"index": None},
++        {"index": {"state": "ready", "at": stamp()}},
++        {"index": {"state": "ready", "ready": True, "at": stamp()}},
++        {"sec": {"at": stamp(), "results": None}},
++        {"sec": {"at": stamp(), "results": {"AAPL": []}}},
++    ],
++)
++def test_incomplete_worker_evidence_cannot_pass(bad):
++    at = stamp()
++    checks = {
++        "sec": {"at": at, "results": dict.fromkeys(sec_annual.COMPANIES, "ok")},
++        "index": {"at": at, "state": "ready", "ready": 10},
++    }
++    candidate = checks | bad if isinstance(bad, dict) else bad
++    status, text = service_status.filing_part([], 10, candidate)
++    assert status != "정상" and "정상" not in text
++
++
+ def test_old_report_stuck_worker_and_sources(home, monkeypatch, capsys):
+     db = launch.open_data()
+     for url in service_status.SOURCES:
+diff --git a/backend/tests/test_news_loop.py b/backend/tests/test_news_loop.py
+index 9a82f97f445da9add6ca1b0a541f032129c45357..c09f784a2a68696d706021b42b4b3db6a6ecee56 100644
+--- a/backend/tests/test_news_loop.py
++++ b/backend/tests/test_news_loop.py
+@@ -489,8 +489,8 @@ def sec_rounds(db, monkeypatch, tmp_path, answers, sleep=lambda _: None):
+
+ def test_sec_is_asked_again_when_the_connection_returns(db, monkeypatch, tmp_path):
+     lost, half = {"AAPL": "ConnectError"}, {"AAPL": "ok", "AMD": "ConnectTimeout"}
+-    # Six hours only after a check that reached SEC. The search index waits its six hours either way.
+-    assert sec_rounds(db, monkeypatch, tmp_path, [lost, half, {"AAPL": "ok"}, None, None]) == 1
++    # Once SEC is reachable, recheck locally in case the retry registered a new filing.
++    assert sec_rounds(db, monkeypatch, tmp_path, [lost, half, {"AAPL": "ok"}, None, None]) == 2
+
+
+ def test_hours_asleep_count_toward_the_next_sec_check(db, monkeypatch, tmp_path):
+@@ -546,3 +546,129 @@ def test_a_sleep_is_followed_by_a_full_round(db, monkeypatch, tmp_path, steady):
+     assert {v["new"] for v in after["sources"].values()} == {1} and len(after["sources"]) == 5
+     assert after["articles"] == {"excluded": 11} and all(read.count(u) == 2 for u in URLS.values())
+     assert rows(db, "select tries,count(*) from articles group by 1") == [(1, 10), (2, 1)]
++
++
++@pytest.mark.parametrize("failure", ["sec_error", "partial", "index", "both"])
++def test_filing_history_and_recovery(db, tmp_path, monkeypatch, failure):
++    """Poll the actual report, including 101 idle cycles and an independent restart."""
++    from app import sec_annual, service_status
++
++    clock = wall_clock(monkeypatch, datetime(2026, 12, 28, tzinfo=UTC))
++    all_ok = dict.fromkeys(sec_annual.COMPANIES, "ok")
++    full = [{"company": key.lower(), "state": "ready"} for key in all_ok]
++    # Two filings for one issuer must not compensate for an absent or broken issuer.
++    partial = full[:-1] + [full[0]]
++    readings = {}
++    output = tmp_path / "worker.json"
++    worker = SimpleNamespace(alive=lambda: True, began=storage.stamp(), started=0, log="", why="")
++    monkeypatch.setattr(service_status, "LIVE", output)
++    monkeypatch.setattr(service_status, "server_part", lambda _: ("정상", ""))
++    index = SimpleNamespace(
++        db=db,
++        dimension=CFG.dimension,
++        collection=SimpleNamespace(metadata={"model": CFG.embedding_model}),
++    )
++    monkeypatch.setattr(loop, "available_index", lambda _: nullcontext(index))
++    attempts = []
++
++    def sync(*args):
++        attempts.append(storage.stamp())
++        if len(attempts) == 1:
++            if failure == "sec_error":
++                raise OSError("offline")
++            if failure in ("partial", "both"):
++                return {"AAPL": "ok"}
++        return all_ok
++
++    def check(*args, **kwargs):
++        rows = partial if failure in ("index", "both") and len(attempts) == 1 else full
++        return {"status": "ready", "attempts": 0, "rows": rows}
++
++    monkeypatch.setattr(loop, "sync_sec", sync)
++    monkeypatch.setattr(loop, "repair", check)
++
++    def sleep(_):
++        n = len(readings) + 1
++        readings[n] = service_status.look(db, worker, 10, "")["공시"]
++        clock["wall"] += timedelta(hours=6) if n == 102 else timedelta(minutes=1)
++
++    report = loop.run(
++        db,
++        metered(db, Stub(), cap=None),
++        ("chip",),
++        rounds=103,
++        jobs=1,
++        interval=60,
++        output=output,
++        contact="test@example.org",
++        sleep=sleep,
++        feeds_factory=lambda *a, **kw: nullcontext(NoFeeds()),
++    )
++    assert len(attempts) == 2 and len(report["cycles"]) == 100
++    assert all(not c["maintenance"] for c in report["cycles"][:-1])
++    for n in (1, 100, 101, 102):
++        assert readings[n] == readings[1]
++        assert readings[n][0] == ("부분" if failure in ("index", "both") else "확인 못 함")
++        if failure in ("index", "both"):
++            assert "9/10" in readings[n][1]
++        if failure in ("partial", "both"):
++            assert "1/10" in readings[n][1]
++    assert report["filing_checks"]["sec"]["at"] == attempts[-1]
++    assert service_status.look(db, worker, 9, "")["공시"][0] == "정상"
++    worker.began = storage.stamp(storage.time_of() + timedelta(seconds=1))
++    assert "공시" not in service_status.look(db, worker, 10, "")
++    sec_annual.record(
++        output, {"start": worker.began, "cycles": [report["cycles"][-1] | {"maintenance": {}}]}
++    )
++    assert service_status.look(db, worker, 10, "")["공시"][0] == "미확인"
++
++
++def test_reopen_rechecks_index_without_hiding_sec_failure(db, tmp_path, monkeypatch):
++    from app import sec_annual, service_status
++
++    clock = wall_clock(monkeypatch, datetime(2026, 12, 28, tzinfo=UTC))
++    output = tmp_path / "worker.json"
++    worker = SimpleNamespace(alive=lambda: True, began=storage.stamp(), started=0, log="", why="")
++    monkeypatch.setattr(service_status, "LIVE", output)
++    monkeypatch.setattr(service_status, "server_part", lambda _: ("정상", ""))
++    index = SimpleNamespace(
++        db=db,
++        dimension=CFG.dimension,
++        collection=SimpleNamespace(metadata={"model": CFG.embedding_model}),
++    )
++    openings = iter([None, index, index])
++    monkeypatch.setattr(loop, "available_index", lambda _: nullcontext(next(openings)))
++    sec_calls = []
++    monkeypatch.setattr(loop, "sync_sec", lambda *_: sec_calls.append(1) or {"AAPL": "http_503"})
++    checks = []
++
++    def local(idx, embed, *, budget):
++        assert idx is index and embed is None and budget == 0
++        checks.append(1)
++        rows = [{"company": k.lower(), "state": "ready"} for k in sec_annual.COMPANIES]
++        return {"status": "ready", "attempts": 0, "rows": rows}
++
++    monkeypatch.setattr(loop, "repair", local)
++    states = []
++
++    def next_round(_):
++        states.append(service_status.look(db, worker, 10, "")["공시"][0])
++        clock["wall"] += timedelta(minutes=1)
++
++    result = loop.run(
++        db,
++        metered(db, Stub(), cap=None),
++        ("chip",),
++        rounds=3,
++        jobs=1,
++        interval=60,
++        output=output,
++        contact="test@example.org",
++        sleep=next_round,
++        feeds_factory=lambda *a, **kw: nullcontext(NoFeeds()),
++    )
++    assert states == ["부분", "확인 못 함"]
++    assert service_status.look(db, worker, 10, "")["공시"][0] == "확인 못 함"
++    last = result["filing_checks"]
++    assert last["sec"]["at"] < last["index"]["at"]
++    assert sec_calls == checks == [1] and not result["requests"]

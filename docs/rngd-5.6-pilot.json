@@ -1,0 +1,352 @@
+{
+  "mode": "synthetic-pilot",
+  "utc": "2026-12-26T17:17:15.173691+00:00",
+  "model": "furiosa-ai/gemma-4-31B-it-FP8-block",
+  "embedding": "furiosa-ai/Qwen3-Embedding-8B",
+  "dimension": 4096,
+  "match_prompt": 6,
+  "inputs_sha256": "734248eac9fb525adb5538e22e16a43c1f4d46e14bdf4247e1c4660fb40f77a2",
+  "runner_sha256": "1b766a0a5e6b933bfa0599ffa8566d7fc1caf3943b766cf2243f0910dabde8d7",
+  "limit": 27,
+  "finished": true,
+  "verified_paragraphs": 289,
+  "rows": [
+    {
+      "case": "P1",
+      "method": "name",
+      "found": true,
+      "wall_ms": 0,
+      "calls": []
+    },
+    {
+      "case": "P1",
+      "method": "plain",
+      "prediction": "unrelated",
+      "wall_ms": 906,
+      "calls": [
+        {
+          "task": "generate",
+          "elapsed_ms": 875,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "case": "P1",
+      "method": "rag",
+      "prediction": "unrelated",
+      "candidates": [
+        "business-14",
+        "business-05",
+        "business-28",
+        "business-101",
+        "business-80"
+      ],
+      "references": [],
+      "errors": [],
+      "wall_ms": 2219,
+      "calls": [
+        {
+          "task": "embed",
+          "elapsed_ms": 390,
+          "outcome": "ok"
+        },
+        {
+          "task": "generate",
+          "elapsed_ms": 1750,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "case": "P2",
+      "method": "name",
+      "found": true,
+      "wall_ms": 0,
+      "calls": []
+    },
+    {
+      "case": "P2",
+      "method": "plain",
+      "prediction": "direct",
+      "wall_ms": 578,
+      "calls": [
+        {
+          "task": "generate",
+          "elapsed_ms": 563,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "case": "P2",
+      "method": "rag",
+      "prediction": "held",
+      "candidates": [
+        "business-29",
+        "business-28",
+        "business-14",
+        "business-27",
+        "business-39"
+      ],
+      "references": [],
+      "errors": [],
+      "wall_ms": 2313,
+      "calls": [
+        {
+          "task": "embed",
+          "elapsed_ms": 344,
+          "outcome": "ok"
+        },
+        {
+          "task": "generate",
+          "elapsed_ms": 1859,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "case": "P3",
+      "method": "name",
+      "found": false,
+      "wall_ms": 0,
+      "calls": []
+    },
+    {
+      "case": "P3",
+      "method": "plain",
+      "prediction": "indirect",
+      "wall_ms": 688,
+      "calls": [
+        {
+          "task": "generate",
+          "elapsed_ms": 688,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "case": "P3",
+      "method": "rag",
+      "prediction": "indirect",
+      "candidates": [
+        "business-28",
+        "business-14",
+        "risk-155",
+        "business-21",
+        "business-07"
+      ],
+      "references": [
+        "business-28",
+        "business-14"
+      ],
+      "errors": [],
+      "wall_ms": 2453,
+      "calls": [
+        {
+          "task": "embed",
+          "elapsed_ms": 328,
+          "outcome": "ok"
+        },
+        {
+          "task": "generate",
+          "elapsed_ms": 2062,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "case": "P4",
+      "method": "sqlite",
+      "candidates": [
+        [
+          "retail",
+          1
+        ]
+      ],
+      "relation": "후속",
+      "target": [
+        "retail",
+        1
+      ],
+      "saved": [
+        "retail",
+        2
+      ],
+      "card_count": 2,
+      "wall_ms": 1297,
+      "calls": [
+        {
+          "task": "generate",
+          "elapsed_ms": 1140,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "case": "P4",
+      "method": "vector",
+      "candidates": [
+        [
+          "retail",
+          1
+        ],
+        [
+          "industry",
+          1
+        ]
+      ],
+      "relation": "후속",
+      "target": [
+        "retail",
+        1
+      ],
+      "saved": [
+        "retail",
+        2
+      ],
+      "card_count": 2,
+      "wall_ms": 3015,
+      "calls": [
+        {
+          "task": "embed",
+          "elapsed_ms": 672,
+          "outcome": "ok"
+        },
+        {
+          "task": "embed",
+          "elapsed_ms": 579,
+          "outcome": "ok"
+        },
+        {
+          "task": "generate",
+          "elapsed_ms": 1437,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "case": "P5",
+      "method": "sqlite",
+      "candidates": [],
+      "relation": "신규",
+      "target": null,
+      "saved": [
+        "created",
+        1
+      ],
+      "card_count": 3,
+      "wall_ms": 203,
+      "calls": []
+    },
+    {
+      "case": "P5",
+      "method": "vector",
+      "candidates": [
+        [
+          "retail",
+          1
+        ],
+        [
+          "industry",
+          1
+        ]
+      ],
+      "relation": "신규",
+      "target": null,
+      "saved": [
+        "created",
+        1
+      ],
+      "card_count": 3,
+      "wall_ms": 3000,
+      "calls": [
+        {
+          "task": "embed",
+          "elapsed_ms": 609,
+          "outcome": "ok"
+        },
+        {
+          "task": "embed",
+          "elapsed_ms": 657,
+          "outcome": "ok"
+        },
+        {
+          "task": "generate",
+          "elapsed_ms": 1437,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "case": "P6",
+      "method": "sqlite",
+      "candidates": [
+        [
+          "retail",
+          1
+        ]
+      ],
+      "relation": "중복",
+      "target": [
+        "retail",
+        1
+      ],
+      "saved": [
+        "retail",
+        1
+      ],
+      "card_count": 2,
+      "wall_ms": 1937,
+      "calls": [
+        {
+          "task": "generate",
+          "elapsed_ms": 1640,
+          "outcome": "ok"
+        }
+      ]
+    },
+    {
+      "case": "P6",
+      "method": "vector",
+      "candidates": [
+        [
+          "retail",
+          1
+        ],
+        [
+          "industry",
+          1
+        ]
+      ],
+      "relation": "중복",
+      "target": [
+        "retail",
+        1
+      ],
+      "saved": [
+        "retail",
+        1
+      ],
+      "card_count": 2,
+      "wall_ms": 2875,
+      "calls": [
+        {
+          "task": "embed",
+          "elapsed_ms": 625,
+          "outcome": "ok"
+        },
+        {
+          "task": "embed",
+          "elapsed_ms": 594,
+          "outcome": "ok"
+        },
+        {
+          "task": "generate",
+          "elapsed_ms": 1390,
+          "outcome": "ok"
+        }
+      ]
+    }
+  ]
+}

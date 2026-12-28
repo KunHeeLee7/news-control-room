@@ -1,0 +1,588 @@
+diff --git a/backend/app/company_filings.py b/backend/app/company_filings.py
+index 152b9592657eb423e66b21c349fa06b4a3384ae7..b6dd64f3b2a7c0abbe02d757075fa29214618a38 100644
+--- a/backend/app/company_filings.py
++++ b/backend/app/company_filings.py
+@@ -11,14 +11,14 @@ from . import fed_feed as fed
+ from .db import stamp, time_of
+ from .fed_feed import FeedError
+ from .sec_annual import COMPANIES, Problem, url_for
++from .sec_wait import MINUTES, STOP, SecClient
+
+-INTERVAL = 15
++INTERVAL = MINUTES
+ LOOKBACK = timedelta(days=30)
+ # The item statement comes first, so a long agreement cannot hide the press release.
+ LEAD = 1500
+ LIMIT = 12_000
+ PATIENCE = timedelta(days=1)
+-STOP = ("http_403", "http_429", "http_503")
+ ITEMS = {
+     "1.01": "Entry into a Material Definitive Agreement",
+     "1.02": "Termination of a Material Definitive Agreement",
+@@ -374,7 +374,10 @@ def poll(db, companies, client, *, now=None, pause):
+     """One company at a time, below SEC's request limit. Stop early when SEC refuses access."""
+     results = {}
+     selected = sources(db, companies)
+-    if not selected or refused(db, tuple(selected), now):
++    client = SecClient(client, db.path.parent / "annual", clock=lambda: time_of(now))
++    # Older databases may only have per-issuer refusal marks.
++    urls = tuple(feed_url(key) for key in COMPANIES)
++    if not selected or client.waiting() or refused(db, urls, now):
+         return {"status": "waiting", "new": 0, "companies": {}}
+     for url, row in selected.items():
+         ticker, name = row["ticker"], row["name_en"]
+diff --git a/backend/app/fed_feed.py b/backend/app/fed_feed.py
+index 45a0fa10c7ffdba066d7a3f0d15b55de73b5cf1d..febfa2a134230684174a627897d795aff007094a 100644
+--- a/backend/app/fed_feed.py
++++ b/backend/app/fed_feed.py
+@@ -144,18 +144,21 @@ def _download(client, url, clock):
+     return request_bytes(client, url, clock)
+
+
++def retry_at(response, clock):
++    wait = response.headers.get("retry-after", "").strip()
++    if wait:
++        try:
++            return clock() + timedelta(seconds=int(wait)) if wait.isdigit() else _date(wait)
++        except (ValueError, OverflowError, FeedError):
++            pass
++    return None
++
++
+ def request_bytes(client, url, clock):
+     """Read a fixed, caller-approved feed or a validated Fed detail URL."""
+     with client.stream("GET", url, follow_redirects=False) as response:
+         if response.status_code != 200:
+-            wait = response.headers.get("retry-after", "").strip()
+-            retry = None
+-            if wait:
+-                try:
+-                    retry = clock() + timedelta(seconds=int(wait)) if wait.isdigit() else _date(wait)
+-                except (ValueError, OverflowError, FeedError):
+-                    pass
+-            raise FeedError(f"http_{response.status_code}", retry)
++            raise FeedError(f"http_{response.status_code}", retry_at(response, clock))
+         data = bytearray()
+         for chunk in response.iter_bytes(chunk_size=65536):
+             data.extend(chunk)
+diff --git a/backend/app/news_loop.py b/backend/app/news_loop.py
+index d65abdff3e28aa67a44a00777125522e8dadc1f1..a0c12a38b7b000a806b00d083fc1e696298ac563 100644
+--- a/backend/app/news_loop.py
++++ b/backend/app/news_loop.py
+@@ -25,7 +25,7 @@ from .match_recovery import failed_targets, retry_failed
+ from .pipeline import NewsWorker, SourceScope
+ from .quality import VERSION as SERVICE_VERSION
+ from .rngd import RngdClient, RngdError
+-from .sec_annual import Problem, record, secret
++from .sec_annual import Problem, annual_client, record, secret
+ from .sec_watch import scan
+ from .us_feeds import FEEDS, Collectors
+
+@@ -201,7 +201,8 @@ def sync_sec(db, meter, contact):
+     folder = Path(str(db.path) + ".filings") / "tracking"
+     with httpx.Client(
+         timeout=40, trust_env=False, headers={"User-Agent": f"NewsControlRoom student project {contact}"}
+-    ) as client:
++    ) as raw_client:
++        client = annual_client(raw_client, home)
+         report = scan(folder, manifest, client)
+         results = report["results"]
+         if not any(r["status"] in ("http_403", "http_429", "http_503") for r in results.values()):
+diff --git a/backend/app/sec_annual.py b/backend/app/sec_annual.py
+index a27c56ea7268e7c03c5b56c1831c16a7b91e8f15..b3e546ad13c56a21abf77e2d4f32ea7ca481d3e3 100644
+--- a/backend/app/sec_annual.py
++++ b/backend/app/sec_annual.py
+@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
+ import httpx
+
+ from .db import LIVE, stamp, time_of
++from .sec_wait import SecClient
+ from .supply_audit import COMPANIES
+
+ HOME = LIVE.parent / "check63"
+@@ -106,6 +107,10 @@ def candidates(key, doc, at):
+     return sorted(rows, key=lambda r: (r["accepted"], r["number"]), reverse=True)
+
+
++def annual_client(client, home):
++    return SecClient(client, home, clock=time_of, error=lambda code, until: Problem(code))
++
++
+ def download(client, url):
+     with client.stream("GET", url, follow_redirects=False) as r:
+         if r.status_code != 200:
+@@ -135,12 +140,15 @@ def capture(folder, contact, *, transport=None, pause=time.sleep, accept=None):
+         trust_env=False,
+         transport=transport,
+         headers={"User-Agent": f"NewsControlRoom student project {contact}"},
+-    ) as client:
++    ) as raw_client:
++        client = annual_client(raw_client, folder.parent if folder.name == "sec" else folder)
+
+         def fetch(url):
+             pause(1)
+-            report["requests"] += 1
+-            return download(client, url)
++            try:
++                return download(client, url)
++            finally:
++                report["requests"] = client.requests
+
+         for key, cik in COMPANIES.items():
+             entry = {"status": "not_requested", "skipped": []}
+@@ -190,8 +198,11 @@ def capture(folder, contact, *, transport=None, pause=time.sleep, accept=None):
+                 except (ValueError, KeyError, TypeError, OSError, httpx.HTTPError) as exc:
+                     entry["status"] = type(exc).__name__
+             print(key, entry["status"], entry.get("period", ""), entry.get("size", ""), flush=True)
+-            record(folder / "progress.json", report)
+-    record(folder / "manifest.json", report)
++            if client.requests:
++                record(folder / "progress.json", report)
++    # A local refusal must not replace a good baseline with an empty pass.
++    if client.requests or all(r["status"] == "saved" for r in report["companies"].values()):
++        record(folder / "manifest.json", report)
+     return report
+
+
+diff --git a/backend/app/sec_watch.py b/backend/app/sec_watch.py
+index 6a3f8073671cd691288d34c10b2fc1cb1b9f2831..fe24d983ea9e77254b3092e6c1cbf47de98084b6 100644
+--- a/backend/app/sec_watch.py
++++ b/backend/app/sec_watch.py
+@@ -10,7 +10,17 @@ from pathlib import Path
+ import httpx
+
+ from .db import LIVE, stamp, time_of
+-from .sec_annual import COMPANIES, HOME, UNCHANGED_ITEMS, Problem, download, record, secret, url_for
++from .sec_annual import (
++    COMPANIES,
++    HOME,
++    UNCHANGED_ITEMS,
++    Problem,
++    annual_client,
++    download,
++    record,
++    secret,
++    url_for,
++)
+
+
+ def annual_rows(key, doc, at):
+@@ -155,7 +165,8 @@ def main():
+     cycle = 0
+     with httpx.Client(
+         timeout=40, trust_env=False, headers={"User-Agent": f"NewsControlRoom student project {contact}"}
+-    ) as client:
++    ) as raw_client:
++        client = annual_client(raw_client, home)
+         while True:
+             cycle += 1
+             report = scan(folder, manifest, client)
+diff --git a/backend/pyproject.toml b/backend/pyproject.toml
+index c3c22584c1f7b84c057445db9b2bf163ea220a3c..363edfadb49b16ca6b5e2a3553657424edd949f8 100644
+--- a/backend/pyproject.toml
++++ b/backend/pyproject.toml
+@@ -6,6 +6,7 @@ dependencies = [
+     "chromadb==1.5.9",
+     "fastapi>=0.115,<1",
+     "httpx>=0.27,<1",
++    "filelock>=3.13,<5",
+     "pydantic>=2,<3",
+     "python-dotenv>=1,<2",
+     "uvicorn>=0.30,<1",
+diff --git a/backend/uv.lock b/backend/uv.lock
+index d9364de662f0ecee3f823b76e1366fa7471ba454..41353b20b713ada7b7c5c70204683c11ba003dbd 100644
+--- a/backend/uv.lock
++++ b/backend/uv.lock
+@@ -830,6 +830,7 @@ source = { virtual = "." }
+ dependencies = [
+     { name = "chromadb" },
+     { name = "fastapi" },
++    { name = "filelock" },
+     { name = "httpx" },
+     { name = "pydantic" },
+     { name = "python-dotenv" },
+@@ -846,6 +847,7 @@ dev = [
+ requires-dist = [
+     { name = "chromadb", specifier = "==1.5.9" },
+     { name = "fastapi", specifier = ">=0.115,<1" },
++    { name = "filelock", specifier = ">=3.13,<5" },
+     { name = "httpx", specifier = ">=0.27,<1" },
+     { name = "pydantic", specifier = ">=2,<3" },
+     { name = "python-dotenv", specifier = ">=1,<2" },
+diff --git a/backend/app/sec_wait.py b/backend/app/sec_wait.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..4572122b7895ce4bbbbb210f11cf8ec0dd7ce568
+--- /dev/null
++++ b/backend/app/sec_wait.py
+@@ -0,0 +1,74 @@
++"""Durable SEC refusal window for a service directory, independent of selected tickers."""
++
++import json
++import os
++from contextlib import ExitStack, contextmanager
++from datetime import timedelta
++from pathlib import Path
++from tempfile import TemporaryDirectory
++
++from filelock import FileLock
++
++from .db import stamp, time_of
++from .fed_feed import FeedError, retry_at
++
++STOP = ("http_403", "http_429", "http_503")
++MINUTES = 15
++
++
++class SecClient:
++    """Serialize just the SEC request through response headers, never the other news feeds."""
++
++    def __init__(self, client, home, *, clock=None, error=FeedError):
++        self.client = client
++        self.path = Path(home) / "sec-wait.json"
++        self.clock = clock or time_of
++        self.error = error
++        self.requests = 0
++
++    def waiting(self):
++        # Fast path for an idle poller. The check under the lock remains authoritative.
++        self.path.parent.mkdir(parents=True, exist_ok=True)
++        with FileLock(str(self.path) + ".lock", timeout=50):
++            return self._read()
++
++    def _read(self):
++        try:
++            raw_data = self.path.read_bytes()
++        except FileNotFoundError:
++            return None
++        try:
++            data = json.loads(raw_data)
++            code = data["code"]
++            raw = data["until"]
++            if code not in STOP or not isinstance(raw, str):
++                raise ValueError
++            until = time_of(raw)
++        except (KeyError, TypeError, ValueError, OverflowError) as exc:
++            raise ValueError("invalid_sec_wait") from exc
++        return (code, until) if until > self.clock() else None
++
++    def _save(self, code, until):
++        with TemporaryDirectory(dir=self.path.parent) as folder:
++            partial = Path(folder) / "wait"
++            partial.write_text(json.dumps({"code": code, "until": stamp(until)}), encoding="utf-8")
++            os.replace(partial, self.path)
++
++    @contextmanager
++    def stream(self, method, url, **options):
++        self.path.parent.mkdir(parents=True, exist_ok=True)
++        with ExitStack() as stack:
++            # Check after acquiring the lock. Another process may just have received a refusal.
++            with FileLock(str(self.path) + ".lock", timeout=50):
++                pending = self._read()
++                if pending:
++                    raise self.error(*pending)
++                self.requests += 1
++                response = stack.enter_context(self.client.stream(method, url, **options))
++                code = f"http_{response.status_code}"
++                if code in STOP:
++                    now = self.clock()
++                    until = max(now + timedelta(minutes=MINUTES), retry_at(response, lambda: now) or now)
++                    self._save(code, until)
++                    raise self.error(code, until)
++            yield response
+diff --git a/backend/tests/test_sec_wait.py b/backend/tests/test_sec_wait.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..254e572faa10814f324e5fb97fd33e27bc71178c
+--- /dev/null
++++ b/backend/tests/test_sec_wait.py
+@@ -0,0 +1,291 @@
++"""SEC refusal tests use fixed time and no external network or project key."""
++
++import json
++import subprocess
++import sys
++from concurrent.futures import ThreadPoolExecutor
++from datetime import timedelta
++from email.utils import format_datetime
++from pathlib import Path
++from threading import Event
++
++import httpx
++import pytest
++from test_annual_setup import listing
++from test_company_filings import Sec, poll
++from test_us_feeds import AT
++
++from app import company_filings as current
++from app import fed_feed, news_loop, sec_annual, sec_watch
++from app.db import Database, stamp
++from app.sec_wait import SecClient
++
++CONTACT = "test@example.org"
++URL = current.feed_url("NVDA")
++
++
++@pytest.fixture
++def db(tmp_path):
++    obj = Database(tmp_path / "news.sqlite3", demo=True)
++    with obj.transaction(True) as c:
++        for ticker in ("NVDA", "AMD"):
++            ko, en, _ = sec_annual.NAMES[ticker]
++            c.execute(
++                "INSERT INTO companies(company_id,ticker,name_ko,name_en) VALUES(?,?,?,?)",
++                (ticker.lower(), ticker, ko, en),
++            )
++    return obj
++
++
++@pytest.mark.parametrize(
++    ("header", "seconds"),
++    [
++        ("3600", 3600),
++        (format_datetime(AT + timedelta(hours=2), usegmt=True), 7200),
++        (None, 900),
++        ("garbage", 900),
++        ("5", 900),
++        ("-1", 900),
++        (format_datetime(AT - timedelta(hours=1), usegmt=True), 900),
++        ("9" * 80, 900),
++    ],
++)
++def test_reset_and_expiry(db, header, seconds):
++    calls = []
++
++    def respond(req):
++        calls.append(req.url)
++        if len(calls) == 1:
++            return httpx.Response(429, headers={"Retry-After": header} if header else {})
++        return httpx.Response(200, content=b"ok")
++
++    home = db.path.parent / "annual"
++    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
++        for elapsed in (0, seconds - 1, seconds):
++            now = AT + timedelta(seconds=elapsed)
++            gate = SecClient(client, home, clock=lambda now=now: now)
++            if elapsed < seconds:
++                with pytest.raises(fed_feed.FeedError, match="http_429"):
++                    fed_feed.request_bytes(gate, URL, lambda now=now: now)
++                assert len(calls) == 1
++                assert gate.requests == int(not elapsed)
++                assert json.loads(gate.path.read_bytes()) == {
++                    "code": "http_429",
++                    "until": stamp(AT + timedelta(seconds=seconds)),
++                }
++            else:
++                assert fed_feed.request_bytes(gate, URL, lambda now=now: now) == b"ok"
++                assert len(calls) == 2
++
++
++@pytest.mark.parametrize("code", [403, 429, 503])
++@pytest.mark.parametrize("part", ["list", "body", "index", "exhibit"])
++def test_current_blocks_setup_even_after_change(db, monkeypatch, code, part):
++    sec = Sec()
++    body = sec.add(1)
++    page = {
++        "list": URL,
++        "body": body,
++        "index": next(k for k in sec.pages if k.endswith("-index.htm")),
++        "exhibit": next(k for k in sec.pages if k.endswith("/pr.htm")),
++    }[part]
++    sec.status[page] = code
++    result = poll(db, sec)
++    assert result["companies"]["NVDA"]["error"] == f"http_{code}"
++    assert sec.seen[-1] == page
++    count = len(sec.seen)
++    folder = db.path.parent / "annual" / "sec"
++    folder.mkdir(exist_ok=True)
++    manifest = folder / "manifest.json"
++    before = b'{"companies":{}}'
++    manifest.write_bytes(before)
++    monkeypatch.setattr(sec_annual, "time_of", lambda: AT + timedelta(minutes=14))
++    blocked = sec_annual.capture(
++        folder, CONTACT, transport=httpx.MockTransport(sec.handle), pause=lambda _: None
++    )
++    assert blocked["requests"] == 0
++    assert manifest.read_bytes() == before
++    assert len(sec.seen) == count
++    result = poll(Database(db.path, demo=True), sec, AT + timedelta(minutes=14), companies=("amd",))
++    assert result["status"] == "waiting" and len(sec.seen) == count
++    sec.status.clear()
++    assert poll(Database(db.path, demo=True), sec, AT + timedelta(minutes=15))["new"] == 1
++
++
++@pytest.mark.parametrize("code", [403, 429, 503])
++@pytest.mark.parametrize("part", ["list", "body"])
++def test_setup_blocks_current(db, monkeypatch, code, part):
++    calls = []
++
++    def respond(req):
++        calls.append(str(req.url))
++        if part == "body" and req.url.host == "data.sec.gov":
++            return httpx.Response(200, json=listing())
++        return httpx.Response(code, headers={"Retry-After": "3600"})
++
++    monkeypatch.setattr(sec_annual, "time_of", lambda *a: AT if not a else current.time_of(*a))
++    folder = db.path.parent / "annual" / "sec"
++    result = sec_annual.capture(
++        folder, CONTACT, transport=httpx.MockTransport(respond), pause=lambda _: None
++    )
++    assert result["requests"] == len(calls) == (1 if part == "list" else 2)
++    assert result["companies"]["AAPL"]["status"] == f"http_{code}"
++    sec = Sec()
++    sec.add(2)
++    assert poll(db, sec, AT + timedelta(seconds=3599))["status"] == "waiting" and not sec.seen
++    assert poll(db, sec, AT + timedelta(hours=1))["new"] == 1
++
++
++def test_second_process_changes_company(db):
++    sec = Sec()
++    sec.status[URL] = 429
++    poll(db, sec)
++    # The new Python process has no shared clients or clocks and opens the DB from disk.
++    script = """
++import sys, httpx
++from app import company_filings as cf
++from app.db import Database, time_of
++db=Database(sys.argv[1],demo=True)
++sent=[]
++def send(req):
++    sent.append(str(req.url))
++    return httpx.Response(404)
++with httpx.Client(transport=httpx.MockTransport(send)) as client:
++    for when in sys.argv[2:]:
++        result=cf.poll(db,("amd",),client,now=time_of(when),pause=lambda _:None)
++        print(result["status"],len(sent))
++"""
++    result = subprocess.run(
++        [
++            sys.executable,
++            "-B",
++            "-c",
++            script,
++            str(db.path),
++            stamp(AT + timedelta(seconds=899)),
++            stamp(AT + timedelta(seconds=900)),
++        ],
++        cwd=Path(__file__).resolve().parents[1],
++        capture_output=True,
++        check=True,
++        timeout=45,
++        text=True,
++    )
++    assert result.stdout.splitlines() == ["waiting 0", "error 1"]
++
++
++def test_concurrent_refusal_serialized(tmp_path):
++    entered, release, second = Event(), Event(), Event()
++    requests = []
++
++    def respond(req):
++        requests.append(str(req.url))
++        entered.set()
++        assert release.wait(10)
++        return httpx.Response(503, headers={"Retry-After": "3600"})
++
++    def read(annual):
++        with httpx.Client(transport=httpx.MockTransport(respond)) as raw:
++            if annual:
++                return sec_annual.download(sec_annual.annual_client(raw, tmp_path), URL)
++            second.set()
++            return fed_feed.request_bytes(SecClient(raw, tmp_path), URL, current.time_of)
++
++    with ThreadPoolExecutor(max_workers=2) as pool:
++        a = pool.submit(read, True)
++        try:
++            assert entered.wait(10)
++            b = pool.submit(read, False)
++            assert second.wait(10)
++            assert not b.done()
++        finally:
++            release.set()
++        with pytest.raises(sec_annual.Problem, match="http_503"):
++            a.result(timeout=10)
++        with pytest.raises(fed_feed.FeedError, match="http_503"):
++            b.result(timeout=10)
++    assert requests == [URL]
++
++
++def test_malformed_window_stops_only_that_store(tmp_path):
++    sent = []
++
++    def respond(req):
++        sent.append(str(req.url))
++        return httpx.Response(200, content=b"ok")
++
++    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
++        gate = SecClient(client, tmp_path)
++        for data in (
++            b"{",
++            b'{"code":"http_403","until":null}',
++            b'{"code":"http_429","until":"invalid"}',
++        ):
++            gate.path.write_bytes(data)
++            with pytest.raises(ValueError, match="invalid_sec_wait"):
++                fed_feed.request_bytes(gate, URL, current.time_of)
++        assert not sent
++        assert (
++            fed_feed.request_bytes(SecClient(client, tmp_path / "separate"), URL, current.time_of)
++            == b"ok"
++        )
++        assert sent == [URL]
++
++
++@pytest.mark.parametrize("code", [403, 429, 503])
++def test_worker_sync_round_trip(db, monkeypatch, code):
++    # 8-K to 10-K at minute 14. At minute 15 a new 10-K refusal must protect 8-K again.
++    moment = [AT + timedelta(minutes=14)]
++    calls = []
++
++    def respond(req):
++        calls.append(str(req.url))
++        return httpx.Response(code, headers={"Retry-After": "3600"})
++
++    annual = db.path.parent / "annual" / "sec"
++    annual.mkdir(parents=True)
++    sec_annual.record(
++        annual / "manifest.json", {"companies": {k: {"status": "saved"} for k in current.COMPANIES}}
++    )
++    original = httpx.Client
++    monkeypatch.setattr(news_loop, "LIVE", db.path)
++    monkeypatch.setattr(
++        news_loop, "scan", lambda *a: sec_watch.scan(*a, pause=lambda _: None, at=moment[0])
++    )
++    monkeypatch.setattr(sec_annual, "time_of", lambda: moment[0])
++    sec = Sec()
++    sec.status[URL] = code
++    assert poll(db, sec)["status"] == "error"
++    with monkeypatch.context() as m:
++        m.setattr(
++            httpx, "Client", lambda **kw: original(**(kw | {"transport": httpx.MockTransport(respond)}))
++        )
++        assert news_loop.sync_sec(db, None, CONTACT) == {"AAPL": f"http_{code}"}
++        assert not calls
++        moment[0] += timedelta(minutes=1)
++        assert news_loop.sync_sec(db, None, CONTACT) == {"AAPL": f"http_{code}"}
++        assert calls == [current.feed_url("AAPL")]
++    sec.status.clear()
++    sec.add(1)
++    assert poll(db, sec, AT + timedelta(minutes=74))["status"] == "waiting"
++    assert sec.seen == [URL]
++    assert poll(db, sec, AT + timedelta(minutes=75))["new"] == 1
++
++
++def test_old_source_marker_survives_company_change(db):
++    current.register(db, ("nvda",))
++    with db.transaction(True) as c:
++        c.execute(
++            "UPDATE sources SET last_error=? WHERE feed_url=?",
++            ("http_429|" + stamp(AT + timedelta(hours=1)), URL),
++        )
++    sec = Sec()
++    assert poll(db, sec, AT, companies=("amd",))["status"] == "waiting" and not sec.seen
++
++
++def test_nonrefusal_does_not_stop_another_issuer(db):
++    sec = Sec()
++    sec.status[URL] = 404
++    poll(db, sec)
++    poll(db, sec, AT, companies=("amd",))
++    assert sec.seen == [URL, current.feed_url("AMD")]

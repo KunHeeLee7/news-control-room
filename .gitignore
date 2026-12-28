@@ -19,6 +19,9 @@ chroma_db/
 
 # SQLite sidecars, local databases and test tools
 *.sqlite3-*
+*.sqlite3.filings/
+*.sqlite3.corrections/
+*.sqlite3.quarantine/
 backend/data/
 .pytest_cache/
 .ruff_cache/

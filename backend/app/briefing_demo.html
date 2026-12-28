@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>관심 기업 브리핑 · 연동 시험</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6fa;color:#162940;font:16px/1.65 system-ui,sans-serif;word-break:keep-all}
+main{max-width:810px;margin:auto;padding:5vh 18px}
+header,nav{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+header{color:#556985;font-size:14px}
+h1{font-size:clamp(24px,5vw,32px);letter-spacing:-.05em;margin:10px 0 24px}
+h2{font-size:21px;line-height:1.45;margin:10px 0}
+article,section{background:white;border:1px solid #dbe3ee;border-radius:16px;padding:22px;margin:16px 0}
+section{border-left:5px solid #087768}
+p{margin:8px 0}
+small,b{color:#087568}
+button,a{font:inherit;font-size:14px;cursor:pointer;border:1px solid #ccd9e8;border-radius:9px;padding:8px 12px;background:#fff;color:#124779;display:inline-block;margin:5px 5px 0 0}
+button:hover,a:hover{background:#eaf4ff}
+button:disabled{opacity:.5;cursor:wait}
+button[aria-pressed=true]{background:#16457a;color:white}
+#reply{color:#0d514d}
+</style>
+<main>
+<header><strong>관제탑 · 연동 시험</strong><span>과거 자료 예시 · 고정 답변 · NPU 호출 없음</span></header>
+<nav><h1>관심 기업 브리핑</h1><button id="company" aria-pressed="false" disabled>기업 불러오는 중</button></nav>
+<article>
+  <small id="date"></small>
+  <h2 id="title"></h2>
+  <p id="summary"></p>
+</article>
+<p id="status" role="status">자료를 불러오고 있어요.</p>
+<section hidden id="detail">
+  <b id="relation"></b>
+  <p id="reason"></p>
+  <p id="unknown"></p>
+  <div id="links"></div>
+  <h2>이 사건에 이어 묻기</h2>
+  <div id="questions">
+    <button>왜 관련이 있어?</button>
+    <button>그럼 확인할 점은?</button>
+    <button>그러면 해당 제품의 수출이 중단됐어?</button>
+  </div>
+  <p id="reply" aria-live="polite"></p>
+</section>
+</main>
+<script type="module">
+const el = id => document.getElementById(id)
+const put = (id, value) => { el(id).textContent = value }
+const button = el('company')
+const questions = [...el('questions').querySelectorAll('button')]
+let turns = [], ticker, eventId
+async function api(path, options) {
+  const res = await fetch(path, options)
+  if (!res.ok) throw Error(res.status)
+  return res.json()
+}
+async function select(active) {
+  button.disabled = true
+  turns = []
+  put('reply', '')
+  el('detail').hidden = true
+  button.setAttribute('aria-pressed', 'false')
+  try {
+    if (!active) {
+      localStorage.removeItem('briefing-demo-ticker')
+      put('status', '엔비디아를 선택하면 이 발표와 공시의 연결 근거를 볼 수 있어요.')
+      return
+    }
+    const {items} = await api('/briefings?tickers=' + encodeURIComponent(ticker))
+    const match = items.find(card => card.event_id === eventId)?.matches.find(m => m.ticker === ticker)
+    if (!match) throw Error()
+    put('relation', ticker + (match.relation === 'indirect' ? ' · 간접 관련' : ' · 직접 관련'))
+    put('reason', match.reason_ko)
+    put('unknown', match.unknown_ko)
+    el('links').replaceChildren(...match.evidence.map(source => {
+      const link = document.createElement('a')
+      link.href = source.url
+      link.target = '_blank'
+      link.rel = 'noopener noreferrer'
+      link.textContent = (source.kind === 'event' ? 'BIS 발표' : source.label) + ' · ' + source.published_on + ' ↗'
+      return link
+    }))
+    put('status', '')
+    el('detail').hidden = false
+    button.setAttribute('aria-pressed', 'true')
+    localStorage.setItem('briefing-demo-ticker', ticker)
+  } catch { put('status', '기업 근거를 확인할 수 없어요. 다시 선택해 주세요.') }
+  finally { button.disabled = false }
+}
+for (const item of questions) item.onclick = async () => {
+  const question = item.textContent
+  for (const control of [button,...questions]) control.disabled = true
+  put('reply','자료 확인 중…')
+  try {
+    const result = await api('/ask', {method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({ticker, event_id:eventId, question, history:turns})})
+    if (result.answer_status === 'answered') {
+      turns = [...turns,{question,answer:result.answer}].slice(-3)
+    }
+    put('reply',result.answer + ' · 근거 ' + result.evidence.length + '개')
+  } catch { put('reply','답변을 가져오지 못했어요. 다시 시도해 주세요.') }
+  finally { for (const control of [button,...questions]) control.disabled = false }
+}
+try {
+  const [companies, events] = await Promise.all([api('/companies'),api('/events')])
+  const event = events.past[0]
+  eventId = event.id
+  ticker = companies[0].ticker
+  put('date', '과거 발표 · ' + event.published_at.slice(0,10))
+  put('title',event.title_ko)
+  put('summary',event.summary_ko)
+  put('company',companies[0].name_ko + ' · ' + ticker)
+  button.onclick = () => select(el('detail').hidden)
+  await select(localStorage.getItem('briefing-demo-ticker') === ticker)
+} catch { put('status','시연 자료를 불러오지 못했어요. 서버를 확인해 주세요.') }
+</script>
+</html>

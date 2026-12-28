@@ -1,70 +1,105 @@
-# 24시간 경제 뉴스 관제실
+# 관심 기업 맞춤 브리핑
 
-미국 경제 뉴스를 하루 종일 확인해 사건별로 묶고, 중요한 것만 골라 한국어로 알려주는 서비스. 팀 관제탑의 온디바이스AI 수업 프로젝트로, Furiosa RNGD(NPU)의 언어 모델을 쓴다.
+**팀 개발 기준은 [develop](#브랜치-운영)입니다.** 새 기능은 `feature/*`에서 만들고, 배포할 버전은 `develop`에서 `main`으로 합칩니다.
 
-**[구조도 8장 보기](docs/diagrams/)** · [전체 흐름도 PDF](docs/diagrams/NewsControlRoom_Flows.pdf) · [DB 구조도 PDF](docs/diagrams/NewsControlRoom_DB_Atlas.pdf) · [흐름도 PNG 5장 다운로드](docs/diagrams/NewsControlRoom_Diagrams.zip?raw=true)
+실제 모델을 사용할 때는 [RNGD 키 최초 설정과 재사용](backend/README.md#키-최초-설정과-재사용)을 참고하세요. 키는 각 PC의 Git 제외 파일에 보관합니다.
 
-![화면](docs/화면설계_전체.png)
+미국 경제 뉴스에 기업 이름이 없어도 내 관심 기업과 연결되는 이유를 찾습니다. 뉴스 원문과 그때 공개돼 있던 기업 공시를 함께 보여 주고, 두 자료로 알 수 없는 점도 알려 주는 것이 목표입니다.
 
-## 지금 상태
+**12/28 · [통합 실행 안내](docs/실행안내.md)**
 
-| 부분 | 상태 |
+저장소 최상위 폴더에서 `uv run start.py`를 실행합니다. 처음 실행하면 의존성을 설치하고 RNGD 키와 미국 증권거래위원회(SEC)에 보낼 연락 이메일을 확인합니다. 저장된 DB와 공시를 점검한 뒤 웹 화면·API·뉴스 수집 및 분석 작업자를 함께 시작합니다. 터미널에 표시된 주소를 여세요.
+
+[통합 실행 검증](docs/검증결과.md#i1-m-지석-서비스-통합)과 [8-K 통합 검증](docs/검증결과.md#i3-건희-수시공시-통합)에서 시험 범위를 확인할 수 있습니다. 터미널에서 연차공시(10-K)는 기업 분석 근거의 준비 상태를, 수시공시(8-K)는 새 기업 발표의 수집 상태를 보여 줍니다. [Windows 새 설치와 복구](docs/검증결과.md#i4-windows-새-설치와-복구)는 같은 PC에서 모의 응답과 실제 자료로 각각 시험했습니다. [분석 중 종료·재시작](docs/검증결과.md#i4-실제-분석-중-종료와-재시작) 후 기존 카드 21개와 공시 색인 2,450문단을 유지하고 대기 기사 분석을 이어갔습니다. **키 없이 화면만 확인할 때**는 [예시 데이터 시연](docs/인계리허설.md)을 사용하세요.
+
+**[키 없는 팀 시연](docs/인계리허설.md)** · [기획서](docs/prd-관심기업브리핑.md) · **[주말 작업 체크리스트](docs/tasks-prd-관심기업브리핑.md)** · **[개발 기록과 진행 상황](docs/개발기록.md)** · [문서와 그림](docs/README.md)
+
+## 이 뉴스가 왜 내 목록에 떴을까?
+
+아래는 2023년 미국의 반도체 수출 통제 발표를 재현한 **목표 화면**입니다. 엔비디아의 기존 공시에서 수출 허가와 관련된 제품을 찾아 그 이유를 설명합니다. 새 규제가 개별 제품에 적용되는지와 매출 영향은 따로 확인할 사항으로 남깁니다.
+
+[![엔비디아 관심 기업 목록, 사건과 연결된 이유, 정책 발표와 기업 공시의 근거](docs/diagrams/화면설계_전체.png)](docs/diagrams/화면설계_전체.png)
+
+[사례의 두 원문과 질문 예시](docs/prd-관심기업브리핑.md#시연-원문)
+
+## 어디까지 만들었나
+
+| 영역 | 확인한 상태 |
 |---|---|
-| 화면 (React + Vite) | 완료. 예시 소식 5개로 움직인다. |
-| 기획서, API 명세서, ERD, 흐름도 | 완료. **[제안]** 값은 팀 확인 전 |
-| RNGD 모델 | 실제 뉴스 70개로 시험함. [검증 결과](docs/검증결과.md) |
-| [DB](backend/README.md) | SQLite 저장·조회, 시연 DB, Chroma 벡터 저장·검색 구현. 실제 임베딩과 화면 연결은 예정 |
-| 서버 (FastAPI), 자동 수집 | 아직 없음 |
+| 화면 | React와 FastAPI를 연결했습니다. [Chrome 시연](docs/브라우저검증-5.7-D.md)에서 기업 선택·두 출처·이어 묻기·장애 복구와 창 크기 12개를 확인했습니다. |
+| 저장과 검색 | SQLite v1은 7개, v2~v4는 11개 테이블입니다. 새 DB는 v4이며, v3부터 [대표 공시 문단의 순위](backend/README.md#대표-공시-근거)도 저장합니다. 공시 전용 Chroma 검색을 기존 기사·카드 실험과 분리했습니다. 엔비디아 공시 289개 문단으로 [고정 벡터 검색](backend/README.md#공시-전용-검색)과 [실제 RNGD 검색](docs/RNGD-2.5.md)을 확인했습니다. |
+| 기존 실험 | 12월 24일에 뉴스 70건으로 RNGD를 시험했습니다. [실험 기록](docs/검증결과.md) |
+| 서버 | FastAPI로 서버 상태, 일반 목록, 새 소식, 개별 카드와 [관심 기업별 브리핑](backend/README.md#관심-기업-조회-api)을 조회할 수 있습니다. [예시 5건으로 실행하기](backend/README.md) |
+| 기업 관련성 | [고정 응답 시연](backend/README.md#기업-관련성-판정-시연)으로 직접·간접·무관 판정과 근거 부족·조회 실패를 구분했습니다. [두 출처 검증과 저장](backend/README.md#두-출처-검증과-저장), [판정 공유와 정정 처리](backend/README.md#판정-공유와-정정-처리)를 임시 SQLite에서 확인했습니다. 기업 목록과 맞춤 카드는 저장된 결과를 조회합니다. [실제 모델 시연 3건](docs/RNGD-2.5.md#5판-실측)은 개발 사례입니다. |
+| 질문 | [질문 API](backend/README.md#질문-api-확인)는 전체 소식·개별 소식·기업 전체·소식과 기업을 함께 고른 질문을 구분합니다. 실제 서버는 [질문마다 원문과 공시에서 가까운 문단을 찾고](backend/README.md#질문마다-자료-찾기) 답을 쓰는 대로 보여 줍니다. 자료에 답이 없으면 일반 지식으로 답할 수 있으며 화면에 따로 표시합니다. 임시 서버에서는 고정 답변에 `[예시]`를 표시합니다. [Gemma 질문 실험](docs/개발기록.md#작업-514-gemma-질문-검증)에서 기업 질문 3건과 서버 정책 차단 1건을 확인했습니다. |
+| 기사 처리 | [한 건 처리기](backend/README.md#54-b-기사-한-건-처리)는 대기 기사 분류, 정상 제외, 카드 검증과 저장, 관심 기업 재판정을 연결합니다. SQLite v4와 로컬 Chroma에서 합성 자료로 검증했습니다. |
+| 실제 연동 | [공식 문서 한 건으로 진행한 Chrome 질문 시연](docs/실제연동-5.7-E.md)은 판정 6판입니다. 이후 [개발용 비교](docs/공시판정-5.6-B.1.md)에서 7판을 채택했습니다. [시연 순서와 수치별 한계](docs/검증결과.md#58-최종-시연과-발표-검수) |
+| 남은 검증 | 실서비스 프로세스 개수 직접 확인, 다른 팀원의 독립 실행, 10분 연속 운영과 실제 브라우저 갱신, [기업 30쌍과 사건 30건 평가](docs/검증결과.md#52-비교-방법)가 남아 있습니다. |
 
-## 전체 프로그램 흐름도
+## 뉴스와 기업 공시는 어떻게 연결될까?
 
-위쪽은 미국 경제 뉴스가 한국어 사건 카드로 바뀌는 과정이다. 아래쪽은 사용자가 질문하면 관련 자료를 찾아 원문 링크와 함께 답하는 과정이다.
+목표 구조에서는 **SQLite**에 사건을 먼저 저장합니다. 일반 브리핑은 공시 검색을 기다리지 않습니다. 수시공시(8-K·8-K/A)는 사건으로 수집하고 **Chroma**에는 기업 연차공시(10-K)의 근거 문단을 색인합니다. 기업 판정에서는 새 사건을 검색할 때만 벡터로 바꾸고, 사건과 공시를 대조한 결과를 기업별로 공유합니다. 질문에 답할 때는 긴 공식 원문을 문단으로 나눠 별도의 기사용 Chroma에 색인합니다.
 
-민트색 점은 구현된 기능, 보라색은 화면 시안, 노란색은 연동할 기능을 뜻한다. 그림을 누르면 확대해서 볼 수 있다.
+<a href="docs/diagrams/NewsControlRoom_Overview.png"><img src="docs/diagrams/NewsControlRoom_Overview.png" width="690" alt="일반 브리핑과 공시 기반 맞춤 브리핑의 처리 순서"></a>
 
-<a href="docs/diagrams/NewsControlRoom_Overview.png"><img src="docs/diagrams/NewsControlRoom_Overview.png" width="540" alt="미국 공식 발표와 기사 수집부터 SQLite 저장, AI 사건 분류, Chroma 검색, 브리핑과 질문 답변까지의 흐름"></a>
-
-[단계별 그림과 DB 검증 결과](docs/diagrams/) · [DB 테이블 관계도](docs/diagrams/NewsControlRoom_ERD.png) · [최신 처리 규칙](docs/로직흐름도.md)
+[흐름도 PDF 5쪽](docs/diagrams/NewsControlRoom_Flows.pdf) · [데이터 설계 PDF 3쪽](docs/diagrams/NewsControlRoom_DB_Atlas.pdf) · [흐름도 PNG 5장](docs/diagrams/NewsControlRoom_Diagrams.zip?raw=true)
 
 ## 실행
 
-Node.js 22 이상이 필요하다.
+내 PC에서 실제 서비스를 켤 때는 [통합 실행 안내](docs/실행안내.md)를 따르세요. 배포된 화면은 https://news-control-room.vercel.app 이고, 서버 운영과 배포는 [서버 실행 안내](docs/deploy/실행안내.md)에 있습니다. 공시가 일부만 준비되면 공시 상태와 SEC 확인 결과를 각각 확인하세요. 화면이 열린 것만으로 전체 준비를 판정할 수 없습니다.
+
+**[키 없이 통합 화면 열기](docs/인계리허설.md#2-git만으로-먼저-확인)**에서 합성 기업과 장애 복구를 확인하세요. 엔비디아를 선택하고 두 출처로 질문하는 [8012번 시연](backend/README.md#관심-기업-통합-시연)에는 별도로 검증한 공시 문단이 필요합니다.
+
+아래 명령은 일반 뉴스 5건을 보여 주는 [React 예시 화면](http://127.0.0.1:5173)을 실행합니다. Node.js 24에서 확인했으며 서버나 API 키 없이 실행됩니다.
 
 ```bash
 cd frontend
-npm install
-npm run dev
+npm ci --ignore-scripts --no-audit --no-fund
+npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
 ```
 
-http://localhost:5173 에 접속한다.
+**개별 기능을 점검할 때** · [기업 10개 실제 공시와 색인 준비](backend/README.md#63-실제-기업-10개-공시-준비)를 별도로 확인할 수 있습니다. [신규·정정 연차보고서 추적](backend/README.md#63-a-연차보고서-변경-추적)과 [공시 색인 점검·복구](backend/README.md#64-공시-색인-점검과-복구)도 별도 명령입니다. [뉴스 자동 처리 작업자](backend/README.md#65-뉴스-자동-처리-작업자)를 별도로 실행하면 정기 수집부터 기업별 판정까지 진행합니다. 웹 서버만 켜면 시작되지 않습니다. [미국 공식 발표 4곳 1회 수집](backend/README.md#62-a-미국-공식-발표-4곳-수집)은 별도 명령으로 검증할 수 있습니다. [백악관 팩트시트 선택 수집](backend/README.md#62-b-보조-피드와-공급량-조사)과 [공급량·이용 조건](docs/검증결과.md#62-b-공급량과-이용-조건)을 확인하세요. 언론 보도 통계는 뉴스 목록에 넣지 않습니다. [새 설치 감사](docs/실사용감사-6.0.md) · [6.0~6.9 계획](docs/tasks-prd-관심기업브리핑.md#6-실사용-서비스)
 
-## 문서
+[프론트엔드 안내](frontend/README.md) · [백엔드와 DB 테스트](backend/README.md)
 
-- [기획서](docs/prd-경제뉴스관제실.md)
-- [작업 목록](docs/tasks-prd-경제뉴스관제실.md)
-- [API 명세서](docs/API명세서.md)
-- [ERD](docs/ERD.md)
-- [로직 흐름도](docs/로직흐름도.md)
-- [검증 결과](docs/검증결과.md)
-- `docs/images/`: 흐름도와 ERD 그림 (발표 자료용)
-- [화면 코드 설명](frontend/README.md)
+## 브랜치 운영
 
-`docs/화면설계.html`은 화면을 파일 하나로 합친 것이다. 내려받아 브라우저로 열면 된다. 화면을 고칠 때는 `frontend/src`를 고친다.
+| 작업 | 시작점 | 병합 대상 | 확인할 내용 |
+|---|---|---|---|
+| 새 기능·수정 | 최신 `develop`에서 `feature/<작업명>` 생성 | `develop` | 변경 범위, 테스트 결과, 남은 문제, API·DB 호환성 |
+| 배포 버전 확정 | 검증한 `develop` 커밋 | `main` | 배포 대상 커밋, 통합 시험, 설정·데이터 변경과 복구 방법 |
+
+`integration/minho-frontend`는 전환 전 기록과 진행 중인 작업을 보존하는 브랜치입니다. 기존 작업을 마무리할 때는 최신 `develop`에서 기능 브랜치를 만들고 그 작업의 변경만 가져와 다시 검증하세요. 이미 반영된 리디자인을 다시 병합할 필요가 없습니다.
+
+### 새 기능 시작하기
+
+GitHub에 `develop`이 게시된 뒤 아래 예시의 `news-search`를 실제 작업명으로 바꾸세요. 먼저 `git status --short --branch`로 다른 작업의 변경이 섞이지 않았는지 확인합니다.
+
+```powershell
+git fetch origin
+git switch --no-track -c feature/news-search origin/develop
+```
+
+1. [3-file system](#개발-방법-3-file-system)에 따라 담당 범위와 검증 기준을 적고, 기능 브랜치에서 구현하고 확인합니다.
+2. 변경 파일을 골라 승인된 범위만 커밋합니다. 공유할 때 `git push -u origin feature/news-search`로 해당 브랜치만 게시합니다.
+3. GitHub에서 **base를 develop**, **compare를 feature/news-search**로 지정합니다. 변경점과 시험 결과를 검토하고 병합합니다. 병합 대상에 다른 변경이 들어오면 최신 상태에서 충돌과 영향을 다시 확인합니다.
+
+### 배포 준비하기
+
+배포 후보를 정하면 **base를 main**, **compare를 develop**으로 지정합니다. 검증이 끝난 커밋과 실제 병합할 커밋이 같은지 확인합니다. 두 브랜치의 이력을 이어 가기 위해 배포 병합은 merge commit을 권장합니다. `main`에는 직접 기능을 올리지 않습니다.
+
+이 절차는 배포 버전을 Git에 반영하는 방법입니다. [CI](.github/workflows/ci.yml)는 PR과 `develop`·`main` 푸시마다 백엔드와 화면을 검사합니다. `main`에서는 검사를 통과하면 서버 이미지까지 만들어 올립니다. Mac Studio에 [자동 배포](docs/deploy/실행안내.md#자동-배포)를 켜 두면 5분마다 새 이미지를 확인해 백엔드를 바꿉니다. 화면은 GitHub에 푸시해도 바뀌지 않으므로 Vercel에 따로 올립니다.
 
 ## 개발 방법 (3-file system)
 
-AI에게 한 번에 작업 하나만 맡기고, 사람이 확인한 뒤 다음으로 넘어간다.
+팀 관제탑 · 가천대학교 온디바이스 AI · Furiosa RNGD 기반 RAG 미니 프로젝트
 
-| 단계 | AI에게 줄 지시서 | 결과물 |
+| 단계 | AI가 읽을 지침 | 이번 기능의 결과물과 확인 시점 |
 |---|---|---|
-| 1. 요구사항 정리 | [create-prd.md](ai-dev-tasks/create-prd.md) | [기획서](docs/prd-경제뉴스관제실.md) (완료) |
-| 2. 작업 분해 | [generate-tasks.md](ai-dev-tasks/generate-tasks.md) | [작업 목록](docs/tasks-prd-경제뉴스관제실.md) (팀 확인 전) |
-| 3. 단계별 실행 | [process-task-list.md](ai-dev-tasks/process-task-list.md) | 완료 체크, 커밋 |
+| 1. 요구사항 정리 | [create-prd.md](ai-dev-tasks/create-prd.md) | [기능 PRD](docs/prd-관심기업브리핑.md)에서 사용자 문제와 성공 기준을 확인합니다. |
+| 2. 작업 분해 | [generate-tasks.md](ai-dev-tasks/generate-tasks.md) | 상위 작업을 검토하고 Go 이후 [하위 작업과 검증 기준](docs/tasks-prd-관심기업브리핑.md)을 작성합니다. |
+| 3. 단계별 실행 | [process-task-list.md](ai-dev-tasks/process-task-list.md) | 승인된 하위 작업 하나를 진행합니다. [개발 기록](docs/개발기록.md)에 실제 결과를 남기고 확인을 받은 뒤 체크하고 커밋합니다. |
 
-개발을 시작할 때는 AI에게 이렇게 말한다.
+실제 서비스는 기업 10곳의 공시와 실제 모델을 사용합니다. 예시 화면과 시연 서버의 고정 답변은 실제 모델 답변과 구분해서 설명합니다.
 
-> `ai-dev-tasks/process-task-list.md`의 규칙대로 `docs/tasks-prd-경제뉴스관제실.md`의 다음 작업을 해줘.
-
-## 주의
-
-RNGD API 키는 `.env`에만 두고 올리지 않는다.
+[공통 작업 지침](AGENTS.md) · RNGD 키는 서버에서만 관리합니다. 비밀 키와 DB, 수집한 원문은 커밋하지 않습니다.

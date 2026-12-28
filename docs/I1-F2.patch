@@ -1,0 +1,792 @@
+diff --git a/backend/README.md b/backend/README.md
+index 053c3eacc5d07dce7ceee6e7859312a545d09d17..e304732a57141602d36218756af8a0342bd7fa46 100644
+--- a/backend/README.md
++++ b/backend/README.md
+@@ -709,7 +709,7 @@ result = worker.filings_ready("nvda")  # 해당 기업 중 준비된 사건 한
+ - **실행** · 한 배치에 최대 16개다. `--budget`은 이 명령의 요청 상한(0~200, 기본 200)이다. 실제 요청이 필요할 때 저장된 키가 없으면 중단한다. 전송 시도 전 공용 장부의 일일 한도도 검사한다. 보고서의 `attempts`에는 장부에서 거절된 시도도 포함될 수 있다. 실제 전송 수는 장부와 대조한다.
+ - **재개** · `ready`이면 종료 코드 0이다. `empty`나 `incomplete`이면 1이다. `round_budget`은 회차 상한, `quota_exhausted`는 로컬 장부 한도다. 한도 회복 후 같은 DB에 복구 명령을 다시 실행한다. 제공자가 재시도를 미루도록 요청하면 즉시 재전송하지 않는다. 저장과 검증이 끝난 배치는 건너뛴다. 전송 직후 기록 전에 강제 종료되면 해당 배치를 다시 요청할 수 있다.
+ - **설정 오류** · 지정한 모델·차원이 맞지 않으면 복구를 중단한다. 기존 폴더를 삭제하지 말고 구축 당시의 모델과 차원으로 맞춘다. 새 모델을 사용하려면 별도 경로에 새 색인을 구축해야 한다. 이 명령은 모델을 자동 교체하지 않는다.
+-- **원문과 기준값** · 색인 폴더의 `verified/`에는 문서 판별로 저장된 벡터 값의 SHA-256이 들어간다. 기존 6.3 색인에는 이 기록이 없다. 신뢰할 수 있는 기존 자료를 확인한 뒤 `--repair --budget 0`으로 정상 판의 기준값을 기록할 수 있다. 기록 이전이나 기준 파일 전체가 사라진 경우에는 길이·크기가 정상인 잘못된 벡터를 구분할 수 없다. 기준값이 손상됐거나 원문이 맞지 않으면 `source_or_receipt_error`로 보류한다. 원문과 기준 파일부터 확인한다. Chroma 저장소 자체가 열리지 않는 상황은 백업 복원 범위다.
++- **원문과 기준값** · 색인 폴더의 `verified/`에는 문서 판별로 저장된 벡터 값의 SHA-256이 들어간다. 서비스 DB `news.sqlite3`는 확인된 검증값을 `news.sqlite3.filings/checksums/`에도 따로 보관한다. 기본 파일이 누락되면 실행기와 정기 복구가 모델·차원과 문서별 확인값을 대조해 보관 사본으로 복원한다. 두 파일이 모두 없는 기존 벡터는 정상으로 등록하지 않는다. 검증된 백업에서 복원한다. 검증값이 없는 초기 6.3 실험용 DB는 신뢰할 수 있는 자료인지 별도로 확인한 뒤에만 `--repair --budget 0`으로 초기 기준값을 기록한다. 기준값이 손상됐거나 원문이 맞지 않으면 `source_or_receipt_error`로 보류한다. 원문과 기준 파일부터 확인한다. Chroma 저장소 자체가 열리지 않는 상황은 백업 복원 범위다.
+
+ ### 격리 재현
+
+@@ -1043,4 +1043,6 @@ ORDER BY m.event_id, m.company_id
+ 3. `usage=blocked`는 정상이다. 원본 서비스의 가장 최근 장부와 외부 사용량이 확인됐을 때만 `uv run --frozen python -m app.service_snapshot reconcile data/recovered-01 --confirmed-current-ledger data/news.sqlite3`를 실행한다. 원본이 계속 정지돼 있어야 한다. 공통 요청 기록이 없거나 다른 기록이면 중지한다. 마지막 장부가 없거나 최신인지 불분명하면 호출을 보류한다. 확인 파일을 임의로 삭제하지 않는다.
+ 4. 원본을 보존한 채 검증된 폴더 전체를 별도 설치본의 새 data 경로로 사용한다. DB 하나만 옮기면 공시와 호출 보호가 빠진다. 애플리케이션 재기동과 화면 대조는 6.7~6.8에서 확인한다. 10개사 공시·색인 완성 뒤 사용하는 절차이며 기존 SQLite 단독 도구와 구분한다.
+
++실행 시 SEC 목록과 저장된 원문을 확인한다. 목록이 누락되면 남아 있는 진행 기록을 먼저 검사하고 필요한 경우 SEC에서 기존 공시의 주소와 접수 시각을 대조한다. 원문이 누락되거나 해시가 다르면 그 파일만 다시 요청한다. 기존 공시 검색이 가능해도 원문 복구 전에는 갱신과 백업이 불완전할 수 있다. SEC 정기 확인 시 다시 시도한다. 정상 벡터는 재임베딩하지 않는다.
++
+ 디스크 여유 2GiB 미만 경고, 512MiB 미만 신규 DB 쓰기와 작업자 주기 중지. `uv run --frozen python -m app.service_snapshot logs data`는 diagnostics 안에서 이름의 날짜와 최종 수정일이 모두 30일을 넘긴 worker-YYYY-MM-DD.log만 나열한다. 승인한 정리 때만 `--apply`를 붙인다. 기존 worker.json, 실험 보고서, 백업과 근거 파일은 자동으로 지우지 않는다.
+diff --git a/backend/app/annual_setup.py b/backend/app/annual_setup.py
+index 0e7349130edc379248d8cdf7bbf5a0d685afb3f3..b810e2cddce6f92930bbb39c57e969d231ee5e5a 100644
+--- a/backend/app/annual_setup.py
++++ b/backend/app/annual_setup.py
+@@ -14,7 +14,7 @@ from dotenv import dotenv_values
+
+ from .annual_parts import extract, register
+ from .db import LIVE, Database, stamp, time_of
+-from .filing_index import FilingIndex, _id
++from .filing_index import FilingIndex, IndexUnavailable, _id
+ from .rngd import ENV_FILE, RngdClient, RngdError, RngdSettings, project_key
+ from .rngd_experiment import DIM, GENERATOR, MODEL, timer
+ from .sec_annual import COMPANIES, HOME, Problem, capture, record, secret
+@@ -57,7 +57,7 @@ def prepare(db, folder, report):
+             business=sum(p.section == "Item 1" for p in parts),
+             risk=sum(p.section == "Item 1A" for p in parts),
+             count=len(parts),
+-            skipped=info["skipped"],
++            skipped=info.get("skipped", []),
+             raw_sha256=info["sha256"],
+         )
+         print(key, "registered", len(parts), flush=True)
+@@ -174,12 +174,51 @@ def build(index, groups, report, output, client_factory=live_client):
+         record(output, report)
+
+
++def anchors(db):
++    """Keep the original 10-K even if SEC now lists a newer 10-K or amendment."""
++    result = {}
++    with db.transaction() as c:
++        for company, url, accepted in c.execute(
++            "SELECT company_id,url,published_at FROM company_documents "
++            "WHERE document_version=1 ORDER BY published_at,doc_id"
++        ):
++            if company.upper() in COMPANIES:
++                result.setdefault(company.upper(), (url, accepted))
++    return result
++
++
++def recover_catalog(db, contact):
++    return capture(db.path.parent / "annual/sec", contact, accept=extract, anchors=anchors(db))
++
++
++def pending_groups(index, groups, report):
++    """Refresh references before planning. A missing reference cannot authorize new checksums."""
++    pending = {}
++    for key, parts in groups.items():
++        row = report["companies"][key]
++        try:
++            index.recover_receipt(parts)
++            verified, errors = index.inspect_parts(parts)
++            if errors:
++                pending[key] = parts
++            else:
++                index.preserve_receipt(parts, verified)
++                row.update(status="verified", added=0, verified=len(parts))
++        except (ValueError, LookupError, TypeError, OSError, IndexUnavailable):
++            row["status"] = "source_or_receipt_error"
++    return pending
++
++
+ def setup(mode, *, service=False, contact=None):
+     """Run one pass. The returned report carries the failure code for the caller to explain."""
+     home = LIVE.parent / "annual" if service else HOME
+-    if mode == "run":
+-        capture(home / "sec", contact or secret("SEC contact email: "), accept=extract)
+     db = Database(LIVE if service else home / "trial.sqlite3")
++    if mode == "run":
++        contact = contact or secret("SEC contact email: ")
++        if service:
++            recover_catalog(db, contact)
++        else:
++            capture(home / "sec", contact, accept=extract)
+     report = {
+         "utc": stamp(),
+         "scope": "service" if service else "trial",
+@@ -203,9 +242,13 @@ def setup(mode, *, service=False, contact=None):
+                         verify_one(index, parts, report["companies"][key])
+                 else:
+                     factory = (lambda: live_client(service=True)) if service else live_client
+-                    build(index, groups, report, output, client_factory=factory)
++                    pending = pending_groups(index, groups, report) if service else groups
++                    if pending:
++                        build(index, pending, report, output, client_factory=factory)
+                 report["index_rows"] = index.collection.count()
+-        if len(groups) == len(COMPANIES):
++        if len(groups) == len(COMPANIES) and all(
++            row["status"] != "source_or_receipt_error" for row in report["companies"].values()
++        ):
+             report["status"] = "ok"
+     except (Problem, RngdError) as exc:
+         report["error"] = str(exc)
+diff --git a/backend/app/filing_index.py b/backend/app/filing_index.py
+index aba7dc9e6fd1b45c72620d7cd40a1beb3a9cc5e5..c566010b40b84bc1b61c35dc9d43faae9ca370f0 100644
+--- a/backend/app/filing_index.py
++++ b/backend/app/filing_index.py
+@@ -97,6 +97,45 @@ class FilingIndex:
+         ).hexdigest()
+         return self.path / "verified" / (name + ".json")
+
++    def _spare(self, receipt):
++        return self.db.path.with_name(self.db.path.name + ".filings") / "checksums" / receipt.name
++
++    def _seal(self, receipt, sums):
++        payload = [receipt.name, self.collection.metadata, sums]
++        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
++
++    def _save_spare(self, receipt, sums):
++        if self.db.path.name == "news.sqlite3":
++            record(self._spare(receipt), {"sums": sums, "digest": self._seal(receipt, sums)})
++
++    def recover_receipt(self, parts):
++        """Restore only an earlier reference, never build a new one from unchecked vectors."""
++        if self.db.path.name != "news.sqlite3":
++            return
++        path = self._receipt(parts[0])
++        spare = self._spare(path)
++        if path.exists() or not spare.is_file():
++            return
++        data = json.loads(spare.read_bytes())
++        sums = data["sums"]
++        if data["digest"] != self._seal(path, sums):
++            raise IndexUnavailable("Damaged backup checksums")
++        record(path, sums)
++        return True
++
++    def preserve_receipt(self, parts, verified):
++        if self.db.path.name != "news.sqlite3":
++            return
++        path = self._receipt(parts[0])
++        sums = {key: self._digest(v) for key, v in verified.items()}
++        try:
++            data = json.loads(self._spare(path).read_bytes())
++            if data == {"sums": sums, "digest": self._seal(path, sums)}:
++                return
++        except (FileNotFoundError, ValueError):
++            pass
++        self._save_spare(path, sums)
++
+     def inspect_parts(self, parts):
+         """Return verified rows and per-ID failures for one registered version."""
+         wanted = {_id(p): p for p in parts}
+@@ -113,10 +152,12 @@ class FilingIndex:
+             ):
+                 raise ValueError
+         except FileNotFoundError:
+-            saved = None  # Original 6.3 index. Establish a baseline on first verified write.
++            saved = None  # Empty index or legacy trial. Never accept unverified service vectors.
+         except (ValueError, OSError) as exc:
+             raise IndexUnavailable("Unreadable vector checksums") from exc
+         rows = self.collection.get(ids=list(wanted), include=["documents", "metadatas", "embeddings"])
++        if saved is None and rows["ids"] and self.db.path.name == "news.sqlite3":
++            raise IndexUnavailable("No trusted vector checksums")
+         valid = {}
+         errors = dict.fromkeys(wanted, "missing")
+         for key, text, meta, vector in zip(
+@@ -194,6 +235,7 @@ class FilingIndex:
+                     raise IndexUnavailable("Vector readback mismatch")
+                 sums[key] = self._digest(actual[key])
+             record(receipt, sums)
++            self._save_spare(receipt, sums)
+             if progress:
+                 progress(len(sums))
+         return len(pending)
+diff --git a/backend/app/index_repair.py b/backend/app/index_repair.py
+index eb6163cdd840f47b4d5b49bdc3d58248529b1138..97c4413c79087b52e0ca47a76b5d8498b3ad0872 100644
+--- a/backend/app/index_repair.py
++++ b/backend/app/index_repair.py
+@@ -13,7 +13,7 @@ from .rngd import RngdError
+ from .sec_annual import HOME, Problem, record
+
+
+-def inspect(index):
++def inspect(index, *, maintain=False):
+     with index.db.transaction() as c:
+         docs = c.execute(
+             "SELECT company_id,doc_id,document_version FROM company_documents "
+@@ -25,9 +25,17 @@ def inspect(index):
+         rows.append(row)
+         try:
+             parts = load_version(index.db, version, company_id=company, document_id=doc)
+-            _, errors = index.inspect_parts(parts)
++        except (ValueError, LookupError, TypeError, OSError):
++            row.update(state="source_or_receipt_error", issue="paragraphs")
++            continue
++        try:
++            if maintain and index.recover_receipt(parts):
++                row["receipt_restored"] = True
++            verified, errors = index.inspect_parts(parts)
++            if maintain and not errors:
++                index.preserve_receipt(parts, verified)
+         except (ValueError, LookupError, TypeError, OSError, IndexUnavailable):
+-            row["state"] = "source_or_receipt_error"
++            row.update(state="source_or_receipt_error", issue="checksums")
+             continue
+         row.update(
+             total=len(parts),
+@@ -43,7 +51,7 @@ def repair(index, embed_batch, *, budget, output=None):
+     """A None embedder means plan only. A successful upsert is the durable checkpoint."""
+     if type(budget) is not int or budget < 0:
+         raise ValueError("Invalid budget")
+-    rows = inspect(index)
++    rows = inspect(index, maintain=embed_batch is not None)
+     report = {
+         "utc": stamp(),
+         "rows": rows,
+diff --git a/backend/app/launch.py b/backend/app/launch.py
+index 595254ac2c551d4d2dc699dabf98e6a56846cd0c..9fe5db6c4279b3c4b63abff972f414778b6d4919 100644
+--- a/backend/app/launch.py
++++ b/backend/app/launch.py
+@@ -5,7 +5,6 @@ This process serves the API and the built screen on one address. The news worker
+
+ import argparse
+ import io
+-import json
+ import os
+ import re
+ import signal
+@@ -306,7 +305,7 @@ def ready_companies(db):
+     """Compare every registered paragraph with its stored vector. No network and no model call."""
+     try:
+         with closing(FilingIndex(db, model=MODEL, dimension=DIM)) as index:
+-            rows = inspect(index)
++            rows = inspect(index, maintain=True)
+     except (ChromaError, IndexUnavailable, ValueError, OSError) as exc:
+         folder = default_folder(LIVE).with_suffix(".knowledge.chroma")
+         raise Stop(
+@@ -314,7 +313,15 @@ def ready_companies(db):
+             f"{folder} 폴더의 이름을 바꾸고 다시 실행하면 새로 만듭니다.",
+         ) from None
+     broken = {row["company"] for row in rows if row["state"] != "ready"}
+-    return {row["company"] for row in rows} - broken
++    for row in rows:
++        name = row["company"].upper()
++        if row.get("issue") == "paragraphs":
++            say(f"  {name} 공시 문단을 확인할 수 없습니다. 등록한 원문을 확인합니다.")
++        if row.get("issue") == "checksums":
++            say(f"  {name} 색인 검증값을 확인할 수 없습니다. 검증된 백업을 확인하세요.")
++        if row.get("receipt_restored"):
++            say(f"  {name} 색인 검증값을 보관 사본에서 복구했습니다.")
++    return {row["company"] for row in rows if row["company"].upper() in sec_annual.COMPANIES} - broken
+
+
+ def advice(report, keys):
+@@ -331,31 +338,45 @@ def advice(report, keys):
+     return f"다시 실행하면 이어서 합니다. ({code})"
+
+
+-def downloaded():
+-    try:
+-        manifest = json.loads((HOME / "annual/sec/manifest.json").read_text(encoding="utf-8"))
+-        return all(manifest["companies"][key]["status"] == "saved" for key in sec_annual.COMPANIES)
+-    except (OSError, ValueError, LookupError):
+-        return False
++def downloaded(db=None):
++    refs = annual_setup.anchors(db) if db is not None else {}
++    return not sec_annual.source_issues(HOME / "annual/sec", refs)
+
+
+ def filings(db, contact):
+     """Build only what is missing. A complete set never contacts SEC or the model."""
+     total = len(sec_annual.COMPANIES)
+-    if len(ready_companies(db)) == total:
++    before = ready_companies(db)
++    local = downloaded(db)
++    if len(before) == total and local:
+         return total
++    if not local and before:
++        issues = sec_annual.source_issues(HOME / "annual/sec", annual_setup.anchors(db))
++        labels = {
++            "manifest_missing_or_invalid": "목록 누락·오류",
++            "raw_missing": "원문 누락",
++            "raw_changed": "원문 불일치",
++            "raw_unreadable": "원문 읽기 실패",
++            "download_incomplete": "다운로드 미완료",
++        }
++        say("  SEC 재확인 " + ", ".join(f"{k}({labels[v]})" for k, v in issues.items()))
+     say("  공시를 준비합니다. 처음에는 2분쯤 걸리고, 중간에 꺼도 다음에 이어서 합니다.")
+     try:
+         with redirect_stdout(Progress(sys.stdout)):
+-            mode = "index" if downloaded() else "run"
++            mode = "index" if local else "run"
+             report = annual_setup.setup(mode, service=True, contact=contact)
+     except (sec_annual.Problem, rngd.RngdError, httpx.HTTPError, OSError) as exc:
+         report = {"error": str(exc) or type(exc).__name__, "companies": {}}
+     ready = ready_companies(db)
++    if ready and not downloaded(db):
++        say(
++            "  기존 공시 검색은 유지합니다. SEC 갱신 자료와 전체 백업 준비가 미완료입니다. 다시 시도합니다."
++        )
+     keys = [key for key in sec_annual.COMPANIES if key.lower() not in ready]
+     if not ready:
+         raise Stop("공시를 준비하지 못했습니다.", advice(report, keys))
+     if keys:
++        say("  전체 백업에 필요한 공시·색인 검증이 끝나지 않았습니다.")
+         names = ", ".join(sec_annual.NAMES[key][0] for key in keys)
+         say(f"  {names} 공시는 아직 준비하지 못했습니다. {advice(report, keys)}")
+     return total - len(keys)
+@@ -586,7 +607,7 @@ def launch(port):
+             say("[5/6] 공시 확인")
+             with news_loop.exclusive(LIVE):
+                 ready = filings(db, contact)
+-            say(f"  {ready}개 기업의 공시가 준비됐습니다.")
++            say(f"  {ready}개 기업의 공시를 검색할 수 있습니다.")
+             say("[6/6] 서버와 작업자 켜기")
+             serve(db, ready, port)
+     except sec_annual.Problem as exc:
+diff --git a/backend/app/news_loop.py b/backend/app/news_loop.py
+index 62eec41ca3eedb9987f9286c76defdcc78e01d73..725010481f3bcf31351d7cb6f7bedff529316580 100644
+--- a/backend/app/news_loop.py
++++ b/backend/app/news_loop.py
+@@ -17,7 +17,7 @@ import httpx
+ from chromadb.errors import ChromaError
+
+ from . import storage_policy
+-from .annual_setup import DIM, MODEL, live_client
++from .annual_setup import DIM, MODEL, anchors, live_client, prepare, recover_catalog
+ from .annual_sync import apply_scan
+ from .budgets import allowances, remaining
+ from .db import LIVE, Database, stamp, time_of
+@@ -28,7 +28,7 @@ from .match_recovery import failed_targets, retry_failed
+ from .pipeline import NewsWorker, SourceScope
+ from .quality import VERSION as SERVICE_VERSION
+ from .rngd import RngdClient, RngdError
+-from .sec_annual import EMAIL, Problem, record, saved_contact, secret
++from .sec_annual import EMAIL, Problem, record, saved_contact, secret, source_issues
+ from .sec_watch import UNREACHED, scan
+ from .us_feeds import FEEDS, Collectors
+
+@@ -235,7 +235,15 @@ def cycle(db, feeds, meter, index, companies, *, jobs, offset=0, now=None, feed_
+
+ def sync_sec(db, meter, contact):
+     home = LIVE.parent / "annual"
+-    manifest = json.loads((home / "sec" / "manifest.json").read_text(encoding="utf-8"))
++    errors = {}
++    if source_issues(home / "sec", anchors(db)):
++        manifest = recover_catalog(db, contact)
++        prepare(db, home / "sec", {"companies": {}})
++        errors = {key: r["status"] for key, r in manifest["companies"].items() if r["status"] != "saved"}
++        if set(errors.values()) & (UNREACHED | {"http_403", "http_429", "http_503"}):
++            return errors
++    else:
++        manifest = json.loads((home / "sec" / "manifest.json").read_text(encoding="utf-8"))
+     folder = Path(str(db.path) + ".filings") / "tracking"
+     with httpx.Client(
+         timeout=40, trust_env=False, headers={"User-Agent": f"NewsControlRoom student project {contact}"}
+@@ -244,7 +252,7 @@ def sync_sec(db, meter, contact):
+         results = report["results"]
+         if not any(r["status"] in ("http_403", "http_429", "http_503") for r in results.values()):
+             apply_scan(home, folder, report, client, service=True, model=meter)
+-    return {key: row["status"] for key, row in results.items()}
++    return {key: row["status"] for key, row in results.items()} | errors
+
+
+ @contextmanager
+diff --git a/backend/app/sec_annual.py b/backend/app/sec_annual.py
+index 72bdb956b48ee920ac305f3068b15beb09709f4c..e41cd720268bf28cac5366db0b570a7d45301631 100644
+--- a/backend/app/sec_annual.py
++++ b/backend/app/sec_annual.py
+@@ -130,16 +130,68 @@ def download(client, url):
+         return bytes(raw)
+
+
+-def capture(folder, contact, *, transport=None, pause=time.sleep, accept=None):
++def catalog(path):
++    """Ignore unreadable cache entries. A catalog alone never proves a download is usable."""
++    try:
++        items = json.loads(path.read_bytes())["companies"]
++        return {k: v for k, v in items.items() if isinstance(v, dict)}
++    except (OSError, ValueError, TypeError, KeyError, AttributeError):
++        return {}
++
++
++def valid_entry(key, info, anchor=None):
++    try:
++        return (
++            info["ticker"] == key
++            and info["cik"] == COMPANIES[key]
++            and info["url"] == url_for(key, info["number"], info["name"])
++            and not info["amendment"]
++            and not set(info["amendments"]) - UNCHANGED_ITEMS.get((key, info["number"]), set())
++            and isinstance(info["accepted"], str)
++            and stamp(info["accepted"]) == info["accepted"] <= stamp()
++            and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", info["period"])
++            and time_of(info["period"] + "T00:00:00Z") <= time_of(info["accepted"])
++            and re.fullmatch("[a-f0-9]{64}", info["sha256"]) is not None
++            and (anchor is None or anchor == (info["url"], info["accepted"]))
++        )
++    except (Problem, KeyError, TypeError, ValueError, AttributeError):
++        return False
++
++
++def raw_issue(folder, row):
++    try:
++        data = (folder / (row["sha256"] + ".htm")).read_bytes()
++    except FileNotFoundError:
++        return "raw_missing"
++    except OSError:
++        return "raw_unreadable"
++    return None if hashlib.sha256(data).hexdigest() == row["sha256"] else "raw_changed"
++
++
++def source_issues(folder, anchors=None):
++    rows = catalog(folder / "manifest.json")
++    issues = {}
++    for key in COMPANIES:
++        row = rows.get(key, {})
++        if not valid_entry(key, row, (anchors or {}).get(key)):
++            issues[key] = "manifest_missing_or_invalid"
++        elif issue := raw_issue(folder, row):
++            issues[key] = issue
++        elif row.get("status") != "saved":
++            issues[key] = "download_incomplete"
++    return issues
++
++
++def capture(folder, contact, *, transport=None, pause=time.sleep, accept=None, anchors=None):
+     if not re.fullmatch(EMAIL, contact):
+         raise Problem("invalid_contact")
+     at = time_of()
+     cached = {}
+     # An interrupted first run leaves only the progress file. Its checked downloads count too.
+-    for prior in (folder / "manifest.json", folder / "progress.json"):
+-        if prior.exists():
+-            rows = json.loads(prior.read_text(encoding="utf-8"))["companies"]
+-            cached |= {key: row for key, row in rows.items() if row.get("sha256")}
++    for prior in (folder / "progress.json", folder / "manifest.json"):
++        for key, row in catalog(prior).items():
++            if key in COMPANIES and valid_entry(key, row, (anchors or {}).get(key)):
++                cached[key] = row
+     report = {"utc": stamp(at), "requests": 0, "companies": {}}
+     stop = False
+     with httpx.Client(
+@@ -157,10 +209,26 @@ def capture(folder, contact, *, transport=None, pause=time.sleep, accept=None):
+         for key, cik in COMPANIES.items():
+             entry = {"status": "not_requested", "skipped": []}
+             report["companies"][key] = entry
++            old = cached.get(key, {})
++            anchor = (anchors or {}).get(key)
++            # Service restarts keep the registered baseline. New annuals belong to sec_watch.
++            if anchors is not None and old:
++                entry.update(old, skipped=[])
++                if not raw_issue(folder, old):
++                    entry.update(status="saved", reused=True)
++                    continue
++                entry["status"] = "not_requested"
+             if not stop:
+                 try:
+-                    doc = json.loads(fetch(f"https://data.sec.gov/submissions/CIK{cik:010d}.json"))
+-                    choices = candidates(key, doc, at)
++                    if anchors is not None and old:
++                        choices = [old]
++                    else:
++                        doc = json.loads(fetch(f"https://data.sec.gov/submissions/CIK{cik:010d}.json"))
++                        choices = candidates(key, doc, at)
++                    if anchor:
++                        choices = [r for r in choices if (r["url"], r["accepted"]) == anchor]
++                        if not choices:
++                            raise Problem("baseline_unavailable")
+                     entry["available"] = len(choices)
+                     entry["status"] = "no_valid_annual"
+                     for row in choices[:3]:
+@@ -168,7 +236,6 @@ def capture(folder, contact, *, transport=None, pause=time.sleep, accept=None):
+                             entry["skipped"].append([row["number"], "amended_review"])
+                             continue
+                         try:
+-                            old = cached.get(key, {})
+                             digest = old.get("sha256", "")
+                             raw = None
+                             if (
+@@ -192,9 +259,13 @@ def capture(folder, contact, *, transport=None, pause=time.sleep, accept=None):
+                             entry["skipped"].append([row["number"], str(exc)])
+                             continue
+                         digest = hashlib.sha256(raw).hexdigest()
++                        if anchors is not None and old and digest != old["sha256"]:
++                            raise Problem("changed_original")
+                         if not entry["reused"]:
+                             save(folder / (digest + ".htm"), raw)
+-                        entry.update(row, status="saved", sha256=digest, size=len(raw))
++                        entry.update(
++                            row, status="saved", sha256=digest, size=len(raw), reused=entry["reused"]
++                        )
+                         break
+                 except Problem as exc:
+                     entry["status"] = str(exc)
+@@ -203,6 +274,7 @@ def capture(folder, contact, *, transport=None, pause=time.sleep, accept=None):
+                     entry["status"] = type(exc).__name__
+             print(key, entry["status"], entry.get("period", ""), entry.get("size", ""), flush=True)
+             record(folder / "progress.json", report)
++    record(folder / "progress.json", report)
+     record(folder / "manifest.json", report)
+     return report
+
+diff --git a/backend/tests/test_annual_setup.py b/backend/tests/test_annual_setup.py
+index d2389eaaf8708717ded340640c16018b347a1d85..49084973cfa5a6a4f5cda90065405c6f34224121 100644
+--- a/backend/tests/test_annual_setup.py
++++ b/backend/tests/test_annual_setup.py
+@@ -224,3 +224,137 @@ def test_partial_resume_and_no_future(tmp_path):
+         assert report["companies"]["AAPL"]["added"] == 1
+     with pytest.raises(ValueError):
+         FilingIndex(db, model="stub", dimension=17)
++
++
++def service_capture(folder, handler, anchors):
++    return sec.capture(
++        folder,
++        CONTACT,
++        transport=httpx.MockTransport(handler),
++        pause=lambda _: None,
++        accept=extract,
++        anchors=anchors,
++    )
++
++
++def stored_downloads(folder):
++    rows = {}
++    for key in sec.COMPANIES:
++        raw = html(key)
++        digest = hashlib.sha256(raw).hexdigest()
++        (folder / (digest + ".htm")).write_bytes(raw)
++        rows[key] = dict(
++            sec.candidates(key, listing(key), AT)[0], status="saved", sha256=digest, skipped=[]
++        )
++    for name in ("manifest.json", "progress.json"):
++        sec.record(folder / name, {"companies": rows})
++    return rows
++
++
++@pytest.mark.parametrize("bad", [None, b"{", b'{"companies":[]}', b'{"companies":{"NVDA":null}}'])
++def test_catalog_from_checked_progress_without_network(tmp_path, bad):
++    stored_downloads(tmp_path)
++    path = tmp_path / "manifest.json"
++    if bad is None:
++        path.unlink()
++    else:
++        path.write_bytes(bad)
++    assert sec.source_issues(tmp_path)
++    report = service_capture(tmp_path, lambda _: pytest.fail("network request"), {})
++    assert report["requests"] == 0
++    assert not sec.source_issues(tmp_path)
++
++
++@pytest.mark.parametrize("bad", [None, b"damaged"])
++def test_raw_only_retries_and_preserves_healthy_companies(tmp_path, bad):
++    rows = stored_downloads(tmp_path)
++    old = rows["NVDA"]
++    path = tmp_path / (old["sha256"] + ".htm")
++    if bad is None:
++        path.unlink()
++    else:
++        path.write_bytes(bad)
++    requests = []
++    replies = iter(
++        [
++            httpx.Response(429),
++            httpx.Response(200, content=html("NVDA") + b" "),
++            httpx.Response(200, content=html("NVDA")),
++        ]
++    )
++
++    def reply(req):
++        requests.append(str(req.url))
++        return next(replies)
++
++    for status in ("http_429", "changed_original", "saved"):
++        report = service_capture(tmp_path, reply, {})
++        assert report["requests"] == 1
++        assert report["companies"]["NVDA"]["status"] == status
++        assert report["companies"]["NVDA"]["sha256"] == old["sha256"]
++        assert all(r["status"] == "saved" for k, r in report["companies"].items() if k != "NVDA")
++        if status != "saved":
++            assert set(sec.source_issues(tmp_path)) == {"NVDA"}
++            assert (path.read_bytes() if path.exists() else None) == bad
++    assert requests == [old["url"]] * 3
++    assert not sec.source_issues(tmp_path)
++    assert service_capture(tmp_path, reply, {})["requests"] == 0
++
++
++def test_lost_catalog_pins_existing_accession_even_after_newer_annual(tmp_path):
++    rows = stored_downloads(tmp_path)
++    del rows["NVDA"]
++    for name in ("manifest.json", "progress.json"):
++        sec.record(tmp_path / name, {"companies": rows})
++    earlier = sec.candidates("NVDA", listing("NVDA"), AT)[1]
++    urls = []
++
++    def reply(req):
++        urls.append(str(req.url))
++        if req.url.host == "data.sec.gov":
++            return httpx.Response(200, json=listing("NVDA"))
++        return httpx.Response(200, content=html("NVDA"))
++
++    result = service_capture(tmp_path, reply, {"NVDA": (earlier["url"], earlier["accepted"])})
++    assert result["companies"]["NVDA"]["number"] == earlier["number"]
++    assert len(urls) == 2 and urls[-1] == earlier["url"]
++    missing = service_capture(tmp_path, reply, {"NVDA": ("wrong", earlier["accepted"])})
++    assert missing["companies"]["NVDA"]["status"] == "baseline_unavailable"
++    assert missing["requests"] == 1
++
++
++def test_no_contact_to_unvalidated_manifest_url(tmp_path):
++    rows = stored_downloads(tmp_path)
++    rows["AAPL"]["url"] = "https://example.org/fake.htm"
++    for name in ("manifest.json", "progress.json"):
++        sec.record(tmp_path / name, {"companies": rows})
++    assert sec.source_issues(tmp_path) == {"AAPL": "manifest_missing_or_invalid"}
++
++    def reply(req):
++        assert req.url.host == "data.sec.gov"
++        return httpx.Response(403)
++
++    assert service_capture(tmp_path, reply, {})["requests"] == 1
++
++
++def test_service_repairs_missing_paragraph_without_model(tmp_path, monkeypatch):
++    from app import annual_setup as setup
++
++    db = Database(tmp_path / "news.sqlite3")
++    folder = tmp_path / "annual/sec"
++    folder.mkdir(parents=True)
++    monkeypatch.setattr(setup, "LIVE", db.path)
++    monkeypatch.setattr(setup, "DIM", 16)
++    monkeypatch.setattr(setup, "MODEL", "stub")
++    monkeypatch.setattr(setup, "COMPANIES", {"AAPL": sec.COMPANIES["AAPL"]})
++    monkeypatch.setattr(setup, "live_client", lambda **_: pytest.fail("unexpected model call"))
++    parts, entry, _ = sample(folder, db)
++    sec.record(folder / "manifest.json", {"companies": {"AAPL": dict(entry, status="saved")}})
++    with closing(FilingIndex(db, model="stub", dimension=16)) as index:
++        index.index_version("aapl", parts[0].document_id, 1, embed=Stub().embed)
++    snap = next(tmp_path.glob("news.sqlite3.filings/*.json"))
++    original = snap.read_bytes()
++    snap.unlink()
++    out = setup.setup("index", service=True)
++    assert out["status"] == "ok" and not out["calls"] and snap.read_bytes() == original
++    assert out["companies"]["AAPL"]["added"] == 0
+diff --git a/backend/tests/test_index_repair.py b/backend/tests/test_index_repair.py
+index dcd6d86d461c26bc3dadd5d2cd72fb06dea779bd..926b223febad32ae60dd6cf85fae0cbec7ffdb13 100644
+--- a/backend/tests/test_index_repair.py
++++ b/backend/tests/test_index_repair.py
+@@ -192,3 +192,46 @@ def test_malformed_checksum_file_cannot_force_reembedding(ready):
+         result = repair(idx, fail, budget=200)
+         assert result["rows"][0]["state"] == "source_or_receipt_error"
+         assert result["attempts"] == 0
++
++
++@pytest.mark.parametrize("loss", ["recoverable", "both", "damaged", "changed_vector", "partial"])
++def test_service_never_certifies_unchecked_vector(tmp_path, loss):
++    db = storage.Database(tmp_path / "news.sqlite3")
++    parts, _, _ = sample(tmp_path, db)
++    with open_index(db) as idx:
++        idx.index_version("aapl", parts[0].document_id, 1, embed=Stub().embed)
++        key = _id(parts[0])
++        path = idx._receipt(parts[0])
++        spare = idx._spare(path)
++        previous = path.read_bytes()
++        if loss == "partial":
++            spare.unlink()
++            assert repair(idx, fail, budget=0)["status"] == "ready"
++            assert spare.exists()
++        path.unlink()
++        if loss == "damaged":
++            data = json.loads(spare.read_bytes())
++            data["sums"][key] = "0" * 64
++            spare.write_text(json.dumps(data))
++        elif loss == "both":
++            spare.unlink()
++        if loss in ("changed_vector", "both", "damaged"):
++            idx.collection.update(ids=[key], embeddings=[[1.0] + [0.0] * 15])
++        plan = repair(idx, None, budget=0)
++        assert plan["status"] == "incomplete" and not path.exists()
++        requests = []
++
++        def send(texts):
++            requests.extend(texts)
++            return Stub().embed_batch(texts)
++
++        result = repair(idx, send, budget=5)
++        if loss in ("both", "damaged"):
++            assert result["status"] == "incomplete" and not requests and not path.exists()
++            assert result["rows"][0]["issue"] == "checksums"
++            with pytest.raises(IndexUnavailable):
++                idx.search([1.0] * 16, company_id="aapl", event_at=parts[0].published_at)
++            return
++        assert result["status"] == "ready" and json.loads(path.read_bytes()) == json.loads(previous)
++        assert requests == ([parts[0].text] if loss == "changed_vector" else [])
++        assert repair(idx, fail, budget=0)["status"] == "ready"
+diff --git a/backend/tests/test_launch.py b/backend/tests/test_launch.py
+index 34fc24fc62ad3bd0de0e4d9e90770d16ff0ec923..b11966c865ec99044b6b75d39f5cfb27fefc9c89 100644
+--- a/backend/tests/test_launch.py
++++ b/backend/tests/test_launch.py
+@@ -415,13 +415,14 @@ def build(monkeypatch, before, after, report=None, done=False):
+         return report or {"companies": {}}
+
+     monkeypatch.setattr(launch, "ready_companies", lambda _: {k.lower() for k in next(states)})
+-    monkeypatch.setattr(launch, "downloaded", lambda: done)
++    monkeypatch.setattr(launch, "downloaded", lambda _: done)
++    monkeypatch.setattr(annual_setup, "anchors", lambda _: {})
+     monkeypatch.setattr(annual_setup, "setup", setup)
+     return modes
+
+
+ def test_complete_filings_need_no_work(monkeypatch):
+-    modes = build(monkeypatch, sec_annual.COMPANIES, ())
++    modes = build(monkeypatch, sec_annual.COMPANIES, (), done=True)
+     assert launch.filings(None, MAIL) == 10 and not modes
+
+
+@@ -456,6 +457,55 @@ def test_partial_or_failed_filings(monkeypatch, capsys, report, how):
+     assert "10분 뒤" in error.value.how
+
+
++def test_service_restores_one_raw_on_next_sec_check(home, monkeypatch, capsys):
++    """Real launcher and worker paths, one cold source, offline transport, no model requests."""
++    import httpx
++    from test_annual_setup import Stub, html, listing, sample
++
++    from app import annual_sync, sec_watch
++
++    db = launch.open_data()
++    folder = home / "annual/sec"
++    folder.mkdir(parents=True)
++    parts, entry, raw = sample(folder, db)
++    sec_annual.record(folder / "manifest.json", {"companies": {"AAPL": dict(entry, status="saved")}})
++    for module in (launch, annual_setup, annual_sync):
++        monkeypatch.setattr(module, "MODEL", "stub")
++        monkeypatch.setattr(module, "DIM", 16)
++    for module in (sec_annual, annual_setup, sec_watch):
++        monkeypatch.setattr(module, "COMPANIES", {"AAPL": sec_annual.COMPANIES["AAPL"]})
++    monkeypatch.setattr(annual_sync, "LIVE", db.path)
++    monkeypatch.setattr(annual_setup, "live_client", lambda **_: pytest.fail("unexpected model"))
++    with closing(launch.FilingIndex(db, model="stub", dimension=16)) as index:
++        index.index_version("aapl", parts[0].document_id, 1, embed=Stub().embed)
++    raw.unlink()
++    urls = []
++    doc = listing()
++    for column in doc["filings"]["recent"].values():
++        column[:] = [column[2]]
++    responses = iter(
++        [httpx.Response(503), httpx.Response(200, content=html()), httpx.Response(200, json=doc)]
++    )
++
++    def reply(req):
++        urls.append(str(req.url))
++        return next(responses)
++
++    client = httpx.Client
++
++    def make_client(**kwargs):
++        return client(**(kwargs | {"transport": httpx.MockTransport(reply)}))
++
++    monkeypatch.setattr(httpx, "Client", make_client)
++    assert launch.filings(db, MAIL) == 1
++    assert not launch.downloaded(db) and not raw.exists()
++    assert "백업 준비가 미완료" in capsys.readouterr().out
++    assert news_loop.sync_sec(db, object(), MAIL) == {"AAPL": "ok"}
++    assert launch.downloaded(db) and raw.read_bytes() == html()
++    assert launch.filings(db, MAIL) == 1
++    assert urls == [entry["url"], entry["url"], "https://data.sec.gov/submissions/CIK0000320193.json"]
++
++
+ def test_empty_and_unreadable_index(home):
+     db = launch.open_data()
+     assert launch.ready_companies(db) == set() and not launch.downloaded()
+@@ -783,7 +833,7 @@ def test_whole_run_and_stop(home, monkeypatch, tmp_path, capsys, name):
+     (site / "index.html").write_text("<p>screen</p>")
+     save(f"RNGD_API_KEY={KEY}\nSEC_CONTACT_EMAIL={MAIL}\n")
+     answers(monkeypatch)
+-    build(monkeypatch, sec_annual.COMPANIES, ())
++    build(monkeypatch, sec_annual.COMPANIES, (), done=True)
+     report = f"{{'start': db.stamp(), 'cycles': [{cycle()!r} | {{'end': db.stamp()}}]}}"
+     child = CHILD.replace(
+         "print('ready'",

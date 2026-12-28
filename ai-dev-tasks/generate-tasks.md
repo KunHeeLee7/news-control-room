@@ -4,7 +4,7 @@ AI에게 주는 지시서다. 기획서를 상위 작업과 하위 작업으로 
 
 - 넣는 것: `docs/prd-기능명.md`와 관련 문서(API 명세서, ERD, 로직 흐름도)
 - 나오는 것: `docs/tasks-prd-기능명.md`
-- 우리 서비스의 작업 목록: [tasks-prd-경제뉴스관제실.md](../docs/tasks-prd-경제뉴스관제실.md)
+- 우리 서비스의 작업 목록: [tasks-prd-관심기업브리핑.md](../docs/tasks-prd-관심기업브리핑.md)
 
 ## 순서
 

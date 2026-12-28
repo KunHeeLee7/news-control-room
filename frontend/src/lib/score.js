@@ -1,4 +1,4 @@
-// 소식을 나누는 기준. 서버가 준비되면 이 파일의 일은 서버에서 한다.
+// 예시 소식을 나누는 기준. 서버 모드에서는 서버가 나눈 값을 그대로 쓴다.
 const DAY = 24 * 3_600_000
 
 const byNewest = (a, b) => Date.parse(b.published_at) - Date.parse(a.published_at)

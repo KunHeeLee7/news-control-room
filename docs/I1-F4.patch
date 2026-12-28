@@ -1,0 +1,598 @@
+diff --git a/backend/app/ask.py b/backend/app/ask.py
+index da42afd6e734070c1a549c3651687dfca5bfdd34..a500da1a06663f9309e88599524d321f0c69bf9a 100644
+--- a/backend/app/ask.py
++++ b/backend/app/ask.py
+@@ -18,12 +18,15 @@ from .db import Database, release_label, safe_url, stamp
+ from .match_store import VisibleMatch, load_match_input, read_verified_match
+ from .matches import Text, plain_korean
+ from .quality import enrich
++from .rngd import RngdError
+ from .schemas import AskRequest, CompanyAnswer, NewsAnswer, Turn, Update
+
+ NO_EVIDENCE = "수집한 자료에서 근거를 찾을 수 없어요."
+ NO_FILING = "이 질문에 답할 사건과 기업 공시 근거를 함께 확인하지 못했어요."
+ UNAVAILABLE = "지금은 공시를 조회할 수 없어요. 잠시 후 다시 시도해 주세요."
+ MODEL_ERROR = "지금은 답변을 생성할 수 없어요. 잠시 후 다시 시도해 주세요."
++ASK_LIMIT = "이 서버의 AI 질문 한도를 다 썼어요. 한도가 초기화된 뒤 다시 시도해 주세요."
++BUSY = "AI 서버에 요청이 많아요. 잠시 후 다시 시도해 주세요."
+ POLICY = "매매 추천과 주가 예측은 제공하지 않아요."
+ # Only exempt neutral short-sale terms. Check the rest of the sentence as usual.
+ SHORT_SALE_TERM = re.compile(
+@@ -264,13 +267,14 @@ class QuestionService:
+         payload = json.dumps([scope, question, answer]).encode()
+         return hashlib.blake2b(payload, key=self._secret, digest_size=32).digest()
+
+-    def _history(self, scope, body):
++    def _history(self, scope, body, on_reset):
++        # A gap can change the meaning of a follow-up. Never stitch unrelated turns together.
+         with self._lock:
+-            return tuple(
+-                turn
+-                for turn in body.history
+-                if self._key(scope, turn.question, turn.answer) in self._seen
+-            )
++            if all(self._key(scope, turn.question, turn.answer) in self._seen for turn in body.history):
++                return tuple(body.history)
++        if on_reset is not None:
++            on_reset()
++        return ()
+
+     def _remember(self, scope, body, response):
+         with self._lock:
+@@ -292,6 +296,12 @@ class QuestionService:
+             if draft is None:
+                 return None
+             result = Draft.model_validate(draft.model_dump() if isinstance(draft, Draft) else draft)
++        except RngdError as exc:
++            if exc.code == "quota_exhausted":
++                raise AnswerUnavailable(ASK_LIMIT) from exc
++            if exc.status == 429:
++                raise AnswerUnavailable(BUSY) from exc
++            raise AnswerUnavailable(MODEL_ERROR) from exc
+         except Exception as exc:
+             # Only the provider boundary catches arbitrary SDK exceptions. Never expose provider text.
+             raise AnswerUnavailable(MODEL_ERROR) from exc
+@@ -302,13 +312,13 @@ class QuestionService:
+             return None
+         return result
+
+-    def answer(self, db: Database, body: AskRequest):
++    def answer(self, db: Database, body: AskRequest, *, on_reset: Callable[[], None] | None = None):
+         label = "[예시] " if db.demo or self.answerer is demo_answer else ""
+         restricted = _restricted(body.question)
+         if body.ticker:
+-            return self._answer_company(db, body, label, restricted)
++            return self._answer_company(db, body, label, restricted, on_reset)
+
+-        history = self._history(("global",), body) if not body.event_id else ()
++        history = self._history(("global",), body, on_reset) if not body.event_id else ()
+         rows = _news(db, body, history)
+
+         def empty(message):
+@@ -317,7 +327,9 @@ class QuestionService:
+         if restricted or not rows:
+             return empty(POLICY if restricted else NO_EVIDENCE)
+         scope = ("event", body.event_id, rows[0].revision) if body.event_id else ("global",)
+-        data = AnswerInput(body.question, self._history(scope, body), None, tuple(r.fact for r in rows))
++        if body.event_id:
++            history = self._history(scope, body, on_reset)
++        data = AnswerInput(body.question, history, None, tuple(r.fact for r in rows))
+         result = self._generate(db, data)
+         if not result or _news(db, body, history) != rows:
+             return empty(NO_EVIDENCE)
+@@ -329,7 +341,7 @@ class QuestionService:
+         )
+         return self._remember(scope, body, response)
+
+-    def _answer_company(self, db, body, label, restricted):
++    def _answer_company(self, db, body, label, restricted, on_reset):
+         record = _company(db, body)
+
+         def empty(current, message=NO_FILING):
+@@ -357,7 +369,7 @@ class QuestionService:
+         )
+         data = AnswerInput(
+             body.question,
+-            self._history(scope, body),
++            self._history(scope, body, on_reset),
+             record.ticker,
+             (record.event, Fact(part.section, part.text)),
+             checked.result.reason_ko,
+diff --git a/backend/app/main.py b/backend/app/main.py
+index d0c62d695f525b416061638886963565edd0f130..573e67415b3731e9843ff9bb3dba7f048a758124 100644
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -38,6 +38,7 @@ CURSOR = re.compile(
+ )
+ BAD_SINCE = "since에 서버가 보낸 checked_at 시각을 그대로 넣어 주세요."
+ NOT_FOUND = "해당 소식을 찾을 수 없어요."
++HISTORY_HEADER = "X-Chat-History"
+ DB_ERROR = "뉴스를 불러올 수 없어요. 잠시 후 다시 시도해 주세요."
+
+
+@@ -70,6 +71,7 @@ def create_app(
+         CORSMiddleware,
+         allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+         allow_methods=["GET", "POST"],
++        expose_headers=[HISTORY_HEADER],
+     )
+
+     @server.exception_handler(RequestValidationError)
+@@ -107,14 +109,18 @@ def create_app(
+     @server.post("/ask", responses={404: {"model": Error}, 422: {"model": Error}, **errors})
+     def ask(body: AskRequest, request: Request, response: Response) -> CompanyAnswer | NewsAnswer:
+         response.headers["Cache-Control"] = "no-store"
++
++        def reset_history():
++            response.headers[HISTORY_HEADER] = "reset"
++
+         try:
+-            return questions.answer(request.app.state.db, body)
++            return questions.answer(request.app.state.db, body, on_reset=reset_history)
+         except UnknownEvent as exc:
+             raise HTTPException(404, detail=NOT_FOUND) from exc
+         except UnsupportedTicker as exc:
+             raise HTTPException(422, detail="지원하지 않는 티커예요.") from exc
+         except AnswerUnavailable as exc:
+-            raise HTTPException(503, detail=str(exc)) from exc
++            raise HTTPException(503, detail=str(exc), headers=dict(response.headers)) from exc
+
+     @server.get("/companies", responses=errors)
+     def companies(request: Request, response: Response) -> list[Company]:
+diff --git a/backend/tests/test_ask.py b/backend/tests/test_ask.py
+index 8bade7b3f55ddb644d84fe4c4a978ec87eefe9d9..c351e2a88077c38dfa3e29eb202a37d5ff634455 100644
+--- a/backend/tests/test_ask.py
++++ b/backend/tests/test_ask.py
+@@ -97,7 +97,9 @@ def test_missing_and_failed_evidence_do_not_generate(db, state):
+             next(db.path.with_name(db.path.name + ".filings").glob("*.json")).unlink()
+     with TestClient(create_app(db, answerer=provider)) as client:
+         if state in ("failed", "file-error"):
+-            assert set(reply(client, code=503)) == {"detail"}
++            assert reply(client, code=503) == {
++                "detail": "지금은 공시를 조회할 수 없어요. 잠시 후 다시 시도해 주세요."
++            }
+         else:
+             data = reply(client)
+             assert data["answer_status"] == "insufficient_evidence" and not data["evidence"]
+@@ -199,7 +201,9 @@ def test_same_scope_only_last_three_pairs_and_no_raw_history_in_storage(db):
+         assert [turn.question for turn in data.history] == [h["question"] for h in history]
+         assert data.ticker == "CHIP" and data.facts[1].text == "Exports chip v1"
+         for change in ({"ticker": "CARS"}, {"event_id": "other"}, {"ticker": None}):
+-            reply(client, BODY | change | {"history": history})
++            changed = client.post("/ask", json=BODY | change | {"history": history})
++            assert changed.status_code == 200 and changed.headers.get("x-chat-history") == "reset"
++            assert SECRET not in changed.text
+             assert provider.call_args.args[0].history == ()
+         reply(client, BODY | {"history": [history[0] | {"answer": SECRET}]})
+         assert provider.call_args.args[0].history == ()
+@@ -213,7 +217,9 @@ def test_revision_change_clears_history(db):
+         history = [{"question": QUESTION, "answer": reply(client)["answer"]}]
+         publish(db, 2, "update")
+         save_result(db, ("rule", 2, "chip"))
+-        current = reply(client, BODY | {"history": history})
++        updated = client.post("/ask", json=BODY | {"history": history})
++        assert updated.status_code == 200 and updated.headers.get("x-chat-history") == "reset"
++        current = updated.json()
+         assert current["revision"] == 2 and current["evidence"][0]["article_id"] == 2
+         assert provider.call_args.args[0].history == ()
+
+@@ -324,3 +330,76 @@ def test_global_follow_up_never_uses_forged_history():
+         assert reply(client, body)["event_ids"] == ["pce"]
+         body["history"][0]["answer"] = SECRET
+         assert not reply(client, body)["event_ids"]
++
++
++@pytest.mark.parametrize(
++    "target", [BODY, {"event_id": "rule", "question": QUESTION}, {"question": "물가 소식은?"}]
++)
++def test_restart_signal_is_request_local(db, target):
++    save_result(db)
++    company = "ticker" in target
++    provider = Mock(
++        return_value=Draft(answer="자료에서 확인했어요.", citations=(1, 2) if company else (1,))
++    )
++
++    def server():
++        return (
++            create_app(db, answerer=provider)
++            if "event_id" in target
++            else create_app(demo=True, answerer=provider)
++        )
++
++    with TestClient(server()) as client:
++        first = client.post("/ask", json=target)
++        assert first.status_code == 200 and "x-chat-history" not in first.headers
++        turn = {"question": target["question"], "answer": first.json()["answer"]}
++        follow = target | {"history": [turn], "question": "그럼 물가는?"}
++        good = client.post("/ask", json=follow)
++        assert good.status_code == 200 and "x-chat-history" not in good.headers
++        assert len(provider.call_args.args[0].history) == 1
++        mixed = client.post("/ask", json=follow | {"history": [turn, turn | {"answer": SECRET}]})
++        assert (
++            mixed.headers.get("x-chat-history") == "reset" and provider.call_args.args[0].history == ()
++        )
++    with TestClient(server()) as client:
++        restarted = client.post("/ask", json=follow, headers={"Origin": "http://localhost:5173"})
++        assert restarted.status_code == 200 and set(restarted.json()) == set(first.json())
++        assert restarted.headers.get("x-chat-history") == "reset"
++        assert "x-chat-history" in restarted.headers["access-control-expose-headers"].lower()
++        assert provider.call_args.args[0].history == ()
++        next_turn = {"question": follow["question"], "answer": restarted.json()["answer"]}
++        again = client.post("/ask", json=target | {"history": [next_turn]})
++        assert "x-chat-history" not in again.headers and len(provider.call_args.args[0].history) == 1
++        assert "x-chat-history" not in client.post("/ask", json=target).headers
++
++
++def test_reset_and_quota_can_coexist_without_leaks(db):
++    from app.rngd import RngdError
++
++    save_result(db)
++    provider = Mock(side_effect=RngdError("quota_exhausted"))
++    with TestClient(create_app(db, answerer=provider)) as client:
++        old = {"question": QUESTION, "answer": SECRET}
++        r = client.post("/ask", json=BODY | {"history": [old]})
++        assert r.status_code == 503 and "질문 한도" in r.json()["detail"]
++        assert r.headers.get("x-chat-history") == "reset" and SECRET not in r.text
++        assert provider.call_args.args[0].history == ()
++        assert "x-chat-history" not in client.post("/ask", json=BODY).headers
++        provider.side_effect = RuntimeError("quota_exhausted " + SECRET)
++        assert "한도" not in reply(client, code=503)["detail"]
++        assert visible_match(db, *KEY)
++
++
++def test_restart_with_insufficient_evidence_then_new_conversation(db):
++    save_result(db)
++    with TestClient(create_app(db)) as client:
++        prior = {"question": QUESTION, "answer": reply(client)["answer"]}
++    with TestClient(create_app(db)) as client:
++        follow = BODY | {"question": "그럼 확인할 점은?", "history": [prior]}
++        held = client.post("/ask", json=follow)
++        assert held.status_code == 200 and held.headers.get("x-chat-history") == "reset"
++        assert held.json()["answer_status"] == "insufficient_evidence" and not held.json()["evidence"]
++        assert reply(client)["answer_status"] == "answered"
++        resumed = client.post("/ask", json=follow)
++        assert resumed.status_code == 200 and "x-chat-history" not in resumed.headers
++        assert resumed.json()["answer_status"] == "answered"
+diff --git a/backend/tests/test_rngd_answer.py b/backend/tests/test_rngd_answer.py
+index 078b49175c26c36af3a37fab28ef74ab4174f0ec..7a63b4aead34e87dafe79391919269c5e86ea559 100644
+--- a/backend/tests/test_rngd_answer.py
++++ b/backend/tests/test_rngd_answer.py
+@@ -124,3 +124,71 @@ def test_only_instruction_echo_before_known_dates_is_removed(tmp_path):
+     )
+     assert result.answer == reply.replace("한국어 ", "", 2)
+     assert result.citations == (1, 2)
++
++
++def test_ask_budget_is_separate_and_new_window_needs_manual_request(tmp_path, monkeypatch):
++    from datetime import UTC, datetime, timedelta
++
++    from app import db as storage
++
++    db = make_db(tmp_path)
++
++    class Clock(datetime):
++        now_at = datetime(2026, 12, 28, 14, 59, 59, tzinfo=UTC)
++
++        @classmethod
++        def now(cls, tz=None):
++            return cls.now_at.astimezone(tz)
++
++    monkeypatch.setattr(storage, "datetime", Clock)
++    cfg = RngdSettings("https://rngd.test/v1", "private-test-key", "gemma", "emb", 3, 5, daily_limit=10)
++    sent = []
++
++    def respond(request):
++        sent.append(request.url.path)
++        return httpx.Response(200, json={"choices": [{"message": {"content": VALID}}]})
++
++    transport = httpx.MockTransport(respond)
++    auto = RngdClient(cfg, db=db, transport=transport, purpose="auto")
++    for _ in range(6):
++        auto._reserve("generate", "gemma", 0)
++    with pytest.raises(RngdError, match="quota_exhausted"):
++        auto.generate("test")
++    # Use the production factory, including its purpose and persistent ledger.
++    monkeypatch.setattr(main, "Database", lambda: db)
++    monkeypatch.setattr(RngdSettings, "load", lambda: cfg)
++    monkeypatch.setattr(
++        "app.rngd.RngdClient", lambda cfg, **kw: RngdClient(cfg, transport=transport, **kw)
++    )
++    body = {"event_id": "rule", "question": "무슨 발표야?"}
++    with TestClient(main.create_rngd_app()) as client:
++        assert client.post("/ask", json=body).status_code == 200
++    with TestClient(main.create_rngd_app()) as client:
++        result = client.post("/ask", json=body)
++        assert result.status_code == 503
++        assert result.json() == {
++            "detail": "이 서버의 AI 질문 한도를 다 썼어요. 한도가 초기화된 뒤 다시 시도해 주세요."
++        }
++        assert "x-chat-history" not in result.headers
++        assert len(sent) == 1
++        Clock.now_at += timedelta(seconds=1)
++        assert client.get("/events").status_code == 200 and len(sent) == 1
++        assert client.post("/ask", json=body).status_code == 200 and len(sent) == 2
++    with db.transaction() as c:
++        assert c.execute("SELECT count(*) FROM model_calls WHERE task='ask:generate'").fetchone()[0] == 2
++
++
++@pytest.mark.parametrize("code", [401, 403, 429, 503])
++def test_remote_rejection_is_not_local_quota(tmp_path, code):
++    db = make_db(tmp_path)
++
++    def respond(request):
++        return httpx.Response(
++            code, headers={"Retry-After": "5"}, text="private-test-key quota_exhausted"
++        )
++
++    with TestClient(main.create_app(db, answerer=model(db, respond))) as client:
++        r = client.post("/ask", json={"event_id": "rule", "question": "무슨 발표야?"})
++        assert r.status_code == 503 and set(r.json()) == {"detail"}
++        assert ("요청이 많아" in r.json()["detail"]) == (code == 429)
++        assert "한도" not in r.text and "quota" not in r.text and "private-test-key" not in r.text
+diff --git a/docs/API명세서.md b/docs/API명세서.md
+index 50dc2685d1937a4ed723d33c00d5ddd1a52a03ee..bee8cdeaa841344a7510b095f39c9b7c387bf3ac 100644
+--- a/docs/API명세서.md
++++ b/docs/API명세서.md
+@@ -252,9 +252,27 @@
+ **4.4 구현 범위** · [질문 서버](../backend/app/ask.py) · [요청과 응답](../backend/app/schemas.py) · [시연 실행법](../backend/README.md#질문-api-확인)
+
+ - 예시 JSON은 기존 합의 형식이다. 실제 데모의 `answer`는 `[예시]`로 시작한다. `answered`의 두 출처는 D와 같은 순서이고 `insufficient_evidence`에서는 비어 있다. 등록한 기업의 판정이 대기·보류·무관이거나 근거가 잘못됐으면 답변을 보류한다. 조회 실패로 기록된 판정, 공시 파일 접근 장애, 생성 실패는 503이다. 답변을 생성하는 동안 원문이나 버전이 바뀌면 이전 응답을 내보내지 않는다.
+-- `history`는 `question`과 `answer`만 허용한다. 서버는 최근 성공 문답을 구분하는 값만 메모리에 최대 1,024개 둔다. 원문 대화나 사용자 ID는 저장하지 않는다. 같은 범위에서 이전에 돌려준 문답인지 확인한 뒤 사용한다. 기업 질문은 사건 ID·버전·티커·공시 문단까지 대조한다. 재시작·프로세스 전환·기록 만료 시 확인되지 않는 대화는 무시한다. 사용자별 대화창 구분과 지연 응답 폐기는 화면 담당이다.
++- `history`는 `question`과 `answer`만 허용한다. 서버는 최근 성공 문답을 구분하는 값만 메모리에 최대 1,024개 둔다. 원문 대화나 사용자 ID는 저장하지 않는다. 같은 범위에서 이전에 돌려준 문답인지 확인한 뒤 사용한다. 기업 질문은 사건 ID·버전·티커·공시 문단까지 대조한다. 재시작·프로세스 전환·기록 만료 등으로 검증 중 한 문답이라도 확인할 수 없으면 이번 요청의 대화 전체를 제외한다. 사용자별 대화창 구분과 지연 응답 폐기는 화면 담당이다.
+ - 입력 오류 422는 대화 내용을 돌려주지 않는다. 실사용 DB에는 고정 응답을 자동 연결하지 않는다. 실제 모델이 없는 상태에서 생성이 필요한 요청은 503이다.
+
++#### 질문 실패와 새 대화 안내
++
++기존 요청과 JSON 응답 모양, HTTP 상태를 유지한다. `POST /ask`의 선택적 응답 헤더 `X-Chat-History: reset`은 보낸 문답을 확인하지 못해서 이전 문맥 없이 처리했다는 뜻이다. 서버 재시작, 기록 만료, 기업이나 판 변경 중 무엇이 원인인지는 단정할 수 없다.
++
++- 첫 질문이나 모든 문답이 유효한 경우에는 헤더가 없다. 이력을 검사하기 전 종료된 요청이나 구버전 서버에서도 헤더가 없을 수 있다. 화면은 추측으로 대화를 지우지 않는다.
++- 200 답변·근거 부족과 모델 오류 503에서도 재시작 안내가 함께 올 수 있다. 기존 화면은 헤더를 무시해도 된다. 허용된 개발 주소에서 헤더를 읽을 수 있다.
++- 새 화면은 앞 문답을 읽을 수 있게 두고 이번 질문부터 새 대화로 구분한다. 이후 출처가 있는 새 문답만 최근 3개까지 보낸다. 기업이나 근거가 바뀐 뒤 도착한 예전 응답에는 이 안내도 적용하지 않는다.
++
++| 응답 | 의미와 조치 |
++|---|---|
++| 200 · 근거 부족 | 근거를 찾지 못했거나 정책상 답변을 보류했다. 다음 질문의 이력에서 제외한다. |
++| 503 · 이 서버의 AI 질문 한도를 다 썼어요. 한도가 초기화된 뒤 다시 시도해 주세요. | 로컬 장부에서 질문 호출을 예약하지 못했다. 자동 분석 몫과 구분한다. 한도 갱신 후 사용자가 다시 묻는다. |
++| 503 · AI 서버에 요청이 많아요. 잠시 후 다시 시도해 주세요. | 모델 제공자가 HTTP 429를 보냈다. 제공자의 하루 한도 소진 여부는 알 수 없다. |
++| 503 · 공시·뉴스 조회 또는 생성 실패 | 확인한 원인만 알린다. 미지의 오류 본문은 표시하지 않는다. 연결 실패·시간 초과도 따로 안내한다. |
++| 404·422 | 각각 목록이나 질문·선택 내용을 다시 확인한다. 동일한 요청을 그대로 반복하는 버튼은 숨긴다. |
++
++질문 실패는 화면에서 자동 재전송하지 않는다. 첫 요청 안에서 모델 연결기가 수행하는 기존 일시 오류 재시도 정책은 유지한다. 실패한 문답을 저장하거나 답변 출처로 쓰지 않는다.
++
+ **기업 시연 질문과 매매 요청 처리**
+
+ - [기업 시연](../backend/README.md#기업-질문-시연-범위)은 선택한 기업과 사건의 연결 이유 또는 검증된 후속 질문에 답한다. NVDA 수출 통제 카드에서 여행업이나 공매도 제도와의 관련성을 물으면 HTTP 200, `insufficient_evidence`, `evidence: []`와 근거 부족 안내가 나온다. 카드와 성공 이력은 그대로 유지된다.
+diff --git a/frontend/src/api/http.js b/frontend/src/api/http.js
+index 7e02c395fd64211d1643a5ca81286c683fec7935..f7457800a0c63a524596e50734c5a7214af513a6 100644
+--- a/frontend/src/api/http.js
++++ b/frontend/src/api/http.js
+@@ -1,17 +1,21 @@
+ // FastAPI 서버와 주고받는다. 접속하지 못하거나 서버가 실패로 답하면 오류를 던진다.
+ // 서버가 답한 실패에는 status와 서버의 안내 문장(detail)이 붙는다.
+-const BASE = import.meta.env.VITE_API_URL?.replace(/\/+$/, '')
++const BASE = import.meta.env?.VITE_API_URL?.replace(/\/+$/, '') ?? ''
+
+ async function request(path, { body, seconds = 10 } = {}) {
+   const res = await fetch(BASE + path, {
+     signal: AbortSignal.timeout(seconds * 1000),
+     ...(body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+   })
++  const reset = body?.history?.length && res.headers.get('X-Chat-History') === 'reset'
+   if (!res.ok) {
+     const reply = await res.json().catch(() => null)
+-    throw Object.assign(new Error(`서버 응답 ${res.status}`), { status: res.status, detail: reply?.detail })
++    throw Object.assign(new Error(`서버 응답 ${res.status}`), {
++      status: res.status, detail: reply?.detail, historyReset: Boolean(reset),
++    })
+   }
+-  return res.json()
++  const result = await res.json()
++  return reset ? { ...result, historyReset: true } : result
+ }
+
+ export const getEvents = () => request('/events')
+diff --git a/frontend/src/components/Chat.jsx b/frontend/src/components/Chat.jsx
+index 0499b37eec3bf40ea560bdbd514e94be33ff1338..1cc813ba3940350e4d63be06c22d122ffb075c52 100644
+--- a/frontend/src/components/Chat.jsx
++++ b/frontend/src/components/Chat.jsx
+@@ -8,10 +8,16 @@ const MAX = 500 // 서버가 받는 질문 길이
+ // 주고받은 대화. renderEvent를 주면 답변이 찾은 소식을 박스로 보여준다.
+ // 실패한 질문은 다시 묻고(onRetry), 소식이 바뀌어 버린 답변은 소식을 새로 불러온다(onReload).
+ export function Talk({ talk, renderEvent, onRetry, onReload }) {
++  const busy = talk.some((m) => m.waiting)
+   return (
+     <div className="talk" aria-live="polite">
+-      {talk.map((m) => (
++      {talk.map((m, index) => (
+         <div key={m.id}>
++          {(m.historyReset || (!m.archived && talk[index - 1]?.archived)) && (
++            <p className="sm" role="status">
++              이전 대화를 확인할 수 없어 여기서 새 대화를 시작했어요. 이어서 물으려면 기업명이나 소식 내용을 함께 적어 주세요.
++            </p>
++          )}
+           <div className="q">{m.question}</div>
+           <div className="a">
+             {m.answer_status === 'insufficient_evidence' && <span className="held">답변 보류</span>}
+@@ -23,8 +29,8 @@ export function Talk({ talk, renderEvent, onRetry, onReload }) {
+             )}
+             {m.evidence?.length > 0 && <Evidence evidence={m.evidence} />}
+             {renderEvent && m.event_ids?.map(renderEvent)}
+-            {m.error && (
+-              <button type="button" onClick={() => (m.stale ? onReload() : onRetry(m))}>
++            {m.error && !m.needsChange && !m.archived && (
++              <button type="button" disabled={busy} onClick={() => (m.stale ? onReload() : onRetry(m))}>
+                 {m.stale ? '소식 새로 불러오기' : '다시 시도'}
+               </button>
+             )}
+diff --git a/frontend/src/lib/hooks.js b/frontend/src/lib/hooks.js
+index 213eaff38b03f6261a0cd80b4287964a003fa54b..2149691e14b8ccf4d179f6c9ca81e8a9644e31bd 100644
+--- a/frontend/src/lib/hooks.js
++++ b/frontend/src/lib/hooks.js
+@@ -1,7 +1,7 @@
+ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+ import { askQuestion, getBriefings, getCompanies } from '../api'
+ import { MINUTE, poll } from './poll'
+-import { checkAnswer, historyOf, unanswered } from './talk'
++import { askFailure, checkAnswer, finishTalk, historyOf, unanswered } from './talk'
+ import { confirmed, loadPicked, savePicked } from './watchlist'
+
+ // 메뉴에 보이는 순서와 이름
+@@ -110,15 +110,16 @@ export function useTalks(activeKey = null, expectedEvidence = null, ticker = nul
+
+   // 다시 물을 때는 실패한 문답(old)을 빼고 맨 아래에 새로 묻는다. 답은 번호로 찾아 물어본 자리에 넣는다.
+   const ask = async (key, target, question, old) => {
++    if (talks[key]?.some((m) => m.waiting)) return
+     const id = ++nextId.current
+     const history = historyOf(talks[key] ?? [])
+     setTalks((t) => ({ ...t, [key]: [...(t[key] ?? []).filter((m) => m.id !== old?.id), { id, question, waiting: true }] }))
+     const reply = await askQuestion({ event_id: null, ...target, question, history })
+       .then((r) => (target.ticker ? checkAnswer(r, key, expectedEvidence) : r))
+-      .catch((e) => ({ error: typeof e.detail === 'string' ? e.detail : '답변을 가져오지 못했어요.' }))
++      .catch(askFailure)
+     setTalks((t) => {
+-      if (!t[key]?.some((m) => m.id === id && m.waiting)) return t // 그사이 바뀐 소식에는 늦은 답을 넣지 않는다
+-      return { ...t, [key]: t[key].map((m) => (m.id === id ? { ...m, ...reply, waiting: false } : m)) }
++      const next = finishTalk(t[key], id, reply)
++      return next === t[key] ? t : { ...t, [key]: next }
+     })
+   }
+
+diff --git a/frontend/src/lib/talk.js b/frontend/src/lib/talk.js
+index 5d0df7ed48080ac1aec7617930e4594e9cf5e76d..96b4f639fcac41a3622cb8b604e30417ad615040 100644
+--- a/frontend/src/lib/talk.js
++++ b/frontend/src/lib/talk.js
+@@ -3,7 +3,7 @@ import { evidenceKey } from './watchlist.js'
+ // 대화는 key마다 따로 쌓는다. 전체 채팅은 'chat', 소식 하나는 'pce', 관심 기업 소식은 'pce/1/NVDA'(소식/버전/기업)다.
+ export const companyKey = ({ event_id, revision }, ticker) => [event_id, revision, ticker].join('/')
+
+-export const hasSource = (m) => Boolean(m.source || m.event_ids?.length || m.evidence?.length)
++export const hasSource = (m) => !m.archived && Boolean(m.source || m.event_ids?.length || m.evidence?.length)
+
+ // 다음 질문과 함께 보낼 최근 문답 3개. 출처가 있는 답만 넣고 보류와 실패는 뺀다.
+ export const historyOf = (talk) =>
+@@ -33,3 +33,33 @@ export function checkAnswer(reply, key, expectedEvidence) {
+   }
+   return reply
+ }
++
++// 서버가 보낸 임의의 detail이나 예외 메시지를 화면에 복사하지 않는다.
++const BUSY = 'AI 서버에 요청이 많아요. 잠시 후 다시 시도해 주세요.'
++const SAFE_MESSAGES = new Set([
++  BUSY,
++  '이 서버의 AI 질문 한도를 다 썼어요. 한도가 초기화된 뒤 다시 시도해 주세요.',
++  '지금은 공시를 조회할 수 없어요. 잠시 후 다시 시도해 주세요.',
++  '뉴스를 불러올 수 없어요. 잠시 후 다시 시도해 주세요.',
++  '지금은 답변을 생성할 수 없어요. 잠시 후 다시 시도해 주세요.',
++])
++
++export function askFailure(e) {
++  let error = '답변을 가져오지 못했어요. 잠시 후 다시 시도해 주세요.'
++  if (e.status === 503 && SAFE_MESSAGES.has(e.detail)) error = e.detail
++  else if (e.status === 429) error = BUSY
++  else if (e.status === 404) error = '소식을 찾을 수 없어요. 목록을 새로 확인해 주세요.'
++  else if (e.status === 422) error = '질문 내용과 선택한 기업을 확인한 뒤 새로 질문해 주세요.'
++  else if (e.name === 'TimeoutError') error = '답변이 오래 걸려요. 잠시 후 다시 시도해 주세요.'
++  else if (e.name === 'TypeError') error = '서버에 연결할 수 없어요. 연결을 확인한 뒤 다시 시도해 주세요.'
++  return { error, historyReset: e.historyReset === true, needsChange: e.status === 404 || e.status === 422 }
++}
++
++// 새 대화가 시작돼도 화면의 이전 문답은 남긴다. 바뀐 기업·판으로 이전 응답이 넘어가면 안 된다.
++export function finishTalk(talk, id, reply) {
++  if (!talk?.some((m) => m.id === id && m.waiting)) return talk
++  return talk.map((m) => {
++    if (m.id === id) return { ...m, ...reply, waiting: false }
++    return reply.historyReset && m.id < id ? { ...m, archived: true } : m
++  })
++}
+diff --git a/frontend/src/lib/talk.test.js b/frontend/src/lib/talk.test.js
+index 06aeb77159fe8090233aad60f5133ac91820202f..04624b481a69d45efcc727d704c273a1752e8cf8 100644
+--- a/frontend/src/lib/talk.test.js
++++ b/frontend/src/lib/talk.test.js
+@@ -1,7 +1,8 @@
+ import assert from 'node:assert/strict'
+ import { test } from 'node:test'
+ import { evidenceKey } from './watchlist.js'
+-import { checkAnswer, companyKey, historyOf, unanswered } from './talk.js'
++import { askQuestion } from '../api/http.js'
++import { askFailure, checkAnswer, companyKey, finishTalk, historyOf, unanswered } from './talk.js'
+
+ const evidence = [
+   { kind: 'event', article_id: 1, url: 'https://example.org/event' },
+@@ -86,3 +87,77 @@ test('누락된 식별자, 위험한 링크, 근거가 셋인 응답은 이력
+     assert.deepEqual(historyOf([result]), [])
+   }
+ })
++
++test('질문 실패는 검증된 안내만 보여 주며 429나 일반 503을 한도 소진으로 표시하지 않는다', () => {
++  const cases = [
++    [{ status: 503, detail: '이 서버의 AI 질문 한도를 다 썼어요. 한도가 초기화된 뒤 다시 시도해 주세요.' }, /질문 한도/],
++    [{ status: 503, detail: 'AI 서버에 요청이 많아요. 잠시 후 다시 시도해 주세요.' }, /요청이 많아/],
++    [{ status: 503, detail: '지금은 공시를 조회할 수 없어요. 잠시 후 다시 시도해 주세요.' }, /공시/],
++    [{ status: 503, detail: 'private-token quota_exhausted' }, /잠시 후/],
++    [{ status: 429 }, /요청이 많아/],
++    [{ status: 404 }, /소식/],
++    [{ status: 422, detail: ['private-token'] }, /질문/],
++    [{ name: 'TimeoutError' }, /오래/],
++    [new TypeError('private-token'), /연결/],
++    [new SyntaxError('private-token'), /답변/],
++  ]
++  for (const [failure, expected] of cases) {
++    const result = askFailure(failure)
++    assert.match(result.error, expected)
++    assert.equal(result.needsChange, [404, 422].includes(failure.status))
++    assert.doesNotMatch(result.error, /private-token|quota_exhausted/)
++    if (expected !== cases[0][1]) assert.doesNotMatch(result.error, /한도/)
++    assert.deepEqual(historyOf([result]), [])
++  }
++})
++
++test('서버가 앞 문답을 확인하지 못하면 이전 답은 읽기만 가능하고 현재 성공 문답부터 이어 간다', () => {
++  const prior = { id: 1, question: '이전', answer: '이전 답', evidence }
++  const pending = { id: 2, question: '현재', waiting: true }
++  const talk = [prior, pending]
++  const next = finishTalk(talk, 2, { ...reply, historyReset: true })
++  assert.equal(next[0].answer, prior.answer)
++  assert.equal(next[1].historyReset, true)
++  assert.deepEqual(historyOf(next), [{ question: '현재', answer: '답' }])
++  assert.equal(talk[0].archived, undefined)
++  for (const result of [
++    askFailure({ status: 503, historyReset: true }),
++    { historyReset: true, answer_status: 'insufficient_evidence', evidence: [], answer: '보류' },
++  ]) {
++    const stopped = finishTalk(talk, 2, result)
++    assert.deepEqual(historyOf(stopped), [])
++    assert.equal(stopped[1].waiting, false)
++    assert.equal(stopped[1].question, '현재')
++    assert.equal(stopped[1].historyReset, true)
++  }
++  assert.deepEqual(historyOf(finishTalk(talk, 2, askFailure({ status: 503 }))), [{ question: '이전', answer: '이전 답' }])
++})
++
++test('이전 기업이나 바뀐 판에 늦게 도착한 초기화 통지는 현재 대화를 건드리지 않는다', () => {
++  const talk = [{ id: 3, question: '새 기업', answer: '새 답', evidence }]
++  assert.equal(finishTalk(talk, 2, { historyReset: true }), talk)
++  const moved = unanswered([{ id: 2, question: '이전', waiting: true }])
++  assert.equal(finishTalk(moved, 2, { historyReset: true }), moved)
++})
++
++test('기존 서버와 새 서버의 실제 HTTP 응답 형식을 읽고 실패한 질문을 자동으로 재전송하지 않는다', async (t) => {
++  const body = { question: '지금', history: [{ question: '전', answer: '답' }] }
++  const queue = [
++    Response.json(reply),
++    Response.json(reply, { headers: { 'X-Chat-History': 'reset' } }),
++    Response.json({ detail: 'private-token' }, { status: 503, headers: { 'X-Chat-History': 'reset' } }),
++    Response.json(reply, { headers: { 'X-Chat-History': 'reset' } }),
++  ]
++  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
++    assert.equal(url, '/ask')
++    assert.equal(init.method, 'POST')
++    return queue.shift()
++  })
++  assert.deepEqual(await askQuestion(body), reply)
++  assert.equal((await askQuestion(body)).historyReset, true)
++  const failed = await askQuestion(body).catch(askFailure)
++  assert.equal(failed.historyReset, true)
++  assert.doesNotMatch(failed.error, /private-token|한도/)
++  assert.equal(fetch.mock.callCount(), 3)
++  assert.deepEqual(await askQuestion({ ...body, history: [] }), reply)
++})
