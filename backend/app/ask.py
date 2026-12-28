@@ -13,6 +13,7 @@ from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PositiveInt
 
+from . import indirect
 from .briefings import UnsupportedTicker, public_match
 from .db import Database, release_label, safe_url, stamp
 from .match_store import VisibleMatch, load_match_input, read_verified_match
@@ -23,6 +24,8 @@ from .schemas import AskRequest, CompanyAnswer, NewsAnswer, Turn, Update
 
 NO_EVIDENCE = "수집한 자료에서 근거를 찾을 수 없어요."
 NO_FILING = "이 질문에 답할 사건과 기업 공시 근거를 함께 확인하지 못했어요."
+NO_EXPOSURE = "해당 지역의 소식과 이 기업의 시설이나 공급 계약을 연결할 근거가 부족해요. 실제 피해 여부도 확인되지 않았어요."
+NO_IMPACT = "이 자료만으로는 이번 사건이 기업에 미친 실제 영향을 확인할 수 없어요."
 UNAVAILABLE = "지금은 공시를 조회할 수 없어요. 잠시 후 다시 시도해 주세요."
 MODEL_ERROR = "지금은 답변을 생성할 수 없어요. 잠시 후 다시 시도해 주세요."
 ASK_LIMIT = "이 서버의 AI 질문 한도를 다 썼어요. 한도가 초기화된 뒤 다시 시도해 주세요."
@@ -238,7 +241,11 @@ def _company(db, body):
                 checked = read_verified_match(db, c, row)
                 # The summary often leaves the company out. Add the official sentence the judge read.
                 key = body.event_id, event["revision"], co["company_id"]
-                said = enrich(db, load_match_input(db, *key)).official_context
+                said = (
+                    None
+                    if checked.review_issue
+                    else enrich(db, load_match_input(db, *key)).official_context
+                )
                 if said:
                     text = f"{text} 원문 발췌: {said}"
             except OSError as exc:
@@ -357,6 +364,10 @@ class QuestionService:
         if restricted or not record.checked:
             return empty(record, POLICY if restricted else NO_FILING)
         checked = record.checked
+        if checked.review_issue:
+            return empty(
+                record, NO_EXPOSURE if checked.review_issue == "missing_local_exposure" else NO_FILING
+            )
         part = checked.primary
         scope = (
             "company",
@@ -381,6 +392,8 @@ class QuestionService:
         current = _company(db, body)
         if current != record or not result or set(result.citations) != {1, 2}:
             return empty(current)
+        if checked.result.relation == "indirect" and indirect.asserts_impact(result.answer):
+            return empty(current, NO_IMPACT)
         response = CompanyAnswer(
             event_id=body.event_id,
             revision=record.revision,

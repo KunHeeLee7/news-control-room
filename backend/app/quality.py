@@ -2,7 +2,7 @@
 
 import re
 
-from . import grounding
+from . import grounding, indirect
 
 VERSION = 11
 # Distinguish a subsidiary from the listed issuer, and a brand from an actor.
@@ -219,4 +219,5 @@ def issue(reply, event, part):
             re.IGNORECASE,
         ):
             return "sector_only"
+        return indirect.review_issue(event, part, reply.reason_ko, reply.unknown_ko)
     return None

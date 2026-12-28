@@ -4,6 +4,7 @@ import json
 import re
 from dataclasses import dataclass
 
+from . import indirect
 from .company_knowledge import Paragraph, read_version, versions_at
 from .db import Database, safe_url, stamp, time_of
 from .matches import EvidencePair, MatchInput, MatchResult
@@ -26,6 +27,7 @@ class VisibleMatch:
     ticker: str
     article: ArticleSource
     paragraphs: tuple[Paragraph, ...]
+    review_issue: str | None = None
 
     @property
     def primary(self) -> Paragraph:
@@ -117,7 +119,12 @@ def _verify(db, c, result: MatchResult, *, documents=None) -> VisibleMatch:
         if part is None or not part.text.strip() or safe_url(part.url) != part.url:
             raise ValueError("Missing paragraph or invalid filing URL")
         verified.append(part)
-    return VisibleMatch(result, event.ticker, article, tuple(verified))
+    # A valid historical reference can still overstate the inference. Preserve
+    # it for backup verification while withholding it from public responses.
+    issue = None
+    if result.relation == "indirect":
+        issue = indirect.review_issue(event, verified[0], result.reason_ko, result.unknown_ko)
+    return VisibleMatch(result, event.ticker, article, tuple(verified), issue)
 
 
 def store_match(db: Database, result: MatchResult) -> int:
@@ -197,7 +204,8 @@ def visible_match(db: Database, event_id: str, revision: int, company_id: str) -
         if row is None:
             return None
         try:
-            return read_verified_match(db, c, row)
+            checked = read_verified_match(db, c, row)
+            return None if checked.review_issue else checked
         except (LookupError, OSError, ValueError, OverflowError):
             return None
 
