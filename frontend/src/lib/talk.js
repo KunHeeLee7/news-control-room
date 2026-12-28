@@ -4,22 +4,39 @@ import { evidenceKey } from './watchlist.js'
 // 같은 사건이라도 일반 질문과 회사별 공시 질문은 서로 다른 방에 둔다.
 export const chatPath = (eventId, ticker) => ['chat', ticker, eventId].filter(Boolean).join('/')
 
-// 기업 질문을 일반 질문으로 바꾸거나 사건 없이 서버에 보내지 않는다.
+// 기업만 고르면 그 기업 전체에 대한 질문이다. 소식도 고르면 근거가 확인된 관련만 묻는다.
 export function questionTarget(eventId, ticker, match) {
   if (!ticker) return eventId ? { event_id: eventId } : {}
-  if (!eventId || match?.ticker !== ticker || !evidenceKey(match.evidence)) return null
+  if (!eventId) return { ticker }
+  if ( match?.ticker !== ticker || !evidenceKey(match.evidence)) return null
   return { event_id: eventId, ticker }
 }
 export const companyKey = ({ event_id, revision }, ticker) => [event_id, revision, ticker].join('/')
 
-export const hasSource = (m) => !m.archived && Boolean(m.source || m.event_ids?.length || m.evidence?.length)
+export const hasSource = (m) => !m.archived && Boolean(['general', 'chat'].includes(m.basis) || m.source || m.event_ids?.length || m.evidence?.length || m.extra_evidence?.length)
 
-// 다음 질문과 함께 보낼 최근 문답 3개. 출처가 있는 답만 넣고 보류와 실패는 뺀다.
+// 다음 질문과 함께 보낼 최근 문답 6개. 자료에서 답을 못 찾은 질문(none)도 주제가 이어지게 넣고, 거절과 실패는 뺀다.
 export const historyOf = (talk) =>
   talk
-    .filter(hasSource)
-    .slice(-3)
+    .filter((m) => hasSource(m) || (!m.archived && m.basis === 'none' && m.answer))
+    .slice(-6)
     .map(({ question, answer }) => ({ question, answer }))
+
+// 답을 받은 뒤 이어서 물어볼 만한 질문. 이미 물은 것은 뺀다.
+// 예시 답변(예시 모드와 데모 서버)은 정해진 질문 하나에만 답할 수 있다.
+export function nextQuestions(talk, name, demo, whole) {
+  if (!talk.some(hasSource)) return []
+  const fixed = demo || talk.some((m) => m.answer?.startsWith('[예시]'))
+  const all = whole
+    ? (demo ? [] : ['쉽게 한 문장으로 말해줘', '공시에 적힌 가장 큰 위험은 뭐야?', '무슨 사업으로 돈을 벌어?'])
+    : fixed
+    ? ['그럼 더 확인할 점은?']
+    : ['쉽게 한 문장으로 말해줘', `${name} 공시에는 뭐라고 적혀 있어?`, '다른 회사도 나와?']
+  return all.filter((q) => !talk.some((m) => m.question === q))
+}
+
+// 답이 실제로 인용한 근거만 보여준다. 이 값이 없는 예전 대화는 둘 다 보여준다.
+export const sourcesOf = (m) => m.used_sources ? m.evidence.filter((e) => m.used_sources.includes(e.kind)) : (m.evidence ?? [])
 
 // 기업 질문에 온 답을 확인한다. 물어본 소식·버전·기업의 답이 아니거나 근거 두 개가 없으면 보여주지 않는다.
 export function checkAnswer(reply, key, expectedEvidence) {
@@ -29,6 +46,8 @@ export function checkAnswer(reply, key, expectedEvidence) {
   if (reply.answer_status === 'insufficient_evidence') {
     return Array.isArray(reply.evidence) && !reply.evidence.length ? reply : { error: '답변을 확인하지 못했어요.' }
   }
+  // 자료에 답이 없어 일반 지식으로 답했으면 근거가 없는 것이 맞다. 화면에 따로 표시한다.
+  if (reply.answer_status === 'answered' && ['general', 'chat'].includes(reply.basis)) return reply
   const actual = evidenceKey(reply.evidence)
   if (reply.answer_status !== 'answered' || !actual) return { error: '답변의 근거를 확인하지 못했어요.' }
   if (actual !== expectedEvidence) {
@@ -47,12 +66,11 @@ const SAFE_MESSAGES = new Set([
   '지금은 답변을 생성할 수 없어요. 잠시 후 다시 시도해 주세요.',
 ])
 
-export function askFailure(e, target = {}) {
+export function askFailure(e) {
   let error = '답변을 가져오지 못했어요. 잠시 후 다시 시도해 주세요.'
   if (e.status === 503 && SAFE_MESSAGES.has(e.detail)) error = e.detail
   else if (e.status === 429) error = BUSY
   else if (e.status === 404) error = '소식을 찾을 수 없어요. 목록을 새로 확인해 주세요.'
-  else if (e.status === 422 && target.ticker && !target.event_id) error = '기업 전체에 대한 질문은 아직 서버가 받지 못해요. 기업의 소식을 하나 열어 물어봐 주세요.'
   else if (e.status === 422) error = '질문 내용과 선택한 기업을 확인한 뒤 새로 질문해 주세요.'
   else if (e.name === 'TimeoutError') error = '답변이 오래 걸려요. 잠시 후 다시 시도해 주세요.'
   else if (e.name === 'TypeError') error = '서버에 연결할 수 없어요. 연결을 확인한 뒤 다시 시도해 주세요.'
@@ -64,7 +82,7 @@ export function finishTalk(talk, id, reply) {
   if (!talk?.some((m) => m.id === id && m.waiting)) return talk
   const { scope } = talk.find((m) => m.id === id)
   return talk.map((m) => {
-    if (m.id === id) return { ...m, ...reply, waiting: false }
+    if (m.id === id) return { ...m, ...reply, draft: undefined, waiting: false }
     return reply.historyReset && m.id < id && m.scope === scope ? { ...m, archived: true } : m
   })
 }
@@ -76,6 +94,7 @@ export const scopeOf = ({ card, match, event }) =>
 // 소식이나 근거가 바뀐 뒤에는 이전 답을 보여주지 않는다. 질문은 남겨 다시 물을 수 있게 한다.
 export function hideOld(talk, isOld) {
   return talk.map((m) => {
+    if (m.draft && isOld(m)) return { ...m, draft: undefined }
     if ((!m.answer && !m.stale) || !isOld(m)) return m
     const { id, question, scope, ticker, title } = m
     return { id, question, scope, ticker, title, old: true, error: m.stale ? '그사이 내용이 바뀌어 답을 받지 못했어요.' : '그사이 소식이나 근거가 바뀌어 이전 답은 숨겼어요.' }
@@ -105,4 +124,6 @@ export function loadTalks() {
 export const isTalksKey = (key) => key === KEY
 
 export const saveTalks = (talks) =>
-  writeJson(KEY, Object.fromEntries(Object.entries(talks).map(([room, talk]) => [room, talk.slice(-MAX)])))
+  writeJson(KEY, Object.fromEntries(Object.entries(talks).map(([room, talk]) => [
+    room, talk.slice(-MAX).map((m) => ({ ...m, draft: undefined })), // 쓰다 만 답은 남기지 않는다
+  ])))

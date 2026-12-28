@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useData } from '../lib/data'
 import { go } from '../lib/nav'
+import { sourcesOf } from '../lib/talk'
 import { timeAgo } from '../lib/time'
 import Evidence from './Evidence'
 import ExternalLink from './ExternalLink'
@@ -46,17 +47,20 @@ export function Talk({ talk, canRetry, onRetry, onReload }) {
               <Mascot mood={index < talk.length - 1 ? 'idle' : undefined} />
               <div>
                 {m.answer_status === 'insufficient_evidence' && <span className="held">답변 보류</span>}
-                {m.waiting ? (
+                {m.waiting && m.draft ? (
+                  <p aria-busy="true">{m.draft} <span className="dots" aria-hidden="true"><i /><i /><i /></span></p>
+                ) : m.waiting ? (
                   <span className="dots" role="status" aria-label="답을 찾고 있어요"><i /><i /><i /></span>
                 ) : (
                   <p>{m.answer ?? m.error}</p>
                 )}
+                {m.basis === 'general' && <p className="sm">모아둔 자료에는 없어서 AI가 아는 일반 지식으로 답했어요.</p>}
                 {m.source && (
                   <ExternalLink className="src" href={m.source.url}>
                     원문: {m.source.source}, {m.source.label}
                   </ExternalLink>
                 )}
-                {m.evidence?.length > 0 && <Evidence evidence={m.evidence} />}
+                {(m.evidence?.length > 0 || m.extra_evidence?.length > 0) && <Evidence evidence={sourcesOf(m)} extra={m.extra_evidence} />}
                 {m.event_ids?.length > 0 && <div className="box">{m.event_ids.map((id) => <Found key={id} id={id} />)}</div>}
                 {m.error && !m.needsChange && !m.archived && (
                   <div className="acts">

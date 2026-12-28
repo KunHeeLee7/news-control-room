@@ -2,6 +2,7 @@ import { useData } from '../lib/data'
 import { go } from '../lib/nav'
 import { timeAgo } from '../lib/time'
 import { dotDate, FAILED, nameOf, relationOf } from '../lib/watchlist'
+import { AskHere } from './Chat'
 import ExternalLink from './ExternalLink'
 import { OutIcon } from './Icons'
 import Mascot from './Mascot'
@@ -129,7 +130,6 @@ export function CompanyPage({ ticker }) {
             <button type="button" data-f="add" onClick={() => pick(ticker, true)}>+ 관심 기업에 추가</button>
           )}
           {company.filings && <ExternalLink href={company.filings}>연간 보고서 <OutIcon /></ExternalLink>}
-          <button type="button" data-f="choose-chat" onClick={() => go(`chat/${ticker}`, { from: name })}>소식 골라 질문하기</button>
         </div>
         <Status />
         {watchLoaded && (
@@ -141,6 +141,7 @@ export function CompanyPage({ ticker }) {
           </>
         )}
       </div>
+      <AskHere room={`chat/${ticker}`} about={{ ticker }} what={`${name} 채팅`} placeholder={`${name}에 대해 물어보세요`} />
     </>
   )
 }

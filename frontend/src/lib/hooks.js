@@ -119,9 +119,12 @@ export function useTalks() {
     const history = historyOf(talk.filter((m) => m.scope === scope))
     const item = { id, question, waiting: true, scope, title, ticker: target.ticker }
     setTalks((t) => ({ ...t, [room]: [...(t[room] ?? []).filter((m) => m.id !== old?.id), item] }))
-    const reply = await askQuestion({ event_id: null, ...target, question, history })
+    // 쓰는 중인 답(draft)은 보여주기만 한다. 확인을 마친 답이 오면 바뀐다.
+    const onText = (draft) =>
+      setTalks((t) => ({ ...t, [room]: t[room]?.map((m) => (m.id === id && m.waiting ? { ...m, draft } : m)) }))
+    const reply = await askQuestion({ event_id: null, ...target, question, history }, onText)
       .then((r) => (key ? checkAnswer(r, key, expected) : r))
-      .catch((e) => askFailure(e, target))
+      .catch((e) => askFailure(e))
     busy.current.delete(room)
     // 기업 답에는 물어본 기업이 다시 실려 온다. 질문할 때 적어 둔 값을 지키도록 뒤에 둔다.
     setTalks((t) => ({ ...t, [room]: finishTalk(t[room], id, { ...reply, id, scope, ticker: target.ticker }) }))

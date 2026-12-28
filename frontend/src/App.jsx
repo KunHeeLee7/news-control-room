@@ -306,7 +306,8 @@ export default function App() {
   // 저장된 답은 현재 소식과 기업 근거를 다시 확인한 뒤에만 표시한다.
   const talkOf = (eventId, t) => {
     const list = talks[chatPath(eventId, t)] ?? EMPTY
-    if (!eventId) return list
+    // 기업 전체 대화에서는 인용한 소식이 그 기업과 더는 연결되지 않는 답만 숨긴다.
+    if (!eventId) return t && watch.loaded && !FAILED[watchStatus] ? hideOld(list, (m) => m.event_ids?.some((x) => !matchOf(x, t))) : list
     const card = links.get(eventId)?.card
     const event = eventOf(eventId)
     const match = t && matchOf(eventId, t)

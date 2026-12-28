@@ -1,6 +1,6 @@
 // 주소의 # 뒤로 화면을 정한다.
 // #home, #home/past, #home/<소식>, #major도 같다. #watch, #watch/<기업>, #watch/<기업>/<소식>, #chat, #chat/<기업>, #chat/<소식>
-// 기업 질문은 #chat/<기업>/<소식>에만 저장한다. #chat/<기업>은 근거가 있는 소식 선택 화면이다.
+// #chat/<기업>은 기업 전체에 대한 대화이고, #chat/<기업>/<소식>은 소식 하나와 그 기업에 대한 대화다.
 export const VIEW_NAMES = { watch: '관심 기업', home: '전체 소식', major: '주요 소식', chat: '채팅' }
 export const GROUP_NAMES = { new: '새 소식', past: '지난 소식' }
 
