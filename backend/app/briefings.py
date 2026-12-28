@@ -38,6 +38,18 @@ def _selection(c, values):
     return {ticker: supported[ticker] for ticker in requested}
 
 
+def filing_evidence(ticker: str, part) -> FilingEvidence:
+    return FilingEvidence(
+        document_id=part.document_id,
+        document_version=part.document_version,
+        part_id=part.part_id,
+        published_on=time_of(part.published_at).date().isoformat(),
+        section=part.section,
+        label=f"{ticker} · {part.section}",
+        url=part.url,
+    )
+
+
 def public_match(verified: VisibleMatch) -> BriefingMatch:
     # The whole set has been verified. Use the selected pair without exposing paragraph text.
     result, article, filing = verified.result, verified.article, verified.primary
@@ -54,15 +66,7 @@ def public_match(verified: VisibleMatch) -> BriefingMatch:
                 label=f"{article.publisher} · {article.title}",
                 url=article.url,
             ),
-            FilingEvidence(
-                document_id=filing.document_id,
-                document_version=filing.document_version,
-                part_id=filing.part_id,
-                published_on=time_of(filing.published_at).date().isoformat(),
-                section=filing.section,
-                label=f"{verified.ticker} · {filing.section}",
-                url=filing.url,
-            ),
+            filing_evidence(verified.ticker, filing),
         ),
     )
 

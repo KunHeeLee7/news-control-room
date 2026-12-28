@@ -1,22 +1,26 @@
 """HTTP endpoints for news, company briefings and scoped questions."""
 
+import json
 import re
 import sqlite3
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
+from queue import SimpleQueue
 from tempfile import TemporaryDirectory
+from threading import Thread
 from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from .ask import Answerer, AnswerUnavailable, QuestionService, UnknownEvent
 from .briefings import UnsupportedTicker, list_briefings, list_companies
-from .db import Database, InvalidSince
+from .db import Database, InvalidSince, stamp, time_of
 from .schemas import (
     AskRequest,
     Briefings,
@@ -26,6 +30,7 @@ from .schemas import (
     Event,
     EventChanges,
     EventLists,
+    FirmAnswer,
     Health,
     NewsAnswer,
     VersionedEvent,
@@ -47,6 +52,8 @@ def create_app(
     *,
     demo: bool = False,
     answerer: Answerer | None = None,
+    retriever=None,
+    general=None,
     filing_probe: Callable[[], bool] | None = None,
 ) -> FastAPI:
     """Open the live database only on startup. The demo uses an isolated snapshot."""
@@ -65,7 +72,7 @@ def create_app(
             server.state.db = db if db is not None else Database()
             yield
 
-    questions = QuestionService(answerer)
+    questions = QuestionService(answerer, retriever, general)
     server = FastAPI(title="미국 경제 뉴스 관제실", lifespan=lifespan)
     server.add_middleware(
         CORSMiddleware,
@@ -76,7 +83,7 @@ def create_app(
 
     @server.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):
-        if request.url.path == "/ask":
+        if request.url.path in ("/ask", "/ask/stream"):
             # FastAPI's default validation detail can echo the entire submitted conversation.
             return JSONResponse(
                 status_code=422, content={"detail": "질문과 사건·기업, 대화 형식을 확인해 주세요."}
@@ -107,7 +114,9 @@ def create_app(
         return result
 
     @server.post("/ask", responses={404: {"model": Error}, 422: {"model": Error}, **errors})
-    def ask(body: AskRequest, request: Request, response: Response) -> CompanyAnswer | NewsAnswer:
+    def ask(
+        body: AskRequest, request: Request, response: Response
+    ) -> CompanyAnswer | FirmAnswer | NewsAnswer:
         response.headers["Cache-Control"] = "no-store"
 
         def reset_history():
@@ -121,6 +130,54 @@ def create_app(
             raise HTTPException(422, detail="지원하지 않는 티커예요.") from exc
         except AnswerUnavailable as exc:
             raise HTTPException(503, detail=str(exc), headers=dict(response.headers)) from exc
+
+    @server.post("/ask/stream", responses={422: {"model": Error}})
+    def ask_stream(body: AskRequest, request: Request) -> StreamingResponse:
+        """The same question, one JSON object per line: the answer so far, then the /ask result.
+
+        The status is already sent when the answer fails, so the last line carries its own.
+        """
+        db = request.app.state.db
+        lines = SimpleQueue()
+
+        def work():
+            reset = False
+
+            def on_reset():
+                nonlocal reset
+                reset = True
+
+            try:
+                result = questions.answer(
+                    db, body, on_reset=on_reset, on_text=lambda text: lines.put({"text": text})
+                )
+                last = {"status": 200, "result": result.model_dump(mode="json")}
+            except UnknownEvent:
+                last = {"status": 404, "detail": NOT_FOUND}
+            except UnsupportedTicker:
+                last = {"status": 422, "detail": "지원하지 않는 티커예요."}
+            except AnswerUnavailable as exc:
+                last = {"status": 503, "detail": str(exc)}
+            except sqlite3.Error:
+                last = {"status": 503, "detail": DB_ERROR}
+            except Exception:  # noqa: BLE001 - The reader waits for a last line.
+                last = {"status": 500, "detail": "요청을 처리하지 못했어요."}
+            lines.put(last | {"history_reset": reset})
+
+        def send():
+            # The answer keeps going if the reader leaves, just as /ask does.
+            Thread(target=work, daemon=True).start()
+            while True:
+                line = lines.get()
+                yield json.dumps(line, ensure_ascii=False) + "\n"
+                if "status" in line:
+                    return
+
+        return StreamingResponse(
+            send(),
+            media_type="application/x-ndjson",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
 
     @server.get("/companies", responses=errors)
     def companies(request: Request, response: Response) -> list[Company]:
@@ -190,15 +247,45 @@ def create_demo_app() -> FastAPI:
 
 def create_rngd_app() -> FastAPI:
     """Opt in explicitly. Configuration failures affect questions only."""
+    from .annual_setup import DIM, MODEL
+    from .budgets import remaining
+    from .passages import Retriever
     from .rngd import RngdClient, RngdSettings
     from .rngd_answer import RngdAnswerer
 
     db = Database()
 
-    def answer(data):
-        return RngdAnswerer(RngdClient(RngdSettings.load(), db=db, purpose="ask"))(data)
+    def client():
+        return RngdClient(RngdSettings.load(), db=db, purpose="ask")
 
-    return create_app(db, answerer=answer)
+    def answer(data):
+        return RngdAnswerer(client())(data)
+
+    def finder():
+        # Search must leave time for the answer inside the browser's limit.
+        cfg = RngdSettings.load()
+        return RngdClient(
+            replace(cfg, timeout=min(cfg.timeout, 15), max_retries=0), db=db, purpose="ask"
+        )
+
+    def room():
+        cfg = RngdSettings.load()
+        start, end = (stamp(at) for at in cfg.window(time_of()))
+        with db.transaction() as c:
+            return remaining(c, cfg.quota_scope, start, end, cfg.daily_limit, "ask")
+
+    retriever = Retriever(
+        embed=lambda text: finder().embed(text),
+        embed_batch=lambda texts: finder().embed_batch(texts),
+        model=MODEL,
+        dimension=DIM,
+        room=room,
+    )
+
+    def general(data):
+        return RngdAnswerer(client()).general(data)
+
+    return create_app(db, answerer=answer, retriever=retriever, general=general)
 
 
 app = create_app()

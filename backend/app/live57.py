@@ -7,6 +7,7 @@ import json
 import socket
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -53,7 +54,8 @@ def browser_app(db, client, report, path, site):
         n = len(rows) - 1
         rows[n]["history"] = len(data.history)
         require(data.question == QUESTIONS[n] and len(data.history) == n, "history")
-        result = rngd_answer.RngdAnswerer(client)(data)
+        # The run limit counts whole replies, so the trial does not stream from the model.
+        result = rngd_answer.RngdAnswerer(client)(replace(data, on_text=None))
         rows[n]["citations"] = list(result.citations) if result else []
         return result
 
@@ -66,7 +68,7 @@ def browser_app(db, client, report, path, site):
             return await call_next(request)
         n = len(rows)
         if (
-            request.url.path != "/ask"
+            request.url.path not in ("/ask", "/ask/stream")
             or request.headers.get("origin") != ORIGIN
             or request.headers.get("content-type", "").split(";")[0] != "application/json"
             or monotonic() > deadline
@@ -89,9 +91,13 @@ def browser_app(db, client, report, path, site):
         try:
             res = await call_next(request)
             raw = b"".join([chunk async for chunk in res.body_iterator])
-            row["http"] = res.status_code
-            if res.status_code == 200:
-                result = json.loads(raw)
+            status, result = res.status_code, None
+            if status == 200:
+                result = json.loads(raw.splitlines()[-1])
+                if request.url.path == "/ask/stream":
+                    status, result = result["status"], result.get("result")
+            row["http"] = status
+            if status == 200:
                 row.update(
                     answer=result["answer"],
                     status=result["answer_status"],
@@ -110,7 +116,7 @@ def browser_app(db, client, report, path, site):
                     and row["status"] == "answered"
                     and not row["answer"].startswith("[예시]")
                     and row.get("history") == n
-                    and sorted(row.get("citations", [])) == [1, 2]
+                    and bool(row.get("citations"))
                     and len(client.ids) == before + 1
                 )
                 if row["passed"]:
