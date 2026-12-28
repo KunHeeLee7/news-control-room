@@ -1,18 +1,22 @@
 """Headless pipeline tests. Outbound calls are confined to mock transports."""
 
+import json
 import subprocess
 import sys
+from contextlib import nullcontext
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
 import test_pipeline
 from fastapi.testclient import TestClient
 from test_pipeline import CFG, JUDGE, LABEL, VECTOR, Stub, T, add, rows
-from test_us_feeds import AT, URLS, item, rss
+from test_us_feeds import AT, URLS, Server, item, rss
 
+from app import db as storage
 from app import news_loop as loop
 from app.main import create_app
 from app.pipeline import card_source
@@ -37,6 +41,19 @@ class NoFeeds:
 
 def metered(db, stub, cap=56, settings=CFG):
     return loop.Meter(settings, db, cap, httpx.MockTransport(stub.send))
+
+
+def wall_clock(monkeypatch, start, **others):
+    """Clocks that move only when the test moves them."""
+    clock = {"wall": start} | others
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock["wall"].astimezone(tz)
+
+    monkeypatch.setattr(storage, "datetime", Clock)
+    return clock
 
 
 def tick(db, m, index=None, now=T, **kw):
@@ -192,6 +209,47 @@ def test_invalid_responses_stop_at_three(db):
     assert len(stub.requests) == 3 and rows(db, "select state,tries from articles") == [("failed", 3)]
 
 
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        (401, "http_401"),
+        (503, "http_503"),
+        (httpx.ConnectError, "connection_error"),
+        (httpx.ReadTimeout, "timeout"),
+    ],
+)
+def test_outage_keeps_the_queue_and_the_allowance(db, failure, code):
+    for name in ("one", "two", "three"):
+        add(db, name)
+    paths = []
+    state = {"failure": failure}
+
+    def send(request):
+        paths.append(request.url.path.rpartition("/")[2])
+        if isinstance(state["failure"], int):
+            return httpx.Response(state["failure"])
+        if state["failure"]:
+            raise state["failure"]("away", request=request)
+        if paths[-1] == "models":
+            return httpx.Response(200, json={"data": [{"id": "gen"}, {"id": "emb"}]})
+        content = json.dumps(dict(LABEL, us_economy=False))
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    m = loop.Meter(CFG, db, None, httpx.MockTransport(send))
+    for minute in range(4):
+        result = loop.cycle(db, NoFeeds(), m, None, ("chip",), jobs=3, now=T + timedelta(minutes=minute))
+        assert result["stop"] == "offline" and result["model"] == {"trouble": code, "answered": None}
+    # One try found the outage. After that only the free model list was requested.
+    assert paths == ["completions", "models", "models", "models"] and len(m.ids) == 1
+    assert rows(db, "select state,tries from articles order by tries") == [("pending", 0)] * 2 + [
+        ("pending", 1)
+    ]
+    state["failure"] = None
+    result = loop.cycle(db, NoFeeds(), m, None, ("chip",), jobs=3, now=T + timedelta(minutes=5))
+    assert result["articles"] == {"excluded": 3} and result["stop"] == "batch"
+    assert result["model"]["trouble"] is None and result["model"]["answered"]
+
+
 def test_priority_and_fifo(db):
     name = rows(db, "select name_en from companies where company_id='chip'")[0][0]
     add(db, "older", when=T - timedelta(hours=2))
@@ -225,13 +283,13 @@ def test_slow_origin_does_not_block_jobs(db):
     assert result["articles"] == {"excluded": 1}
 
 
-def test_service_cycles_do_not_require_open_browser(db, index, monkeypatch, tmp_path):
-    from contextlib import nullcontext
-
+@pytest.mark.parametrize("cap", [56, None])
+def test_service_cycles_do_not_require_open_browser(db, index, monkeypatch, tmp_path, cap):
     stub = Stub()
     stub.replies = [LABEL, CARD, VECTOR, LINKED]
     add(db, "service")
-    m = metered(db, stub)
+    m = metered(db, stub, cap=cap)
+    assert m.snapshot()["run_remaining"] == cap
     calls = []
 
     def sync(*args):
@@ -264,6 +322,17 @@ def test_service_cycles_do_not_require_open_browser(db, index, monkeypatch, tmp_
     assert second["matches"] == {"indirect": 1} and second["calls"] == 0
     output = (tmp_path / "worker.json").read_text()
     assert "test@example.org" not in output and CFG.api_key not in output
+
+
+def test_command_line_ends_with_a_reason(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(loop, "LIVE", tmp_path / "news.sqlite3")
+    assert loop.cli(["--service", "--sync", "--daily"]) == 2
+    assert "Worker stopped prepare_annual_setup_first" in capsys.readouterr().out
+    monkeypatch.setattr(loop, "main", lambda _: (_ for _ in ()).throw(KeyboardInterrupt))
+    assert loop.cli([]) == 0
+    monkeypatch.undo()
+    with pytest.raises(SystemExit):
+        loop.cli(["--live", "--daily"])
 
 
 def test_quota_config_without_dimension(monkeypatch, tmp_path):
@@ -326,3 +395,280 @@ def test_company_context_from_this_revision_only(db, index):
     assert "순수 한글" in str(stub.requests[2])
     prompt = stub.requests[-1]["messages"][-1]["content"]
     assert "official_context" in prompt and sentence in prompt and "US trade" not in prompt
+
+
+def model_server(state, asked):
+    """The free list always answers. A model answers unless its path is in the broken state."""
+
+    def send(request):
+        path = request.url.path.rpartition("/")[2]
+        if path == "models":
+            asked.append(path)
+            return httpx.Response(200, json={"data": [{"id": "gen"}, {"id": "emb"}]})
+        payload = json.loads(request.content)
+        word = payload.get("max_tokens") == 1 or payload.get("input") == "1"
+        asked.append(("word " if word else "article ") + path)
+        if path == state.get("broken"):
+            if isinstance(state["failure"], int):
+                return httpx.Response(state["failure"])
+            raise state["failure"]("away", request=request)
+        if path == "embeddings":
+            return httpx.Response(200, json={"data": [{"embedding": VECTOR}]})
+        content = json.dumps(state["replies"].pop(0) if state["replies"] else JUDGE)
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    return httpx.MockTransport(send)
+
+
+@pytest.mark.parametrize("failure", [503, 429, httpx.ReadTimeout])
+def test_half_back_server_does_not_use_up_the_tries(db, failure):
+    """An hour in which only the list answers once ended 20 of 25 waiting articles as failed."""
+    for n in range(5):
+        add(db, f"release {n}")
+    asked = []
+    state = {"broken": "completions", "failure": failure, "replies": []}
+    m = loop.Meter(CFG, db, None, model_server(state, asked))
+
+    def minute(n):
+        return loop.cycle(db, NoFeeds(), m, None, ("chip",), jobs=5, now=T + timedelta(minutes=n))
+
+    for n in range(60):
+        assert minute(n)["stop"] == "offline"
+    assert asked == ["article completions"] + ["models", "word completions"] * 59
+    assert rows(db, "select state,tries,count(*) from articles group by 1,2") == [
+        ("pending", 0, 4),
+        ("pending", 1, 1),
+    ]
+    # One more word finds the server back, and the same round goes on with the articles.
+    state |= {"broken": None, "replies": ["1"] + [dict(LABEL, us_economy=False)] * 5}
+    assert minute(60)["articles"] == {"excluded": 5}
+
+
+def test_lost_search_model_is_asked_before_the_next_article(db, index):
+    add(db, "one")
+    add(db, "two")
+    asked = []
+    state = {"broken": "embeddings", "failure": 503, "replies": [LABEL, CARD]}
+    m = loop.Meter(CFG, db, None, model_server(state, asked))
+    for n in range(3):
+        result = loop.cycle(db, NoFeeds(), m, index, ("chip",), jobs=2, now=T + timedelta(minutes=n))
+        assert result["stop"] == "offline" and result["articles"] == {"done": 1, "pending": 1}
+    assert asked[-4:] == ["models", "word embeddings"] * 2
+    assert asked.count("article embeddings") == 1
+    state |= {"broken": None, "replies": [dict(LABEL, us_economy=False)]}
+    result = loop.cycle(db, NoFeeds(), m, index, ("chip",), jobs=2, now=T + timedelta(minutes=3))
+    assert result["articles"] == {"done": 1, "excluded": 1}
+
+
+def sec_rounds(db, monkeypatch, tmp_path, answers, sleep=lambda _: None):
+    """Run one round per answer with nothing to read or to analyse. Count the index checks."""
+    repairs, meter = [], metered(db, Stub(), cap=None)
+    model = SimpleNamespace(metadata={"model": CFG.embedding_model})
+    index = SimpleNamespace(db=db, dimension=CFG.dimension, collection=model)
+    monkeypatch.setattr(loop, "available_index", lambda _: nullcontext(index))
+    monkeypatch.setattr(
+        loop, "repair", lambda *a, **kw: repairs.append(1) or {"status": "ready", "attempts": 0}
+    )
+    left = [a for a in answers if a]
+    monkeypatch.setattr(loop, "sync_sec", lambda *_: left.pop(0))
+    report = loop.run(
+        db,
+        meter,
+        ("chip",),
+        rounds=len(answers),
+        jobs=1,
+        interval=60,
+        output=tmp_path / "worker.json",
+        contact="test@example.org",
+        sleep=sleep,
+        feeds_factory=lambda *a, **kw: nullcontext(NoFeeds()),
+    )
+    assert [c["maintenance"].get("sec") for c in report["cycles"]] == answers and not left
+    return len(repairs)
+
+
+def test_sec_is_asked_again_when_the_connection_returns(db, monkeypatch, tmp_path):
+    lost, half = {"AAPL": "ConnectError"}, {"AAPL": "ok", "AMD": "ConnectTimeout"}
+    # Once SEC is reachable, recheck locally in case the retry registered a new filing.
+    assert sec_rounds(db, monkeypatch, tmp_path, [lost, half, {"AAPL": "ok"}, None, None]) == 2
+
+
+def test_hours_asleep_count_toward_the_next_sec_check(db, monkeypatch, tmp_path):
+    """A Mac's steady clock stands still during a sleep. The day in Seoul must not change here."""
+    clock = wall_clock(monkeypatch, datetime(2026, 12, 28, tzinfo=UTC))
+    naps = iter([5, 1, 5, -3])
+    done = {"AAPL": "ok"}
+
+    def sleep(_):
+        clock["wall"] += timedelta(hours=next(naps))
+
+    # Due after five and one hours, not after five more, and at once when the clock was set back.
+    assert sec_rounds(db, monkeypatch, tmp_path, [done, None, done, None, None], sleep) == 2
+
+
+@pytest.mark.parametrize("steady", [False, True])
+def test_a_sleep_is_followed_by_a_full_round(db, monkeypatch, tmp_path, steady):
+    """The wall clock jumps over a sleep. The steady clock may stand still, as it does on a Mac."""
+    clock = wall_clock(monkeypatch, AT, steady=1000.0)
+
+    def sleep(_):
+        clock["wall"] += timedelta(minutes=75)
+        clock["steady"] += 75 * 60 if steady else 0
+
+    monkeypatch.setattr(loop, "time", SimpleNamespace(monotonic=lambda: clock["steady"]))
+    monkeypatch.setattr(loop, "available_index", lambda _: nullcontext(None))
+    add(db, "interrupted")
+    assert db.claim_next()["tries"] == 1
+    server = Server()
+    read = []
+
+    def handle(request):
+        read.append(str(request.url))
+        return server.handle(request)
+
+    stub = Stub()
+    stub.replies = [dict(LABEL, us_economy=False)] * 11
+    report = loop.run(
+        db,
+        metered(db, stub, cap=None),
+        ("chip",),
+        rounds=2,
+        jobs=50,
+        interval=60,
+        output=tmp_path / "worker.json",
+        sleep=lambda s: (sleep(s), setattr(server, "round", 1)),
+        feeds_factory=lambda db, **kw: loop.Collectors(
+            db, transport=httpx.MockTransport(handle), pause=lambda _: None, **kw
+        ),
+    )
+    before, after = report["cycles"]
+    assert before["articles"] == {"excluded": 5, "processing": 1}
+    assert {v["new"] for v in after["sources"].values()} == {1} and len(after["sources"]) == 5
+    assert after["articles"] == {"excluded": 11} and all(read.count(u) == 2 for u in URLS.values())
+    assert rows(db, "select tries,count(*) from articles group by 1") == [(1, 10), (2, 1)]
+
+
+@pytest.mark.parametrize("failure", ["sec_error", "partial", "index", "both"])
+def test_filing_history_and_recovery(db, tmp_path, monkeypatch, failure):
+    """Poll the actual report, including 101 idle cycles and an independent restart."""
+    from app import sec_annual, service_status
+
+    clock = wall_clock(monkeypatch, datetime(2026, 12, 28, tzinfo=UTC))
+    all_ok = dict.fromkeys(sec_annual.COMPANIES, "ok")
+    full = [{"company": key.lower(), "state": "ready"} for key in all_ok]
+    # Two filings for one issuer must not compensate for an absent or broken issuer.
+    partial = full[:-1] + [full[0]]
+    readings = {}
+    output = tmp_path / "worker.json"
+    worker = SimpleNamespace(alive=lambda: True, began=storage.stamp(), started=0, log="", why="")
+    monkeypatch.setattr(service_status, "LIVE", output)
+    monkeypatch.setattr(service_status, "server_part", lambda _: ("정상", ""))
+    index = SimpleNamespace(
+        db=db,
+        dimension=CFG.dimension,
+        collection=SimpleNamespace(metadata={"model": CFG.embedding_model}),
+    )
+    monkeypatch.setattr(loop, "available_index", lambda _: nullcontext(index))
+    attempts = []
+
+    def sync(*args):
+        attempts.append(storage.stamp())
+        if len(attempts) == 1:
+            if failure == "sec_error":
+                raise OSError("offline")
+            if failure in ("partial", "both"):
+                return {"AAPL": "ok"}
+        return all_ok
+
+    def check(*args, **kwargs):
+        rows = partial if failure in ("index", "both") and len(attempts) == 1 else full
+        return {"status": "ready", "attempts": 0, "rows": rows}
+
+    monkeypatch.setattr(loop, "sync_sec", sync)
+    monkeypatch.setattr(loop, "repair", check)
+
+    def sleep(_):
+        n = len(readings) + 1
+        readings[n] = service_status.look(db, worker, 10, "")["공시"]
+        clock["wall"] += timedelta(hours=6) if n == 102 else timedelta(minutes=1)
+
+    report = loop.run(
+        db,
+        metered(db, Stub(), cap=None),
+        ("chip",),
+        rounds=103,
+        jobs=1,
+        interval=60,
+        output=output,
+        contact="test@example.org",
+        sleep=sleep,
+        feeds_factory=lambda *a, **kw: nullcontext(NoFeeds()),
+    )
+    assert len(attempts) == 2 and len(report["cycles"]) == 100
+    assert all(not c["maintenance"] for c in report["cycles"][:-1])
+    for n in (1, 100, 101, 102):
+        assert readings[n] == readings[1]
+        assert readings[n][0] == ("부분" if failure in ("index", "both") else "확인 못 함")
+        if failure in ("index", "both"):
+            assert "9/10" in readings[n][1]
+        if failure in ("partial", "both"):
+            assert "1/10" in readings[n][1]
+    assert report["filing_checks"]["sec"]["at"] == attempts[-1]
+    assert service_status.look(db, worker, 9, "")["공시"][0] == "정상"
+    worker.began = storage.stamp(storage.time_of() + timedelta(seconds=1))
+    assert "공시" not in service_status.look(db, worker, 10, "")
+    sec_annual.record(
+        output, {"start": worker.began, "cycles": [report["cycles"][-1] | {"maintenance": {}}]}
+    )
+    assert service_status.look(db, worker, 10, "")["공시"][0] == "미확인"
+
+
+def test_reopen_rechecks_index_without_hiding_sec_failure(db, tmp_path, monkeypatch):
+    from app import sec_annual, service_status
+
+    clock = wall_clock(monkeypatch, datetime(2026, 12, 28, tzinfo=UTC))
+    output = tmp_path / "worker.json"
+    worker = SimpleNamespace(alive=lambda: True, began=storage.stamp(), started=0, log="", why="")
+    monkeypatch.setattr(service_status, "LIVE", output)
+    monkeypatch.setattr(service_status, "server_part", lambda _: ("정상", ""))
+    index = SimpleNamespace(
+        db=db,
+        dimension=CFG.dimension,
+        collection=SimpleNamespace(metadata={"model": CFG.embedding_model}),
+    )
+    openings = iter([None, index, index])
+    monkeypatch.setattr(loop, "available_index", lambda _: nullcontext(next(openings)))
+    sec_calls = []
+    monkeypatch.setattr(loop, "sync_sec", lambda *_: sec_calls.append(1) or {"AAPL": "http_503"})
+    checks = []
+
+    def local(idx, embed, *, budget):
+        assert idx is index and embed is None and budget == 0
+        checks.append(1)
+        rows = [{"company": k.lower(), "state": "ready"} for k in sec_annual.COMPANIES]
+        return {"status": "ready", "attempts": 0, "rows": rows}
+
+    monkeypatch.setattr(loop, "repair", local)
+    states = []
+
+    def next_round(_):
+        states.append(service_status.look(db, worker, 10, "")["공시"][0])
+        clock["wall"] += timedelta(minutes=1)
+
+    result = loop.run(
+        db,
+        metered(db, Stub(), cap=None),
+        ("chip",),
+        rounds=3,
+        jobs=1,
+        interval=60,
+        output=output,
+        contact="test@example.org",
+        sleep=next_round,
+        feeds_factory=lambda *a, **kw: nullcontext(NoFeeds()),
+    )
+    assert states == ["부분", "확인 못 함"]
+    assert service_status.look(db, worker, 10, "")["공시"][0] == "확인 못 함"
+    last = result["filing_checks"]
+    assert last["sec"]["at"] < last["index"]["at"]
+    assert sec_calls == checks == [1] and not result["requests"]

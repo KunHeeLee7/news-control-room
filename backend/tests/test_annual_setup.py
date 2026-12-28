@@ -125,6 +125,34 @@ def test_collect_and_repeat(tmp_path):
     assert sum(bool(v.get("reused")) for v in again["companies"].values()) == 9
 
 
+def test_interrupted_download_continues(tmp_path):
+    def handler(req):
+        key = next(
+            k
+            for k, v in sec.COMPANIES.items()
+            if f"{v:010d}" in req.url.path or f"/data/{v}/" in req.url.path
+        )
+        if req.url.host == "data.sec.gov":
+            return httpx.Response(200, json=listing(key))
+        return httpx.Response(200, content=html(key))
+
+    waits = iter([None] * 6)
+
+    def pause(_):
+        # Three companies are complete when the fourth listing would be requested.
+        if next(waits, "stop") == "stop":
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        sec.capture(
+            tmp_path, CONTACT, transport=httpx.MockTransport(handler), pause=pause, accept=extract
+        )
+    assert (tmp_path / "progress.json").exists() and not (tmp_path / "manifest.json").exists()
+    again = capture(tmp_path, handler)
+    assert [bool(row["reused"]) for row in again["companies"].values()] == [True] * 3 + [False] * 7
+    assert again["requests"] == 17 and {r["status"] for r in again["companies"].values()} == {"saved"}
+
+
 def sample(folder, db):
     raw = html()
     entry = sec.candidates("AAPL", listing(), AT)[0]
@@ -196,3 +224,137 @@ def test_partial_resume_and_no_future(tmp_path):
         assert report["companies"]["AAPL"]["added"] == 1
     with pytest.raises(ValueError):
         FilingIndex(db, model="stub", dimension=17)
+
+
+def service_capture(folder, handler, anchors):
+    return sec.capture(
+        folder,
+        CONTACT,
+        transport=httpx.MockTransport(handler),
+        pause=lambda _: None,
+        accept=extract,
+        anchors=anchors,
+    )
+
+
+def stored_downloads(folder):
+    rows = {}
+    for key in sec.COMPANIES:
+        raw = html(key)
+        digest = hashlib.sha256(raw).hexdigest()
+        (folder / (digest + ".htm")).write_bytes(raw)
+        rows[key] = dict(
+            sec.candidates(key, listing(key), AT)[0], status="saved", sha256=digest, skipped=[]
+        )
+    for name in ("manifest.json", "progress.json"):
+        sec.record(folder / name, {"companies": rows})
+    return rows
+
+
+@pytest.mark.parametrize("bad", [None, b"{", b'{"companies":[]}', b'{"companies":{"NVDA":null}}'])
+def test_catalog_from_checked_progress_without_network(tmp_path, bad):
+    stored_downloads(tmp_path)
+    path = tmp_path / "manifest.json"
+    if bad is None:
+        path.unlink()
+    else:
+        path.write_bytes(bad)
+    assert sec.source_issues(tmp_path)
+    report = service_capture(tmp_path, lambda _: pytest.fail("network request"), {})
+    assert report["requests"] == 0
+    assert not sec.source_issues(tmp_path)
+
+
+@pytest.mark.parametrize("bad", [None, b"damaged"])
+def test_raw_only_retries_and_preserves_healthy_companies(tmp_path, bad):
+    rows = stored_downloads(tmp_path)
+    old = rows["NVDA"]
+    path = tmp_path / (old["sha256"] + ".htm")
+    if bad is None:
+        path.unlink()
+    else:
+        path.write_bytes(bad)
+    requests = []
+    replies = iter(
+        [
+            httpx.Response(429),
+            httpx.Response(200, content=html("NVDA") + b" "),
+            httpx.Response(200, content=html("NVDA")),
+        ]
+    )
+
+    def reply(req):
+        requests.append(str(req.url))
+        return next(replies)
+
+    for status in ("http_429", "changed_original", "saved"):
+        report = service_capture(tmp_path, reply, {})
+        assert report["requests"] == 1
+        assert report["companies"]["NVDA"]["status"] == status
+        assert report["companies"]["NVDA"]["sha256"] == old["sha256"]
+        assert all(r["status"] == "saved" for k, r in report["companies"].items() if k != "NVDA")
+        if status != "saved":
+            assert set(sec.source_issues(tmp_path)) == {"NVDA"}
+            assert (path.read_bytes() if path.exists() else None) == bad
+    assert requests == [old["url"]] * 3
+    assert not sec.source_issues(tmp_path)
+    assert service_capture(tmp_path, reply, {})["requests"] == 0
+
+
+def test_lost_catalog_pins_existing_accession_even_after_newer_annual(tmp_path):
+    rows = stored_downloads(tmp_path)
+    del rows["NVDA"]
+    for name in ("manifest.json", "progress.json"):
+        sec.record(tmp_path / name, {"companies": rows})
+    earlier = sec.candidates("NVDA", listing("NVDA"), AT)[1]
+    urls = []
+
+    def reply(req):
+        urls.append(str(req.url))
+        if req.url.host == "data.sec.gov":
+            return httpx.Response(200, json=listing("NVDA"))
+        return httpx.Response(200, content=html("NVDA"))
+
+    result = service_capture(tmp_path, reply, {"NVDA": (earlier["url"], earlier["accepted"])})
+    assert result["companies"]["NVDA"]["number"] == earlier["number"]
+    assert len(urls) == 2 and urls[-1] == earlier["url"]
+    missing = service_capture(tmp_path, reply, {"NVDA": ("wrong", earlier["accepted"])})
+    assert missing["companies"]["NVDA"]["status"] == "baseline_unavailable"
+    assert missing["requests"] == 1
+
+
+def test_no_contact_to_unvalidated_manifest_url(tmp_path):
+    rows = stored_downloads(tmp_path)
+    rows["AAPL"]["url"] = "https://example.org/fake.htm"
+    for name in ("manifest.json", "progress.json"):
+        sec.record(tmp_path / name, {"companies": rows})
+    assert sec.source_issues(tmp_path) == {"AAPL": "manifest_missing_or_invalid"}
+
+    def reply(req):
+        assert req.url.host == "data.sec.gov"
+        return httpx.Response(403)
+
+    assert service_capture(tmp_path, reply, {})["requests"] == 1
+
+
+def test_service_repairs_missing_paragraph_without_model(tmp_path, monkeypatch):
+    from app import annual_setup as setup
+
+    db = Database(tmp_path / "news.sqlite3")
+    folder = tmp_path / "annual/sec"
+    folder.mkdir(parents=True)
+    monkeypatch.setattr(setup, "LIVE", db.path)
+    monkeypatch.setattr(setup, "DIM", 16)
+    monkeypatch.setattr(setup, "MODEL", "stub")
+    monkeypatch.setattr(setup, "COMPANIES", {"AAPL": sec.COMPANIES["AAPL"]})
+    monkeypatch.setattr(setup, "live_client", lambda **_: pytest.fail("unexpected model call"))
+    parts, entry, _ = sample(folder, db)
+    sec.record(folder / "manifest.json", {"companies": {"AAPL": dict(entry, status="saved")}})
+    with closing(FilingIndex(db, model="stub", dimension=16)) as index:
+        index.index_version("aapl", parts[0].document_id, 1, embed=Stub().embed)
+    snap = next(tmp_path.glob("news.sqlite3.filings/*.json"))
+    original = snap.read_bytes()
+    snap.unlink()
+    out = setup.setup("index", service=True)
+    assert out["status"] == "ok" and not out["calls"] and snap.read_bytes() == original
+    assert out["companies"]["AAPL"]["added"] == 0

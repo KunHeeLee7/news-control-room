@@ -1,8 +1,10 @@
+import { isBig } from '../lib/figure'
 import { timeAgo } from '../lib/time'
 import ExternalLink from './ExternalLink'
 import MajorBadge from './MajorBadge'
 
 export default function NewsCard({ event, now, top, selected, unread, onOpen }) {
+  const big = isBig(event.key_value)
   const className = ['news', top && 'top', selected && 'cur'].filter(Boolean).join(' ')
   // 박스 어디를 눌러도 상세가 열리지만, 관련 뉴스 링크는 그 기사로만 간다.
   const open = (e) => {
@@ -10,8 +12,8 @@ export default function NewsCard({ event, now, top, selected, unread, onOpen }) 
   }
   return (
     <article className={className} onClick={open}>
-      <div className="hd">
-        <span className="n">{event.key_value}</span>
+      <div className={big ? 'hd' : undefined}>
+        {big && <span className="n">{event.key_value}</span>}
         <div>
           {event.major && <MajorBadge />}
           <h3>
@@ -20,6 +22,7 @@ export default function NewsCard({ event, now, top, selected, unread, onOpen }) 
           <p>{event.summary_ko}</p>
           <span className={unread ? 'sm dot' : 'sm'}>
             {timeAgo(event.published_at, now)} · {event.key_label}
+            {!big && ` · ${event.key_value}`}
             {event.status === '후속' && ' · 이어진 소식'}
           </span>
         </div>

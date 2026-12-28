@@ -15,14 +15,18 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PositiveInt
 
 from .briefings import UnsupportedTicker, public_match
 from .db import Database, release_label, safe_url, stamp
-from .match_store import VisibleMatch, read_verified_match
+from .match_store import VisibleMatch, load_match_input, read_verified_match
 from .matches import Text, plain_korean
+from .quality import enrich
+from .rngd import RngdError
 from .schemas import AskRequest, CompanyAnswer, NewsAnswer, Turn, Update
 
 NO_EVIDENCE = "수집한 자료에서 근거를 찾을 수 없어요."
 NO_FILING = "이 질문에 답할 사건과 기업 공시 근거를 함께 확인하지 못했어요."
 UNAVAILABLE = "지금은 공시를 조회할 수 없어요. 잠시 후 다시 시도해 주세요."
 MODEL_ERROR = "지금은 답변을 생성할 수 없어요. 잠시 후 다시 시도해 주세요."
+ASK_LIMIT = "이 서버의 AI 질문 한도를 다 썼어요. 한도가 초기화된 뒤 다시 시도해 주세요."
+BUSY = "AI 서버에 요청이 많아요. 잠시 후 다시 시도해 주세요."
 POLICY = "매매 추천과 주가 예측은 제공하지 않아요."
 # Only exempt neutral short-sale terms. Check the rest of the sentence as usual.
 SHORT_SALE_TERM = re.compile(
@@ -226,11 +230,17 @@ def _company(db, body):
             (body.event_id, event["revision"], co["company_id"]),
         ).fetchone()
         checked = None
+        text = event["summary_ko"]
         if row and row["state"] == "failed":
             raise AnswerUnavailable(UNAVAILABLE)
         if row and row["state"] == "done" and row["relation"] in ("direct", "indirect"):
             try:
                 checked = read_verified_match(db, c, row)
+                # The summary often leaves the company out. Add the official sentence the judge read.
+                key = body.event_id, event["revision"], co["company_id"]
+                said = enrich(db, load_match_input(db, *key)).official_context
+                if said:
+                    text = f"{text} 원문 발췌: {said}"
             except OSError as exc:
                 raise AnswerUnavailable(UNAVAILABLE) from exc
             except (LookupError, ValueError, OverflowError):
@@ -238,7 +248,7 @@ def _company(db, body):
         return _Company(
             co["ticker"],
             event["revision"],
-            Fact(event["title_ko"], event["summary_ko"]),
+            Fact(event["title_ko"], text),
             checked,
             (co["name_ko"], co["name_en"]),
         )
@@ -257,13 +267,14 @@ class QuestionService:
         payload = json.dumps([scope, question, answer]).encode()
         return hashlib.blake2b(payload, key=self._secret, digest_size=32).digest()
 
-    def _history(self, scope, body):
+    def _history(self, scope, body, on_reset):
+        # A gap can change the meaning of a follow-up. Never stitch unrelated turns together.
         with self._lock:
-            return tuple(
-                turn
-                for turn in body.history
-                if self._key(scope, turn.question, turn.answer) in self._seen
-            )
+            if all(self._key(scope, turn.question, turn.answer) in self._seen for turn in body.history):
+                return tuple(body.history)
+        if on_reset is not None:
+            on_reset()
+        return ()
 
     def _remember(self, scope, body, response):
         with self._lock:
@@ -285,6 +296,12 @@ class QuestionService:
             if draft is None:
                 return None
             result = Draft.model_validate(draft.model_dump() if isinstance(draft, Draft) else draft)
+        except RngdError as exc:
+            if exc.code == "quota_exhausted":
+                raise AnswerUnavailable(ASK_LIMIT) from exc
+            if exc.status == 429:
+                raise AnswerUnavailable(BUSY) from exc
+            raise AnswerUnavailable(MODEL_ERROR) from exc
         except Exception as exc:
             # Only the provider boundary catches arbitrary SDK exceptions. Never expose provider text.
             raise AnswerUnavailable(MODEL_ERROR) from exc
@@ -295,13 +312,13 @@ class QuestionService:
             return None
         return result
 
-    def answer(self, db: Database, body: AskRequest):
+    def answer(self, db: Database, body: AskRequest, *, on_reset: Callable[[], None] | None = None):
         label = "[예시] " if db.demo or self.answerer is demo_answer else ""
         restricted = _restricted(body.question)
         if body.ticker:
-            return self._answer_company(db, body, label, restricted)
+            return self._answer_company(db, body, label, restricted, on_reset)
 
-        history = self._history(("global",), body) if not body.event_id else ()
+        history = self._history(("global",), body, on_reset) if not body.event_id else ()
         rows = _news(db, body, history)
 
         def empty(message):
@@ -310,7 +327,9 @@ class QuestionService:
         if restricted or not rows:
             return empty(POLICY if restricted else NO_EVIDENCE)
         scope = ("event", body.event_id, rows[0].revision) if body.event_id else ("global",)
-        data = AnswerInput(body.question, self._history(scope, body), None, tuple(r.fact for r in rows))
+        if body.event_id:
+            history = self._history(scope, body, on_reset)
+        data = AnswerInput(body.question, history, None, tuple(r.fact for r in rows))
         result = self._generate(db, data)
         if not result or _news(db, body, history) != rows:
             return empty(NO_EVIDENCE)
@@ -322,7 +341,7 @@ class QuestionService:
         )
         return self._remember(scope, body, response)
 
-    def _answer_company(self, db, body, label, restricted):
+    def _answer_company(self, db, body, label, restricted, on_reset):
         record = _company(db, body)
 
         def empty(current, message=NO_FILING):
@@ -350,7 +369,7 @@ class QuestionService:
         )
         data = AnswerInput(
             body.question,
-            self._history(scope, body),
+            self._history(scope, body, on_reset),
             record.ticker,
             (record.event, Fact(part.section, part.text)),
             checked.result.reason_ko,

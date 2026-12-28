@@ -40,6 +40,18 @@ class RngdError(Exception):
         self.status = status
         super().__init__(code if status is None else f"{code} (HTTP {status})")
 
+    @property
+    def away(self) -> bool:
+        """서버에 닿지 못했거나 서버가 모두를 거절했다. 보낸 글의 잘못으로 볼 수 없다."""
+        return self.code in ("timeout", "connection_error") or self.status in (
+            401,
+            403,
+            429,
+            502,
+            503,
+            504,
+        )
+
 
 @dataclass(frozen=True)
 class RngdSettings:

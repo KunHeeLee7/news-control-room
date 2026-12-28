@@ -5,10 +5,12 @@ import { classify, toLists } from '../lib/score'
 
 const MINUTE = 60_000
 let known = [] // 지금 시각까지 저장된 소식 전체. 서버의 DB를 대신한다.
+let clock = Date.now() // 시안용 시계가 가리키는 시각
 
 // GET /events : 화면에 보일 소식 { checked_at, fresh, past, major, sources }. 지난 소식은 50개, 주요 소식은 10개까지.
 // 소식마다 place는 'new'(새 소식), 'past'(지난 소식), 'hidden'(저장만 함). major는 주요 표시
 export async function getEvents(now) {
+  clock = now
   known = MOCK_EVENTS.filter((e) => Date.parse(e.published_at) <= now).map((e) => classify(e, now))
   return { checked_at: new Date(now).toISOString(), ...toLists(known), sources: [] }
 }
@@ -37,7 +39,7 @@ export async function getCompanies() {
 // 소식마다 고른 기업별 matches가 붙는다: 직접·간접, 이유, 아직 모르는 점, 근거 두 개(발표와 공시)
 export async function getBriefings(tickers) {
   const items = MOCK_BRIEFINGS.map((b) => ({ ...b, matches: b.matches.filter((m) => tickers.includes(m.ticker)) }))
-  return { checked_at: new Date().toISOString(), analysis_status: 'ready', items: items.filter((b) => b.matches.length) }
+  return { checked_at: new Date(clock).toISOString(), analysis_status: 'ready', items: items.filter((b) => b.matches.length) }
 }
 
 const TRADING = /주가|살까|팔까|매수|매도/

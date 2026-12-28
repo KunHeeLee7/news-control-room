@@ -92,7 +92,12 @@ def raise_error(exc):
 
 
 def hashes(paths):
-    return {name: digest(p) for name, p in paths.items()}
+    result = {name: digest(p) for name, p in paths.items()}
+    # Prior filings can outlive the active manifest. Do not bless altered originals.
+    for name, checksum in result.items():
+        if name.startswith(SEC + "/") and name.endswith(".htm"):
+            require(Path(name).stem == checksum, "SEC raw file changed")
+    return result
 
 
 def copy_assets(paths, target):
@@ -186,13 +191,42 @@ def destination(target):
     require(os.name != "nt" or str(target.resolve()).isascii(), "Use an ASCII staging path on Windows")
 
 
+def needs_full_backup(home, conn, version):
+    """Check both the catalog and files. Either may be missing from a damaged service."""
+    if version >= 2 and conn.execute("SELECT 1 FROM company_documents LIMIT 1").fetchone():
+        return True
+    # Include both possible Windows locations. Only absence permits the SQLite-only path.
+    paths = [
+        home / FILES,
+        plain(home / "annual") / "sec",
+        home / INDEX,
+        default_folder(home / DB).with_suffix(".knowledge.chroma"),
+        home / (DB + ".corrections"),
+        home / (DB + ".quarantine"),
+    ]
+    for path in paths:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        return True
+    return False
+
+
 def backup(home, target):
+    destination(target)
+    with exclusive(plain(home.resolve(strict=True) / DB)):
+        return backup_locked(home, target)
+
+
+def backup_locked(home, target):
+    """Caller holds the worker lock, including any subsequent upgrade."""
     destination(target)
     home = home.resolve(strict=True)
     path = plain(home / DB)
     require(path.is_file(), "Missing database")
     check_usage(path)
-    with exclusive(path), Database(path).transaction(True), TemporaryDirectory(dir=target.parent) as tmp:
+    with Database(path).transaction(True), TemporaryDirectory(dir=target.parent) as tmp:
         staged = Path(tmp) / "snapshot"
         staged.mkdir()
         src = inventory(home, live=True)

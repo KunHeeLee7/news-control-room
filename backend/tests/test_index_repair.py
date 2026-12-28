@@ -192,3 +192,46 @@ def test_malformed_checksum_file_cannot_force_reembedding(ready):
         result = repair(idx, fail, budget=200)
         assert result["rows"][0]["state"] == "source_or_receipt_error"
         assert result["attempts"] == 0
+
+
+@pytest.mark.parametrize("loss", ["recoverable", "both", "damaged", "changed_vector", "partial"])
+def test_service_never_certifies_unchecked_vector(tmp_path, loss):
+    db = storage.Database(tmp_path / "news.sqlite3")
+    parts, _, _ = sample(tmp_path, db)
+    with open_index(db) as idx:
+        idx.index_version("aapl", parts[0].document_id, 1, embed=Stub().embed)
+        key = _id(parts[0])
+        path = idx._receipt(parts[0])
+        spare = idx._spare(path)
+        previous = path.read_bytes()
+        if loss == "partial":
+            spare.unlink()
+            assert repair(idx, fail, budget=0)["status"] == "ready"
+            assert spare.exists()
+        path.unlink()
+        if loss == "damaged":
+            data = json.loads(spare.read_bytes())
+            data["sums"][key] = "0" * 64
+            spare.write_text(json.dumps(data))
+        elif loss == "both":
+            spare.unlink()
+        if loss in ("changed_vector", "both", "damaged"):
+            idx.collection.update(ids=[key], embeddings=[[1.0] + [0.0] * 15])
+        plan = repair(idx, None, budget=0)
+        assert plan["status"] == "incomplete" and not path.exists()
+        requests = []
+
+        def send(texts):
+            requests.extend(texts)
+            return Stub().embed_batch(texts)
+
+        result = repair(idx, send, budget=5)
+        if loss in ("both", "damaged"):
+            assert result["status"] == "incomplete" and not requests and not path.exists()
+            assert result["rows"][0]["issue"] == "checksums"
+            with pytest.raises(IndexUnavailable):
+                idx.search([1.0] * 16, company_id="aapl", event_at=parts[0].published_at)
+            return
+        assert result["status"] == "ready" and json.loads(path.read_bytes()) == json.loads(previous)
+        assert requests == ([parts[0].text] if loss == "changed_vector" else [])
+        assert repair(idx, fail, budget=0)["status"] == "ready"

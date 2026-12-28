@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { evidenceKey } from './watchlist.js'
-import { checkAnswer, companyKey, historyOf } from './talk.js'
+import { askQuestion } from '../api/http.js'
+import { askFailure, checkAnswer, companyKey, finishTalk, historyOf, unanswered } from './talk.js'
 
 const evidence = [
   { kind: 'event', article_id: 1, url: 'https://example.org/event' },
@@ -26,6 +27,18 @@ test('출처가 있는 최근 문답 3개만 오래된 순으로 보낸다', () 
     { question: '4', answer: 'd' },
   ])
   assert.deepEqual(historyOf([]), [])
+})
+
+test('소식이 바뀌면 답을 받지 못한 질문만 남기고 저절로 다시 묻지 않는다', () => {
+  const left = unanswered([
+    { id: 1, question: '답을 받음', answer: 'a', evidence },
+    { id: 2, question: '보류', answer: '근거가 없어요', answer_status: 'insufficient_evidence', evidence: [] },
+    { id: 3, question: '버려진 답', stale: true, error: '그사이 소식이 바뀌었어요' },
+    { id: 4, question: '기다리는 중', waiting: true },
+  ])
+  assert.deepEqual(left.map((m) => [m.id, m.question]), [[3, '버려진 답'], [4, '기다리는 중']])
+  assert.ok(left.every((m) => m.error && !m.waiting && !m.stale)) // '다시 시도'를 눌러야 묻는다
+  assert.deepEqual(historyOf(left), [])
 })
 
 test('물어본 소식, 버전, 기업의 답만 받는다', () => {
@@ -73,4 +86,78 @@ test('누락된 식별자, 위험한 링크, 근거가 셋인 응답은 이력�
     assert.ok(result.error && !result.answer)
     assert.deepEqual(historyOf([result]), [])
   }
+})
+
+test('질문 실패는 검증된 안내만 보여 주며 429나 일반 503을 한도 소진으로 표시하지 않는다', () => {
+  const cases = [
+    [{ status: 503, detail: '이 서버의 AI 질문 한도를 다 썼어요. 한도가 초기화된 뒤 다시 시도해 주세요.' }, /질문 한도/],
+    [{ status: 503, detail: 'AI 서버에 요청이 많아요. 잠시 후 다시 시도해 주세요.' }, /요청이 많아/],
+    [{ status: 503, detail: '지금은 공시를 조회할 수 없어요. 잠시 후 다시 시도해 주세요.' }, /공시/],
+    [{ status: 503, detail: 'private-token quota_exhausted' }, /잠시 후/],
+    [{ status: 429 }, /요청이 많아/],
+    [{ status: 404 }, /소식/],
+    [{ status: 422, detail: ['private-token'] }, /질문/],
+    [{ name: 'TimeoutError' }, /오래/],
+    [new TypeError('private-token'), /연결/],
+    [new SyntaxError('private-token'), /답변/],
+  ]
+  for (const [failure, expected] of cases) {
+    const result = askFailure(failure)
+    assert.match(result.error, expected)
+    assert.equal(result.needsChange, [404, 422].includes(failure.status))
+    assert.doesNotMatch(result.error, /private-token|quota_exhausted/)
+    if (expected !== cases[0][1]) assert.doesNotMatch(result.error, /한도/)
+    assert.deepEqual(historyOf([result]), [])
+  }
+})
+
+test('서버가 앞 문답을 확인하지 못하면 이전 답은 읽기만 가능하고 현재 성공 문답부터 이어 간다', () => {
+  const prior = { id: 1, question: '이전', answer: '이전 답', evidence }
+  const pending = { id: 2, question: '현재', waiting: true }
+  const talk = [prior, pending]
+  const next = finishTalk(talk, 2, { ...reply, historyReset: true })
+  assert.equal(next[0].answer, prior.answer)
+  assert.equal(next[1].historyReset, true)
+  assert.deepEqual(historyOf(next), [{ question: '현재', answer: '답' }])
+  assert.equal(talk[0].archived, undefined)
+  for (const result of [
+    askFailure({ status: 503, historyReset: true }),
+    { historyReset: true, answer_status: 'insufficient_evidence', evidence: [], answer: '보류' },
+  ]) {
+    const stopped = finishTalk(talk, 2, result)
+    assert.deepEqual(historyOf(stopped), [])
+    assert.equal(stopped[1].waiting, false)
+    assert.equal(stopped[1].question, '현재')
+    assert.equal(stopped[1].historyReset, true)
+  }
+  assert.deepEqual(historyOf(finishTalk(talk, 2, askFailure({ status: 503 }))), [{ question: '이전', answer: '이전 답' }])
+})
+
+test('이전 기업이나 바뀐 판에 늦게 도착한 초기화 통지는 현재 대화를 건드리지 않는다', () => {
+  const talk = [{ id: 3, question: '새 기업', answer: '새 답', evidence }]
+  assert.equal(finishTalk(talk, 2, { historyReset: true }), talk)
+  const moved = unanswered([{ id: 2, question: '이전', waiting: true }])
+  assert.equal(finishTalk(moved, 2, { historyReset: true }), moved)
+})
+
+test('기존 서버와 새 서버의 실제 HTTP 응답 형식을 읽고 실패한 질문을 자동으로 재전송하지 않는다', async (t) => {
+  const body = { question: '지금', history: [{ question: '전', answer: '답' }] }
+  const queue = [
+    Response.json(reply),
+    Response.json(reply, { headers: { 'X-Chat-History': 'reset' } }),
+    Response.json({ detail: 'private-token' }, { status: 503, headers: { 'X-Chat-History': 'reset' } }),
+    Response.json(reply, { headers: { 'X-Chat-History': 'reset' } }),
+  ]
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url, '/ask')
+    assert.equal(init.method, 'POST')
+    return queue.shift()
+  })
+  assert.deepEqual(await askQuestion(body), reply)
+  assert.equal((await askQuestion(body)).historyReset, true)
+  const failed = await askQuestion(body).catch(askFailure)
+  assert.equal(failed.historyReset, true)
+  assert.doesNotMatch(failed.error, /private-token|한도/)
+  assert.equal(fetch.mock.callCount(), 3)
+  assert.deepEqual(await askQuestion({ ...body, history: [] }), reply)
 })

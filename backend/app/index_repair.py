@@ -13,7 +13,7 @@ from .rngd import RngdError
 from .sec_annual import HOME, Problem, record
 
 
-def inspect(index):
+def inspect(index, *, maintain=False):
     with index.db.transaction() as c:
         docs = c.execute(
             "SELECT company_id,doc_id,document_version FROM company_documents "
@@ -25,9 +25,17 @@ def inspect(index):
         rows.append(row)
         try:
             parts = load_version(index.db, version, company_id=company, document_id=doc)
-            _, errors = index.inspect_parts(parts)
+        except (ValueError, LookupError, TypeError, OSError):
+            row.update(state="source_or_receipt_error", issue="paragraphs")
+            continue
+        try:
+            if maintain and index.recover_receipt(parts):
+                row["receipt_restored"] = True
+            verified, errors = index.inspect_parts(parts)
+            if maintain and not errors:
+                index.preserve_receipt(parts, verified)
         except (ValueError, LookupError, TypeError, OSError, IndexUnavailable):
-            row["state"] = "source_or_receipt_error"
+            row.update(state="source_or_receipt_error", issue="checksums")
             continue
         row.update(
             total=len(parts),
@@ -43,7 +51,7 @@ def repair(index, embed_batch, *, budget, output=None):
     """A None embedder means plan only. A successful upsert is the durable checkpoint."""
     if type(budget) is not int or budget < 0:
         raise ValueError("Invalid budget")
-    rows = inspect(index)
+    rows = inspect(index, maintain=embed_batch is not None)
     report = {
         "utc": stamp(),
         "rows": rows,

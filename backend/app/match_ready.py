@@ -110,7 +110,10 @@ def run_pending(worker, keys, *, only_one=False):
     states = {}
     db = worker.db
     selected = None
+    blocked = away = False
     for key in keys:
+        if blocked or away:
+            break
         company = key[2]
         if selected and selected != key[:2]:
             continue
@@ -124,14 +127,13 @@ def run_pending(worker, keys, *, only_one=False):
             event = enrich(db, plan.event) if worker.match_version == SERVICE_VERSION else plan.event
             index_lost = False
 
-            blocked = False
-
             def request(send, text):
-                nonlocal blocked
+                nonlocal blocked, away
                 try:
                     return send(text)
                 except RngdError as exc:
                     blocked = exc.code in ("quota_exhausted", "run_budget")
+                    away = exc.away
                     raise
 
             def lookup(*, company_id, event_at, snapshot=event):
@@ -178,11 +180,8 @@ def run_pending(worker, keys, *, only_one=False):
                 prompt_version=worker.match_version,
             )
             if blocked:
-                # No model verdict was obtained. Keep the remaining durable queue for the next window.
-                for eid, rev, cid in keys:
-                    if (eid, rev) == selected and cid not in states:
-                        states[cid] = "pending"
-                break
+                # No model verdict was obtained. Keep it in the durable queue for the next window.
+                continue
             if result.state in ("held", "failed"):
                 worker.diagnostics.append(
                     {
@@ -204,4 +203,9 @@ def run_pending(worker, keys, *, only_one=False):
                     continue
                 _write_match(db, c, result, replace_id=plan.match_id)
                 states[company] = result.state
+    if blocked or away:
+        # The failed request was answered for above. Nothing was asked about the others, so they wait.
+        for eid, rev, cid in keys:
+            if (eid, rev) == selected and cid not in states:
+                states[cid] = "pending"
     return selected, states

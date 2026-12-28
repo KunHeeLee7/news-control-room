@@ -124,3 +124,71 @@ def test_only_instruction_echo_before_known_dates_is_removed(tmp_path):
     )
     assert result.answer == reply.replace("한국어 ", "", 2)
     assert result.citations == (1, 2)
+
+
+def test_ask_budget_is_separate_and_new_window_needs_manual_request(tmp_path, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from app import db as storage
+
+    db = make_db(tmp_path)
+
+    class Clock(datetime):
+        now_at = datetime(2026, 12, 28, 14, 59, 59, tzinfo=UTC)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.now_at.astimezone(tz)
+
+    monkeypatch.setattr(storage, "datetime", Clock)
+    cfg = RngdSettings("https://rngd.test/v1", "private-test-key", "gemma", "emb", 3, 5, daily_limit=10)
+    sent = []
+
+    def respond(request):
+        sent.append(request.url.path)
+        return httpx.Response(200, json={"choices": [{"message": {"content": VALID}}]})
+
+    transport = httpx.MockTransport(respond)
+    auto = RngdClient(cfg, db=db, transport=transport, purpose="auto")
+    for _ in range(6):
+        auto._reserve("generate", "gemma", 0)
+    with pytest.raises(RngdError, match="quota_exhausted"):
+        auto.generate("test")
+    # Use the production factory, including its purpose and persistent ledger.
+    monkeypatch.setattr(main, "Database", lambda: db)
+    monkeypatch.setattr(RngdSettings, "load", lambda: cfg)
+    monkeypatch.setattr(
+        "app.rngd.RngdClient", lambda cfg, **kw: RngdClient(cfg, transport=transport, **kw)
+    )
+    body = {"event_id": "rule", "question": "무슨 발표야?"}
+    with TestClient(main.create_rngd_app()) as client:
+        assert client.post("/ask", json=body).status_code == 200
+    with TestClient(main.create_rngd_app()) as client:
+        result = client.post("/ask", json=body)
+        assert result.status_code == 503
+        assert result.json() == {
+            "detail": "이 서버의 AI 질문 한도를 다 썼어요. 한도가 초기화된 뒤 다시 시도해 주세요."
+        }
+        assert "x-chat-history" not in result.headers
+        assert len(sent) == 1
+        Clock.now_at += timedelta(seconds=1)
+        assert client.get("/events").status_code == 200 and len(sent) == 1
+        assert client.post("/ask", json=body).status_code == 200 and len(sent) == 2
+    with db.transaction() as c:
+        assert c.execute("SELECT count(*) FROM model_calls WHERE task='ask:generate'").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("code", [401, 403, 429, 503])
+def test_remote_rejection_is_not_local_quota(tmp_path, code):
+    db = make_db(tmp_path)
+
+    def respond(request):
+        return httpx.Response(
+            code, headers={"Retry-After": "5"}, text="private-test-key quota_exhausted"
+        )
+
+    with TestClient(main.create_app(db, answerer=model(db, respond))) as client:
+        r = client.post("/ask", json={"event_id": "rule", "question": "무슨 발표야?"})
+        assert r.status_code == 503 and set(r.json()) == {"detail"}
+        assert ("요청이 많아" in r.json()["detail"]) == (code == 429)
+        assert "한도" not in r.text and "quota" not in r.text and "private-test-key" not in r.text

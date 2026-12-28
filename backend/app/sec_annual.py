@@ -12,11 +12,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import httpx
+from dotenv import dotenv_values
 
+from . import rngd
 from .db import LIVE, stamp, time_of
 from .supply_audit import COMPANIES
 
 HOME = LIVE.parent / "check63"
+CONTACT = "SEC_CONTACT_EMAIL"
+EMAIL = r"[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
 NAMES = {
     "AAPL": ("애플", "Apple", ["Apple Inc."]),
     "MSFT": ("마이크로소프트", "Microsoft", ["Microsoft Corporation"]),
@@ -39,6 +43,12 @@ def secret(prompt):
     with warnings.catch_warnings():
         warnings.simplefilter("error", GetPassWarning)
         return getpass(prompt).strip()
+
+
+def saved_contact():
+    """SEC asks automated clients for a contact. The local value goes to SEC only, never to a log."""
+    values = dotenv_values(rngd.ENV_FILE, interpolate=False, encoding="utf-8-sig")
+    return (os.environ.get(CONTACT, values.get(CONTACT)) or "").strip()
 
 
 def save(file, data):
@@ -120,14 +130,68 @@ def download(client, url):
         return bytes(raw)
 
 
-def capture(folder, contact, *, transport=None, pause=time.sleep, accept=None):
-    if not re.fullmatch(r"[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", contact):
+def catalog(path):
+    """Ignore unreadable cache entries. A catalog alone never proves a download is usable."""
+    try:
+        items = json.loads(path.read_bytes())["companies"]
+        return {k: v for k, v in items.items() if isinstance(v, dict)}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {}
+
+
+def valid_entry(key, info, anchor=None):
+    try:
+        return (
+            info["ticker"] == key
+            and info["cik"] == COMPANIES[key]
+            and info["url"] == url_for(key, info["number"], info["name"])
+            and not info["amendment"]
+            and not set(info["amendments"]) - UNCHANGED_ITEMS.get((key, info["number"]), set())
+            and isinstance(info["accepted"], str)
+            and stamp(info["accepted"]) == info["accepted"] <= stamp()
+            and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", info["period"])
+            and time_of(info["period"] + "T00:00:00Z") <= time_of(info["accepted"])
+            and re.fullmatch("[a-f0-9]{64}", info["sha256"]) is not None
+            and (anchor is None or anchor == (info["url"], info["accepted"]))
+        )
+    except (Problem, KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
+def raw_issue(folder, row):
+    try:
+        data = (folder / (row["sha256"] + ".htm")).read_bytes()
+    except FileNotFoundError:
+        return "raw_missing"
+    except OSError:
+        return "raw_unreadable"
+    return None if hashlib.sha256(data).hexdigest() == row["sha256"] else "raw_changed"
+
+
+def source_issues(folder, anchors=None):
+    rows = catalog(folder / "manifest.json")
+    issues = {}
+    for key in COMPANIES:
+        row = rows.get(key, {})
+        if not valid_entry(key, row, (anchors or {}).get(key)):
+            issues[key] = "manifest_missing_or_invalid"
+        elif issue := raw_issue(folder, row):
+            issues[key] = issue
+        elif row.get("status") != "saved":
+            issues[key] = "download_incomplete"
+    return issues
+
+
+def capture(folder, contact, *, transport=None, pause=time.sleep, accept=None, anchors=None):
+    if not re.fullmatch(EMAIL, contact):
         raise Problem("invalid_contact")
     at = time_of()
     cached = {}
-    prior = folder / "manifest.json"
-    if prior.exists():
-        cached = json.loads(prior.read_text(encoding="utf-8"))["companies"]
+    # An interrupted first run leaves only the progress file. Its checked downloads count too.
+    for prior in (folder / "progress.json", folder / "manifest.json"):
+        for key, row in catalog(prior).items():
+            if key in COMPANIES and valid_entry(key, row, (anchors or {}).get(key)):
+                cached[key] = row
     report = {"utc": stamp(at), "requests": 0, "companies": {}}
     stop = False
     with httpx.Client(
@@ -145,10 +209,26 @@ def capture(folder, contact, *, transport=None, pause=time.sleep, accept=None):
         for key, cik in COMPANIES.items():
             entry = {"status": "not_requested", "skipped": []}
             report["companies"][key] = entry
+            old = cached.get(key, {})
+            anchor = (anchors or {}).get(key)
+            # Service restarts keep the registered baseline. New annuals belong to sec_watch.
+            if anchors is not None and old:
+                entry.update(old, skipped=[])
+                if not raw_issue(folder, old):
+                    entry.update(status="saved", reused=True)
+                    continue
+                entry["status"] = "not_requested"
             if not stop:
                 try:
-                    doc = json.loads(fetch(f"https://data.sec.gov/submissions/CIK{cik:010d}.json"))
-                    choices = candidates(key, doc, at)
+                    if anchors is not None and old:
+                        choices = [old]
+                    else:
+                        doc = json.loads(fetch(f"https://data.sec.gov/submissions/CIK{cik:010d}.json"))
+                        choices = candidates(key, doc, at)
+                    if anchor:
+                        choices = [r for r in choices if (r["url"], r["accepted"]) == anchor]
+                        if not choices:
+                            raise Problem("baseline_unavailable")
                     entry["available"] = len(choices)
                     entry["status"] = "no_valid_annual"
                     for row in choices[:3]:
@@ -156,7 +236,6 @@ def capture(folder, contact, *, transport=None, pause=time.sleep, accept=None):
                             entry["skipped"].append([row["number"], "amended_review"])
                             continue
                         try:
-                            old = cached.get(key, {})
                             digest = old.get("sha256", "")
                             raw = None
                             if (
@@ -180,9 +259,13 @@ def capture(folder, contact, *, transport=None, pause=time.sleep, accept=None):
                             entry["skipped"].append([row["number"], str(exc)])
                             continue
                         digest = hashlib.sha256(raw).hexdigest()
+                        if anchors is not None and old and digest != old["sha256"]:
+                            raise Problem("changed_original")
                         if not entry["reused"]:
                             save(folder / (digest + ".htm"), raw)
-                        entry.update(row, status="saved", sha256=digest, size=len(raw))
+                        entry.update(
+                            row, status="saved", sha256=digest, size=len(raw), reused=entry["reused"]
+                        )
                         break
                 except Problem as exc:
                     entry["status"] = str(exc)
@@ -191,6 +274,7 @@ def capture(folder, contact, *, transport=None, pause=time.sleep, accept=None):
                     entry["status"] = type(exc).__name__
             print(key, entry["status"], entry.get("period", ""), entry.get("size", ""), flush=True)
             record(folder / "progress.json", report)
+    record(folder / "progress.json", report)
     record(folder / "manifest.json", report)
     return report
 

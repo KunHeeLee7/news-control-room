@@ -2,14 +2,15 @@
 
 import json
 from datetime import timedelta
+from email.utils import format_datetime
 from threading import Event
 
 import httpx
 import pytest
 
 from app import fed_feed as fed
-from app.db import Database, time_of
-from app.us_feeds import FEEDS, KEYS, Collectors, parse_items, supply
+from app.db import Database, stamp, time_of
+from app.us_feeds import FEEDS, KEYS, WITH_FACTS, Collectors, parse_items, supply
 
 AT = time_of("2026-12-25T14:00:00Z")
 URLS = {"fed": fed.FEED, **{key: v.url for key, v in FEEDS.items()}}
@@ -269,7 +270,7 @@ def test_fact_sheets_are_separate_and_include_bullets():
         parse_items("wh", rss("facts", fragment))
 
 
-@pytest.mark.parametrize("code", ["http_429", "timeout", "invalid_xml"])
+@pytest.mark.parametrize("code", ["http_429", "invalid_xml"])
 def test_facts_opt_in_outage_and_recovery(tmp_path, code):
     db = Database(tmp_path / "extra.sqlite3")
     server = Server()
@@ -288,3 +289,61 @@ def test_facts_opt_in_outage_and_recovery(tmp_path, code):
         assert all(job.result(timeout=10)["new"] == 0 for job in jobs.values())
     verify(db, 5)
     assert supply(db, AT)["facts"]["stored"] == 5
+
+
+def dated(key, i, days, title="News"):
+    return item(key, i, title).replace(
+        "Tue, 22 Dec 2026 09:00:00 EST", format_datetime(AT + timedelta(days=days))
+    )
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ConnectTimeout])
+@pytest.mark.parametrize("rolled", [False, True])
+def test_every_source_catches_up_after_a_long_outage(tmp_path, error, rolled):
+    """Over an hour without a connection. New, late and corrected releases are each kept once."""
+    db = Database(tmp_path / "outage.sqlite3")
+    lists = {key: [dated(key, 1, -3), dated(key, 2, -1)] for key in WITH_FACTS}
+    server = Server()
+    down = []
+
+    def handle(request):
+        if down:
+            down.append(str(request.url))
+            raise error("away", request=request)
+        key = next((k for k, url in URLS.items() if url == str(request.url)), None)
+        return httpx.Response(200, content=rss(key, *lists[key])) if key else server.handle(request)
+
+    def cursors():
+        with db.transaction() as c:
+            return [json.loads(r[0]) for r in c.execute("SELECT cursor_value FROM sources")]
+
+    with Collectors(
+        db, transport=httpx.MockTransport(handle), pause=lambda _: None, include_facts=True
+    ) as pool:
+
+        def poll(minute):
+            jobs = pool.submit(now=AT + timedelta(minutes=minute))
+            return {key: job.result(timeout=10) for key, job in jobs.items()}
+
+        assert all(r["new"] == 2 for r in poll(0).values())
+        before = cursors()
+        down.append("cut")
+        for minute in range(60, 130):
+            assert {r["status"] for r in poll(minute).values()} == {"error"}
+        assert len(down) == 1 + 70 * 5 and cursors() == before
+        down.clear()
+        for key in lists:
+            fresh = [dated(key, 3, -0.5), dated(key, 4, -0.1)]
+            late = [dated(key, 1, -3), dated(key, 2, -1, "Corrected"), dated(key, 5, -2)]
+            lists[key] = fresh if rolled else late + fresh
+        # The next round already reads every source, also the one that is normally read once an hour.
+        back = poll(130)
+        assert {(r["new"], r["corrections"]) for r in back.values()} == {(2, 0) if rolled else (3, 1)}
+        assert {(r["new"], r["corrections"]) for r in poll(191).values()} == {(0, 0)}
+    with db.transaction() as c:
+        stored = c.execute("SELECT count(*), count(DISTINCT url) FROM articles").fetchone()
+        assert tuple(stored) == ((20, 20) if rolled else (25, 25))
+        assert c.execute("SELECT count(*) FROM sources WHERE last_error IS NOT NULL").fetchone()[0] == 0
+    # A list that no longer reaches the last release seen leaves a hole. It must be told, not hidden.
+    hole = [stamp(AT + timedelta(days=-1)), stamp(AT + timedelta(days=-0.5))]
+    assert [c.get("gap") for c in cursors()] == [hole if rolled else None] * 5

@@ -11,6 +11,7 @@ from test_briefings import save_result
 
 from app.ask import Draft, demo_answer
 from app.db import Database
+from app.demo_matches import EVENT
 from app.main import create_app, create_demo_app
 from app.match_store import visible_match
 
@@ -96,12 +97,38 @@ def test_missing_and_failed_evidence_do_not_generate(db, state):
             next(db.path.with_name(db.path.name + ".filings").glob("*.json")).unlink()
     with TestClient(create_app(db, answerer=provider)) as client:
         if state in ("failed", "file-error"):
-            assert set(reply(client, code=503)) == {"detail"}
+            assert reply(client, code=503) == {
+                "detail": "지금은 공시를 조회할 수 없어요. 잠시 후 다시 시도해 주세요."
+            }
         else:
             data = reply(client)
             assert data["answer_status"] == "insufficient_evidence" and not data["evidence"]
         provider.assert_not_called()
         assert client.get("/events/rule").status_code == 200
+
+
+@pytest.mark.parametrize(
+    "ticker,name,line,card,passed",
+    [
+        ("CHIP", "Chip Works", "Chip Works pledged 1 billion dollars.", "news-card-v4", True),
+        ("META", "Meta Platforms", "The founding partners include Meta.", "news-card-v4", True),
+        ("CHIP", "Chip Works", "Another company pledged 1 billion dollars.", "news-card-v4", False),
+        ("CHIP", "Chip Works", "Chip Works pledged 1 billion dollars.", "older-card", False),
+    ],
+)
+def test_company_answer_gets_the_official_sentence_the_judge_read(db, ticker, name, line, card, passed):
+    with db.transaction(True) as c:
+        c.execute("UPDATE companies SET ticker=?,name_en=?", (ticker, name))
+        c.execute("UPDATE articles SET body_text=?", (f"Policy.\n{line}\nNobody else acted.",))
+        c.execute("UPDATE event_versions SET prompt_version=?", (card,))
+    save_result(db)
+    provider = Mock(return_value=Draft(answer="확인한 근거입니다.", citations=(1, 2)))
+    with TestClient(create_app(db, answerer=provider)) as client:
+        assert reply(client, BODY | {"ticker": ticker})["answer_status"] == "answered"
+    event, filing = provider.call_args.args[0].facts
+    assert event.title == EVENT.title_ko
+    assert event.text == EVENT.summary_ko + (f" 원문 발췌: {line}" if passed else "")
+    assert filing.text == "Exports chip v1"
 
 
 @pytest.mark.parametrize(
@@ -174,7 +201,9 @@ def test_same_scope_only_last_three_pairs_and_no_raw_history_in_storage(db):
         assert [turn.question for turn in data.history] == [h["question"] for h in history]
         assert data.ticker == "CHIP" and data.facts[1].text == "Exports chip v1"
         for change in ({"ticker": "CARS"}, {"event_id": "other"}, {"ticker": None}):
-            reply(client, BODY | change | {"history": history})
+            changed = client.post("/ask", json=BODY | change | {"history": history})
+            assert changed.status_code == 200 and changed.headers.get("x-chat-history") == "reset"
+            assert SECRET not in changed.text
             assert provider.call_args.args[0].history == ()
         reply(client, BODY | {"history": [history[0] | {"answer": SECRET}]})
         assert provider.call_args.args[0].history == ()
@@ -188,7 +217,9 @@ def test_revision_change_clears_history(db):
         history = [{"question": QUESTION, "answer": reply(client)["answer"]}]
         publish(db, 2, "update")
         save_result(db, ("rule", 2, "chip"))
-        current = reply(client, BODY | {"history": history})
+        updated = client.post("/ask", json=BODY | {"history": history})
+        assert updated.status_code == 200 and updated.headers.get("x-chat-history") == "reset"
+        current = updated.json()
         assert current["revision"] == 2 and current["evidence"][0]["article_id"] == 2
         assert provider.call_args.args[0].history == ()
 
@@ -299,3 +330,76 @@ def test_global_follow_up_never_uses_forged_history():
         assert reply(client, body)["event_ids"] == ["pce"]
         body["history"][0]["answer"] = SECRET
         assert not reply(client, body)["event_ids"]
+
+
+@pytest.mark.parametrize(
+    "target", [BODY, {"event_id": "rule", "question": QUESTION}, {"question": "물가 소식은?"}]
+)
+def test_restart_signal_is_request_local(db, target):
+    save_result(db)
+    company = "ticker" in target
+    provider = Mock(
+        return_value=Draft(answer="자료에서 확인했어요.", citations=(1, 2) if company else (1,))
+    )
+
+    def server():
+        return (
+            create_app(db, answerer=provider)
+            if "event_id" in target
+            else create_app(demo=True, answerer=provider)
+        )
+
+    with TestClient(server()) as client:
+        first = client.post("/ask", json=target)
+        assert first.status_code == 200 and "x-chat-history" not in first.headers
+        turn = {"question": target["question"], "answer": first.json()["answer"]}
+        follow = target | {"history": [turn], "question": "그럼 물가는?"}
+        good = client.post("/ask", json=follow)
+        assert good.status_code == 200 and "x-chat-history" not in good.headers
+        assert len(provider.call_args.args[0].history) == 1
+        mixed = client.post("/ask", json=follow | {"history": [turn, turn | {"answer": SECRET}]})
+        assert (
+            mixed.headers.get("x-chat-history") == "reset" and provider.call_args.args[0].history == ()
+        )
+    with TestClient(server()) as client:
+        restarted = client.post("/ask", json=follow, headers={"Origin": "http://localhost:5173"})
+        assert restarted.status_code == 200 and set(restarted.json()) == set(first.json())
+        assert restarted.headers.get("x-chat-history") == "reset"
+        assert "x-chat-history" in restarted.headers["access-control-expose-headers"].lower()
+        assert provider.call_args.args[0].history == ()
+        next_turn = {"question": follow["question"], "answer": restarted.json()["answer"]}
+        again = client.post("/ask", json=target | {"history": [next_turn]})
+        assert "x-chat-history" not in again.headers and len(provider.call_args.args[0].history) == 1
+        assert "x-chat-history" not in client.post("/ask", json=target).headers
+
+
+def test_reset_and_quota_can_coexist_without_leaks(db):
+    from app.rngd import RngdError
+
+    save_result(db)
+    provider = Mock(side_effect=RngdError("quota_exhausted"))
+    with TestClient(create_app(db, answerer=provider)) as client:
+        old = {"question": QUESTION, "answer": SECRET}
+        r = client.post("/ask", json=BODY | {"history": [old]})
+        assert r.status_code == 503 and "질문 한도" in r.json()["detail"]
+        assert r.headers.get("x-chat-history") == "reset" and SECRET not in r.text
+        assert provider.call_args.args[0].history == ()
+        assert "x-chat-history" not in client.post("/ask", json=BODY).headers
+        provider.side_effect = RuntimeError("quota_exhausted " + SECRET)
+        assert "한도" not in reply(client, code=503)["detail"]
+        assert visible_match(db, *KEY)
+
+
+def test_restart_with_insufficient_evidence_then_new_conversation(db):
+    save_result(db)
+    with TestClient(create_app(db)) as client:
+        prior = {"question": QUESTION, "answer": reply(client)["answer"]}
+    with TestClient(create_app(db)) as client:
+        follow = BODY | {"question": "그럼 확인할 점은?", "history": [prior]}
+        held = client.post("/ask", json=follow)
+        assert held.status_code == 200 and held.headers.get("x-chat-history") == "reset"
+        assert held.json()["answer_status"] == "insufficient_evidence" and not held.json()["evidence"]
+        assert reply(client)["answer_status"] == "answered"
+        resumed = client.post("/ask", json=follow)
+        assert resumed.status_code == 200 and "x-chat-history" not in resumed.headers
+        assert resumed.json()["answer_status"] == "answered"

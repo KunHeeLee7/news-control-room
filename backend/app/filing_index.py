@@ -97,6 +97,45 @@ class FilingIndex:
         ).hexdigest()
         return self.path / "verified" / (name + ".json")
 
+    def _spare(self, receipt):
+        return self.db.path.with_name(self.db.path.name + ".filings") / "checksums" / receipt.name
+
+    def _seal(self, receipt, sums):
+        payload = [receipt.name, self.collection.metadata, sums]
+        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+    def _save_spare(self, receipt, sums):
+        if self.db.path.name == "news.sqlite3":
+            record(self._spare(receipt), {"sums": sums, "digest": self._seal(receipt, sums)})
+
+    def recover_receipt(self, parts):
+        """Restore only an earlier reference, never build a new one from unchecked vectors."""
+        if self.db.path.name != "news.sqlite3":
+            return
+        path = self._receipt(parts[0])
+        spare = self._spare(path)
+        if path.exists() or not spare.is_file():
+            return
+        data = json.loads(spare.read_bytes())
+        sums = data["sums"]
+        if data["digest"] != self._seal(path, sums):
+            raise IndexUnavailable("Damaged backup checksums")
+        record(path, sums)
+        return True
+
+    def preserve_receipt(self, parts, verified):
+        if self.db.path.name != "news.sqlite3":
+            return
+        path = self._receipt(parts[0])
+        sums = {key: self._digest(v) for key, v in verified.items()}
+        try:
+            data = json.loads(self._spare(path).read_bytes())
+            if data == {"sums": sums, "digest": self._seal(path, sums)}:
+                return
+        except (FileNotFoundError, ValueError):
+            pass
+        self._save_spare(path, sums)
+
     def inspect_parts(self, parts):
         """Return verified rows and per-ID failures for one registered version."""
         wanted = {_id(p): p for p in parts}
@@ -113,10 +152,12 @@ class FilingIndex:
             ):
                 raise ValueError
         except FileNotFoundError:
-            saved = None  # Original 6.3 index. Establish a baseline on first verified write.
+            saved = None  # Empty index or legacy trial. Never accept unverified service vectors.
         except (ValueError, OSError) as exc:
             raise IndexUnavailable("Unreadable vector checksums") from exc
         rows = self.collection.get(ids=list(wanted), include=["documents", "metadatas", "embeddings"])
+        if saved is None and rows["ids"] and self.db.path.name == "news.sqlite3":
+            raise IndexUnavailable("No trusted vector checksums")
         valid = {}
         errors = dict.fromkeys(wanted, "missing")
         for key, text, meta, vector in zip(
@@ -194,6 +235,7 @@ class FilingIndex:
                     raise IndexUnavailable("Vector readback mismatch")
                 sums[key] = self._digest(actual[key])
             record(receipt, sums)
+            self._save_spare(receipt, sums)
             if progress:
                 progress(len(sums))
         return len(pending)

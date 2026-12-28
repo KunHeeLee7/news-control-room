@@ -14,7 +14,7 @@ from dotenv import dotenv_values
 
 from .annual_parts import extract, register
 from .db import LIVE, Database, stamp, time_of
-from .filing_index import FilingIndex, _id
+from .filing_index import FilingIndex, IndexUnavailable, _id
 from .rngd import ENV_FILE, RngdClient, RngdError, RngdSettings, project_key
 from .rngd_experiment import DIM, GENERATOR, MODEL, timer
 from .sec_annual import COMPANIES, HOME, Problem, capture, record, secret
@@ -57,7 +57,7 @@ def prepare(db, folder, report):
             business=sum(p.section == "Item 1" for p in parts),
             risk=sum(p.section == "Item 1A" for p in parts),
             count=len(parts),
-            skipped=info["skipped"],
+            skipped=info.get("skipped", []),
             raw_sha256=info["sha256"],
         )
         print(key, "registered", len(parts), flush=True)
@@ -108,7 +108,7 @@ def check_embedding_config():
             raise Problem("unexpected_configuration")
 
 
-def live_client(*, service=False):
+def live_settings():
     check_embedding_config()
     key = project_key()
     # Default only missing model fields. A partial config can still impose a smaller quota.
@@ -124,9 +124,11 @@ def live_client(*, service=False):
     )
     if (config.base_url, config.embedding_model, config.dimension) != (ENDPOINT, MODEL, DIM):
         raise Problem("unexpected_configuration")
-    return RngdClient(
-        replace(config, max_retries=0), db=Database(LIVE), purpose="setup" if service else None
-    )
+    return replace(config, max_retries=0)
+
+
+def live_client(*, service=False):
+    return RngdClient(live_settings(), db=Database(LIVE), purpose="setup" if service else None)
 
 
 def build(index, groups, report, output, client_factory=live_client):
@@ -172,26 +174,60 @@ def build(index, groups, report, output, client_factory=live_client):
         record(output, report)
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    mode = p.add_mutually_exclusive_group(required=True)
-    for flag in ("prepare", "index", "verify", "run"):
-        mode.add_argument("--" + flag, action="store_true")
-    p.add_argument("--service", action="store_true", help="Use service DB instead of separate trial")
-    args = p.parse_args()
-    home = LIVE.parent / "annual" if args.service else HOME
-    if args.run:
-        capture(home / "sec", secret("SEC contact email: "), accept=extract)
-    db = Database(LIVE if args.service else home / "trial.sqlite3")
+def anchors(db):
+    """Keep the original 10-K even if SEC now lists a newer 10-K or amendment."""
+    result = {}
+    with db.transaction() as c:
+        for company, url, accepted in c.execute(
+            "SELECT company_id,url,published_at FROM company_documents "
+            "WHERE document_version=1 ORDER BY published_at,doc_id"
+        ):
+            if company.upper() in COMPANIES:
+                result.setdefault(company.upper(), (url, accepted))
+    return result
+
+
+def recover_catalog(db, contact):
+    return capture(db.path.parent / "annual/sec", contact, accept=extract, anchors=anchors(db))
+
+
+def pending_groups(index, groups, report):
+    """Refresh references before planning. A missing reference cannot authorize new checksums."""
+    pending = {}
+    for key, parts in groups.items():
+        row = report["companies"][key]
+        try:
+            index.recover_receipt(parts)
+            verified, errors = index.inspect_parts(parts)
+            if errors:
+                pending[key] = parts
+            else:
+                index.preserve_receipt(parts, verified)
+                row.update(status="verified", added=0, verified=len(parts))
+        except (ValueError, LookupError, TypeError, OSError, IndexUnavailable):
+            row["status"] = "source_or_receipt_error"
+    return pending
+
+
+def setup(mode, *, service=False, contact=None):
+    """Run one pass. The returned report carries the failure code for the caller to explain."""
+    home = LIVE.parent / "annual" if service else HOME
+    db = Database(LIVE if service else home / "trial.sqlite3")
+    if mode == "run":
+        contact = contact or secret("SEC contact email: ")
+        if service:
+            recover_catalog(db, contact)
+        else:
+            capture(home / "sec", contact, accept=extract)
     report = {
         "utc": stamp(),
-        "scope": "service" if args.service else "trial",
+        "scope": "service" if service else "trial",
         "model": MODEL,
         "dimension": DIM,
         "batch": BATCH,
         "companies": {},
         "calls": [],
-        "mode": next(k for k in ("prepare", "index", "verify", "run") if getattr(args, k)),
+        "mode": mode,
     }
     output = home / ("report-" + time_of().strftime("%Y%m%dT%H%M%S%fZ") + ".json")
     start = monotonic()
@@ -199,16 +235,20 @@ def main():
     try:
         groups = prepare(db, home / "sec", report)
         record(output, report)
-        if not args.prepare:
+        if mode != "prepare":
             with closing(FilingIndex(db, model=MODEL, dimension=DIM)) as index:
-                if args.verify:
+                if mode == "verify":
                     for key, parts in groups.items():
                         verify_one(index, parts, report["companies"][key])
                 else:
-                    factory = (lambda: live_client(service=True)) if args.service else live_client
-                    build(index, groups, report, output, client_factory=factory)
+                    factory = (lambda: live_client(service=True)) if service else live_client
+                    pending = pending_groups(index, groups, report) if service else groups
+                    if pending:
+                        build(index, pending, report, output, client_factory=factory)
                 report["index_rows"] = index.collection.count()
-        if len(groups) == len(COMPANIES):
+        if len(groups) == len(COMPANIES) and all(
+            row["status"] != "source_or_receipt_error" for row in report["companies"].values()
+        ):
             report["status"] = "ok"
     except (Problem, RngdError) as exc:
         report["error"] = str(exc)
@@ -216,7 +256,17 @@ def main():
         report["elapsed_ms"] = round((monotonic() - start) * 1000)
         record(output, report)
         print(output, report["status"], report.get("error", ""), len(report["calls"]), "requests")
-    return int(report["status"] != "ok")
+    return report
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    group = p.add_mutually_exclusive_group(required=True)
+    for flag in ("prepare", "index", "verify", "run"):
+        group.add_argument("--" + flag, dest="mode", action="store_const", const=flag)
+    p.add_argument("--service", action="store_true", help="Use service DB instead of separate trial")
+    args = p.parse_args()
+    return int(setup(args.mode, service=args.service)["status"] != "ok")
 
 
 if __name__ == "__main__":

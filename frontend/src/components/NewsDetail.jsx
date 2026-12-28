@@ -1,4 +1,5 @@
 import { useRef } from 'react'
+import { isBig } from '../lib/figure'
 import { useScrollToNewTalk } from '../lib/hooks'
 import { timeAgo } from '../lib/time'
 import { AskBox, Talk } from './Chat'
@@ -42,6 +43,7 @@ export default function NewsDetail({ event, now, backLabel, talk, onClose, onAsk
   const pane = useRef(null)
   useScrollToNewTalk(pane, talk)
   const ago = timeAgo(event.published_at, now)
+  const big = isBig(event.key_value)
   const example = event.example_question
   const examples = example && !talk.some((m) => m.question === example) ? [example] : []
 
@@ -50,11 +52,13 @@ export default function NewsDetail({ event, now, backLabel, talk, onClose, onAsk
       <div className="in">
         {event.major && <MajorBadge />}
         <p className="sm">
-          {event.key_label} · {ago}
+          {big && `${event.key_label} · `}
+          {ago}
         </p>
-        <div className="big">{event.key_value}</div>
+        {big && <div className="big">{event.key_value}</div>}
         <h1>{event.title_ko}</h1>
         <p>{event.summary_ko}</p>
+        {!big && <Row label={event.key_label} value={event.key_value} />}
 
         <EventText event={event} />
         {event.related.length > 0 && (

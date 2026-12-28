@@ -38,6 +38,7 @@ CURSOR = re.compile(
 )
 BAD_SINCE = "since에 서버가 보낸 checked_at 시각을 그대로 넣어 주세요."
 NOT_FOUND = "해당 소식을 찾을 수 없어요."
+HISTORY_HEADER = "X-Chat-History"
 DB_ERROR = "뉴스를 불러올 수 없어요. 잠시 후 다시 시도해 주세요."
 
 
@@ -70,6 +71,7 @@ def create_app(
         CORSMiddleware,
         allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
         allow_methods=["GET", "POST"],
+        expose_headers=[HISTORY_HEADER],
     )
 
     @server.exception_handler(RequestValidationError)
@@ -107,14 +109,18 @@ def create_app(
     @server.post("/ask", responses={404: {"model": Error}, 422: {"model": Error}, **errors})
     def ask(body: AskRequest, request: Request, response: Response) -> CompanyAnswer | NewsAnswer:
         response.headers["Cache-Control"] = "no-store"
+
+        def reset_history():
+            response.headers[HISTORY_HEADER] = "reset"
+
         try:
-            return questions.answer(request.app.state.db, body)
+            return questions.answer(request.app.state.db, body, on_reset=reset_history)
         except UnknownEvent as exc:
             raise HTTPException(404, detail=NOT_FOUND) from exc
         except UnsupportedTicker as exc:
             raise HTTPException(422, detail="지원하지 않는 티커예요.") from exc
         except AnswerUnavailable as exc:
-            raise HTTPException(503, detail=str(exc)) from exc
+            raise HTTPException(503, detail=str(exc), headers=dict(response.headers)) from exc
 
     @server.get("/companies", responses=errors)
     def companies(request: Request, response: Response) -> list[Company]:
