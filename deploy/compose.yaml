@@ -4,6 +4,8 @@ name: news-control-room
 
 services:
   api:
+    # A server without the source can load this image instead of building it.
+    image: news-control-room-api
     build:
       context: ..
       dockerfile: deploy/Dockerfile
