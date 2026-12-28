@@ -102,7 +102,7 @@ def test_provider_error_not_leaked(tmp_path, code, content):
 def test_only_instruction_echo_before_known_dates_is_removed(tmp_path):
     reply = (
         "한국어 2023년 10월 18일 기준 원문에 따르면 변경됐어요. "
-        "한국어 2023년 2월 24일 공시 당시 내용입니다. "
+        "한국어 2023년 2월 24일 공시에 따르면 위험이 있어요. "
         "한국어 번역입니다. 한국어 2024년 3월 1일 기준 원문은 따로 있어요."
     )
 
@@ -192,3 +192,11 @@ def test_remote_rejection_is_not_local_quota(tmp_path, code):
         assert r.status_code == 503 and set(r.json()) == {"detail"}
         assert ("요청이 많아" in r.json()["detail"]) == (code == 429)
         assert "한도" not in r.text and "quota" not in r.text and "private-test-key" not in r.text
+
+
+def test_citation_numbers_in_the_prose_are_removed():
+    from app.rngd_answer import parse, written
+
+    raw = '{"answer":"10억 달러를 내요 [2]. 함께 참여해요. [1, 2]","citations":[1,2]}'
+    assert parse(raw).answer == "10억 달러를 내요. 함께 참여해요."
+    assert written(raw) == parse(raw).answer

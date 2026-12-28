@@ -86,7 +86,7 @@ function Rooms({ ticker, room }) {
   const counts = new Map()
   for (const [path, list] of Object.entries(talks)) {
     const [, t, id] = path.split('/')
-    if (id) counts.set(t, (counts.get(t) ?? 0) + list.length)
+    if (id || /^[A-Z]/.test(t ?? '')) counts.set(t, (counts.get(t) ?? 0) + list.length)
   }
   const firms = companies.map((c) => c.ticker).filter((t) => picked.includes(t) || t === ticker || counts.has(t))
   const isFirm = (key) => /^[A-Z]/.test(key)

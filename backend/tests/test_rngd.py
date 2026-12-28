@@ -508,7 +508,7 @@ def test_legacy_config_uses_team_defaults(config):
     config.write_text("\n".join(lines), encoding="utf-8")
     cfg = RngdSettings.load()
     assert (cfg.daily_limit, cfg.quota_scope, cfg.reset_utc, cfg.max_retries) == (
-        5000,
+        10000,
         "team",
         "15:00",
         1,

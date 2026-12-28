@@ -13,6 +13,7 @@ from test_launch import CHILD, KEY, MAIL, answers, build, home, until  # noqa: F
 from app import deploy_server as deploy
 from app import launch, news_loop, rngd, sec_annual, service_status
 from app.main import create_app
+from app.schemas import HISTORY
 
 SITE = "https://screen.example.app"
 HOST = "studio.example.ts.net"
@@ -128,8 +129,8 @@ def test_only_the_context_window_limits_questions(client):
 
 def test_longest_accepted_talk_fits_the_window():
     turn = {"question": "가" * 500, "answer": "가" * 1600}
-    talk = {"question": "가" * 500, "history": [turn] * 3}
-    assert len(json.dumps(talk, ensure_ascii=False).encode()) < deploy.CONTEXT_TOKENS / 5
+    talk = {"question": "가" * 500, "history": [turn] * HISTORY}
+    assert len(json.dumps(talk, ensure_ascii=False).encode()) < deploy.CONTEXT_TOKENS / 3
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the server runs on POSIX")

@@ -61,7 +61,7 @@ class RngdSettings:
     embedding_model: str
     dimension: int
     timeout: float
-    daily_limit: int = 5000
+    daily_limit: int = 10000
     quota_scope: str = "team"
     reset_utc: str = "15:00"
     max_retries: int = 1
@@ -88,7 +88,7 @@ class RngdSettings:
         try:
             dim = int(read("RNGD_EMBEDDING_DIM"))
             timeout = float(read("RNGD_TIMEOUT_SECONDS", "30"))
-            limit = int(read("RNGD_DAILY_LIMIT", "5000"))
+            limit = int(read("RNGD_DAILY_LIMIT", "10000"))
             retries = int(read("RNGD_MAX_RETRIES", "1"))
         except ValueError:
             raise RngdError("invalid_number") from None
@@ -138,6 +138,9 @@ class RngdSettings:
         if at < start:
             start -= timedelta(days=1)
         return start, start + timedelta(days=1)
+
+
+MAX_STREAM = 20000  # Characters. A written answer is far shorter.
 
 
 class RngdClient:
@@ -262,6 +265,73 @@ class RngdClient:
 
     def generate(self, prompt: str) -> str:
         return self._run("generate", self.settings.model, prompt, self._generate_once)
+
+    def generate_stream(self, prompt: str, on_text: Callable[[str], None]) -> str:
+        """Report the text so far while it is written, then return all of it. A retry starts over."""
+        return self._run(
+            "generate", self.settings.model, prompt, lambda text: self._stream_once(text, on_text)
+        )
+
+    def _stream_once(self, prompt: str, on_text: Callable[[str], None]) -> str:
+        cfg = self.settings
+        payload = {
+            "model": cfg.model,
+            "messages": [{"role": "user", "content": prompt}],
+            "stream": True,
+        }
+        # The client timeout covers one read only, so a slow stream needs its own limit.
+        deadline = monotonic() + cfg.timeout
+        text, done = "", False
+        try:
+            with (
+                httpx.Client(
+                    base_url=cfg.base_url,
+                    headers={"Authorization": f"Bearer {cfg.api_key}"},
+                    timeout=cfg.timeout,
+                    follow_redirects=False,
+                    trust_env=False,
+                    transport=self._transport,
+                ) as client,
+                client.stream("POST", "chat/completions", json=payload) as response,
+            ):
+                if not response.is_success:
+                    code = "retry_deferred" if "retry-after" in response.headers else "http_error"
+                    raise RngdError(code, response.status_code)
+                for line in response.iter_lines():
+                    if monotonic() > deadline:
+                        raise RngdError("timeout")
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        done = True
+                        break
+                    try:
+                        event = json.loads(data)
+                        if "error" in event:  # Reported after the 200 was already sent.
+                            code = (event["error"] or {}).get("code")
+                            raise RngdError("http_error", code if code in range(400, 600) else 502)
+                        choices = event["choices"]
+                        piece = choices[0]["delta"].get("content") if choices else None
+                    except (ValueError, RecursionError, KeyError, IndexError, TypeError, AttributeError):
+                        raise RngdError("invalid_generation") from None
+                    if not piece:
+                        continue
+                    if not isinstance(piece, str):
+                        raise RngdError("invalid_generation")
+                    text += piece
+                    if cfg.api_key in text or len(text) > MAX_STREAM:
+                        raise RngdError("invalid_generation")
+                    on_text(text)
+        except httpx.TimeoutException:
+            raise RngdError("timeout") from None
+        except httpx.RequestError:
+            raise RngdError("connection_error") from None
+        if not done:
+            raise RngdError("connection_error")
+        if not text.strip():
+            raise RngdError("invalid_generation")
+        return text
 
     def generate_match(self, prompt: str) -> str:
         """Return the untouched JSON response for strict duplicate-key and schema checks."""

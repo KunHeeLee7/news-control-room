@@ -37,7 +37,7 @@ def reply(client, body=BODY, code=200):
 def test_existing_demo_general_and_detail():
     with TestClient(create_demo_app()) as client:
         global_answer = reply(client, {"event_id": None, "question": "물가와 성장률 소식은?"})
-        assert set(global_answer) == {"answer", "source", "event_ids"}
+        assert set(global_answer) == {"answer", "source", "event_ids", "basis"}
         assert set(global_answer["event_ids"]) == {"pce", "gdp"}
         assert global_answer["source"] is None and global_answer["answer"].startswith("[예시]")
         event = reply(client, {"question": "물가 발표 근거는?", "event_id": "pce"})
@@ -56,7 +56,17 @@ def test_answer_only_from_checked_evidence_and_abstain_without_rewriting_card(db
     with TestClient(create_app(db)) as client:
         before = client.get("/briefings?tickers=CHIP").json()["items"]
         first = reply(client, BODY | {"ticker": " chip "})
-        assert set(first) == {"event_id", "revision", "ticker", "answer_status", "answer", "evidence"}
+        assert set(first) == {
+            "event_id",
+            "revision",
+            "ticker",
+            "answer_status",
+            "answer",
+            "evidence",
+            "used_sources",
+            "extra_evidence",
+            "basis",
+        }
         assert first["answer_status"] == "answered" and first["ticker"] == "CHIP"
         assert first["revision"] == 1 and first["event_id"] == "rule"
         assert first["evidence"] == before[0]["matches"][0]["evidence"]
@@ -141,13 +151,12 @@ def test_company_answer_gets_the_official_sentence_the_judge_read(db, ticker, na
         {"question": "가" * 501},
         {"question": 1},
         {"history": None},
-        {"history": [{"question": "왜?", "answer": SECRET}] * 4},
+        {"history": [{"question": "왜?", "answer": SECRET}] * 7},
         {"history": [{"question": "왜?", "answer": SECRET, "ticker": "CARS"}]},
         {"history": [{"question": "질문", "answer": "  "}]},
         {"ticker": "UNKNOWN"},
         {"ticker": "CHIP,CARS"},
         {"ticker": ""},
-        {"event_id": None},
         {"event_id": " "},
         {"revision": 1},
         {"answer_status": "answered"},
@@ -256,7 +265,22 @@ def test_update_during_generation_drops_late_answer(db, change):
         assert "이전 판정" not in data["answer"]
 
 
-@pytest.mark.parametrize("numbers", [(1,), (2,), (), (1, 1), (1, 3)])
+@pytest.mark.parametrize(
+    ("numbers", "used"),
+    [((1,), ["event"]), ((2,), ["filing"]), ((2, 1), ["event", "filing"])],
+)
+def test_company_answer_may_use_one_source(db, numbers, used):
+    save_result(db)
+    with TestClient(
+        create_app(db, answerer=lambda data: Draft(answer="확인한 근거입니다.", citations=numbers))
+    ) as client:
+        data = reply(client)
+        assert data["answer_status"] == "answered" and data["used_sources"] == used
+        # The verified pair stays complete, so the screen can compare it with the card.
+        assert len(data["evidence"]) == 2
+
+
+@pytest.mark.parametrize("numbers", [(), (1, 1), (1, 3)])
 def test_reject_missing_or_invented_citations(db, numbers):
     save_result(db)
     with TestClient(
@@ -366,9 +390,11 @@ def test_restart_signal_is_request_local(db, target):
     with TestClient(server()) as client:
         restarted = client.post("/ask", json=follow, headers={"Origin": "http://localhost:5173"})
         assert restarted.status_code == 200 and set(restarted.json()) == set(first.json())
-        assert restarted.headers.get("x-chat-history") == "reset"
         assert "x-chat-history" in restarted.headers["access-control-expose-headers"].lower()
-        assert provider.call_args.args[0].history == ()
+        # The demo starts from a new temporary database, so only it forgets.
+        kept = "event_id" in target
+        assert restarted.headers.get("x-chat-history") == (None if kept else "reset")
+        assert len(provider.call_args.args[0].history) == kept
         next_turn = {"question": follow["question"], "answer": restarted.json()["answer"]}
         again = client.post("/ask", json=target | {"history": [next_turn]})
         assert "x-chat-history" not in again.headers and len(provider.call_args.args[0].history) == 1
@@ -392,16 +418,12 @@ def test_reset_and_quota_can_coexist_without_leaks(db):
         assert visible_match(db, *KEY)
 
 
-def test_restart_with_insufficient_evidence_then_new_conversation(db):
+def test_restart_continues_the_conversation(db):
     save_result(db)
     with TestClient(create_app(db)) as client:
         prior = {"question": QUESTION, "answer": reply(client)["answer"]}
     with TestClient(create_app(db)) as client:
         follow = BODY | {"question": "그럼 확인할 점은?", "history": [prior]}
-        held = client.post("/ask", json=follow)
-        assert held.status_code == 200 and held.headers.get("x-chat-history") == "reset"
-        assert held.json()["answer_status"] == "insufficient_evidence" and not held.json()["evidence"]
-        assert reply(client)["answer_status"] == "answered"
         resumed = client.post("/ask", json=follow)
         assert resumed.status_code == 200 and "x-chat-history" not in resumed.headers
         assert resumed.json()["answer_status"] == "answered"

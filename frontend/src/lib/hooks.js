@@ -109,22 +109,25 @@ export function useTalks() {
   }, [])
 
   // 다시 물을 때는 실패한 문답(old)을 빼고 맨 아래에 새로 묻는다. 답은 번호로 찾아 물어본 자리에 넣는다.
-  const ask = async (room, about, question, old) => {
+  const ask = async (room, about, question, old, shown) => {
     if (busy.current.has(room)) return
     busy.current.add(room)
-    const { target, scope, key, expected, title } = about
+    const { target, scope, key, expected, title, seen } = about
     const talk = talks[room] ?? []
     const id = Math.max(0, ...talk.map((m) => m.id)) + 1
     // 서버는 같은 것에 대해 나눈 대화만 이어 준다. 다른 대상이 섞이면 이전 대화를 모두 버린다.
-    const history = historyOf(talk.filter((m) => m.scope === scope))
+    const history = historyOf((shown ?? talk).filter((m) => m.scope === scope))
     const item = { id, question, waiting: true, scope, title, ticker: target.ticker }
     setTalks((t) => ({ ...t, [room]: [...(t[room] ?? []).filter((m) => m.id !== old?.id), item] }))
-    const reply = await askQuestion({ event_id: null, ...target, question, history })
+    // 쓰는 중인 답(draft)은 보여주기만 한다. 확인을 마친 답이 오면 바뀐다.
+    const onText = (draft) =>
+      setTalks((t) => ({ ...t, [room]: t[room]?.map((m) => (m.id === id && m.waiting ? { ...m, draft } : m)) }))
+    const reply = await askQuestion({ event_id: null, ...target, question, history }, onText)
       .then((r) => (key ? checkAnswer(r, key, expected) : r))
-      .catch((e) => askFailure(e, target))
+      .catch((e) => askFailure(e))
     busy.current.delete(room)
     // 기업 답에는 물어본 기업이 다시 실려 온다. 질문할 때 적어 둔 값을 지키도록 뒤에 둔다.
-    setTalks((t) => ({ ...t, [room]: finishTalk(t[room], id, { ...reply, id, scope, ticker: target.ticker }) }))
+    setTalks((t) => ({ ...t, [room]: finishTalk(t[room], id, { ...reply, id, scope, ticker: target.ticker, seenAt: seen?.() }) }))
   }
 
   return { talks, ask }

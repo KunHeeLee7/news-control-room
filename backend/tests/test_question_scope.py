@@ -8,7 +8,7 @@ from match_cases import make_db
 from test_ask import BODY, reply
 from test_briefings import save_result
 
-from app.ask import NO_FILING, POLICY, Draft
+from app.ask import NO_ANSWER, POLICY, Draft
 from app.main import create_app
 
 
@@ -39,7 +39,7 @@ def test_unrelated_question_never_repeats_verified_answer(db, question):
         history = [{"question": BODY["question"], "answer": first["answer"]}]
         result = reply(client, BODY | {"question": question, "history": history})
         assert result["answer_status"] == "insufficient_evidence"
-        assert result["evidence"] == [] and result["answer"] == "[예시] " + NO_FILING
+        assert result["evidence"] == [] and result["answer"] == "[예시] " + NO_ANSWER
         assert client.get("/briefings?tickers=CHIP").json()["items"] == card
         follow = {"question": question, "answer": result["answer"]}
         assert not reply(client, BODY | {"question": "그럼 더 확인할 점은?", "history": [follow]})[

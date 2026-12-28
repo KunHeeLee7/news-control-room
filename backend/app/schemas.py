@@ -129,6 +129,9 @@ class _QuestionFields(BaseModel):
     question: str = Field(min_length=1, max_length=500)
 
 
+HISTORY = 6  # Earlier questions and answers sent with a new question.
+
+
 class Turn(_QuestionFields):
     answer: str = Field(min_length=1)
 
@@ -136,19 +139,33 @@ class Turn(_QuestionFields):
 class AskRequest(_QuestionFields):
     event_id: str | None = Field(default=None, min_length=1)
     ticker: str | None = Field(default=None, min_length=1)
-    history: list[Turn] = Field(default_factory=list, max_length=3)
+    history: list[Turn] = Field(default_factory=list, max_length=HISTORY)
 
     @model_validator(mode="after")
     def check_scope(self):
-        if self.ticker is not None and (not self.event_id or not self.ticker.isascii()):
-            raise ValueError("Expected one ticker and event ID")
+        if self.ticker is not None and not self.ticker.isascii():
+            raise ValueError("Expected one ticker")
         return self
 
 
 class NewsAnswer(BaseModel):
     answer: str
     source: Update | None
-    event_ids: list[str] = Field(max_length=3)
+    event_ids: list[str] = Field(max_length=8)
+    # "general" is the model's own knowledge. It has no source and the screen must say so.
+    basis: Literal["sources", "general", "chat", "none"] = "sources"
+
+
+class FirmAnswer(BaseModel):
+    """A question about the company itself, answered from all its verified news and filings."""
+
+    ticker: str
+    answer_status: Literal["answered", "insufficient_evidence"]
+    answer: str
+    # Only what the answer cites. The latest news comes first.
+    event_ids: tuple[str, ...] = ()
+    basis: Literal["sources", "general", "chat", "none"] = "sources"
+    extra_evidence: tuple[FilingEvidence, ...] = ()
 
 
 class CompanyAnswer(BaseModel):
@@ -158,3 +175,8 @@ class CompanyAnswer(BaseModel):
     answer_status: Literal["answered", "insufficient_evidence"]
     answer: str
     evidence: tuple[EventEvidence, FilingEvidence] | tuple[()]
+    # Which of the two verified sources the answer cites. The pair itself stays complete.
+    used_sources: tuple[Literal["event", "filing"], ...] = ("event", "filing")
+    basis: Literal["sources", "general", "chat", "none"] = "sources"
+    # Other filing paragraphs found for this question and cited by the answer.
+    extra_evidence: tuple[FilingEvidence, ...] = ()

@@ -43,12 +43,16 @@ export async function getBriefings(tickers) {
 }
 
 const TRADING = /주가|살까|팔까|매수|매도/
+const WHOLE_QUESTION = '요즘 어떤 일이 있었어?'
 const NO_AI = '아직 AI를 연결하기 전이라 예시 질문에만 답할 수 있어요.'
 
 // POST /ask : { answer, source, event_ids }. event_id가 없으면 화면에 없는 것까지 저장된 뉴스 전체에서 찾는다.
 // ticker가 있으면 기업 질문이다: { event_id, revision, ticker, answer_status, answer, evidence }
 export async function askQuestion({ question, event_id, ticker, history }) {
   if (ticker && !event_id) {
+    const held = (answer) => ({ ticker, answer_status: 'insufficient_evidence', answer, event_ids: [] })
+    if (TRADING.test(question)) return held('매매 추천과 주가 예측은 제공하지 않아요.')
+    if (question !== WHOLE_QUESTION) return held(NO_AI)
     const event_ids = MOCK_BRIEFINGS.filter((b) => b.matches.some((m) => m.ticker === ticker)).map((b) => b.event_id)
     return { answer: event_ids.length ? '이 기업과 관련된 소식을 찾았어요.' : '이 기업의 소식을 아직 찾지 못했어요.', event_ids }
   }

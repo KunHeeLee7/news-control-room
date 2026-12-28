@@ -59,8 +59,12 @@ _IMPACT = re.compile(
 )
 
 
+def impacts(text):
+    return list(_IMPACT.finditer("".join(text.split())))
+
+
 def asserts_impact(text):
-    return bool(_IMPACT.search("".join(text.split())))
+    return bool(impacts(text))
 
 
 def review_issue(event, part, reason, unknown):
