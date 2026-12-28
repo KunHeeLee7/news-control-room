@@ -72,12 +72,20 @@ def test_fixed_requests_and_no_article_followup():
 def test_safely_excludes_malformed_row(field, value):
     page = tick.parse(
         json.dumps(
-            {"stories": [{**ROW, field: value}, ROW, ROW, {**ROW, "title": "conflict"}]}
+            {
+                "stories": [
+                    {**ROW, field: value},
+                    ROW,
+                    ROW,
+                    {**ROW, "title": "conflict"},
+                    {**ROW, "id": "5"},
+                ]
+            }
         ).encode(),
         NOW,
     )
-    assert len(page.stories) == 1 and page.received == 4
-    assert page.rejected == {field if field != "site" else "url": 1, "repeat": 1, "conflict": 1}
+    assert [s.id for s in page.stories] == ["5"] and page.received == 5
+    assert page.rejected == {field if field != "site" else "url": 1, "repeat": 1, "conflict": 2}
 
 
 @pytest.mark.parametrize("status", [401, 403, 429, 503])

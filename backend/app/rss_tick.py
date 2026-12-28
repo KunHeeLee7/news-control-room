@@ -116,6 +116,7 @@ def parse(raw: bytes, at: datetime) -> Page:
     if not isinstance(items, list) or len(items) > BATCH:
         raise InvalidFeed("schema")
     unique = {}
+    disputed = set()
     rejected = Counter()
     at = time_of(at)
     for row in items:
@@ -124,8 +125,15 @@ def parse(raw: bytes, at: datetime) -> Page:
         except InvalidFeed as exc:
             rejected[str(exc)] += 1
             continue
-        if story.id in unique:
-            rejected["repeat" if unique[story.id] == story else "conflict"] += 1
+        if story.id in disputed:
+            rejected["conflict"] += 1
+        elif story.id in unique and unique[story.id] != story:
+            # The first occurrence is equally suspect. Do not let response order decide.
+            disputed.add(story.id)
+            del unique[story.id]
+            rejected["conflict"] += 2
+        elif story.id in unique:
+            rejected["repeat"] += 1
         else:
             unique[story.id] = story
     return Page(
