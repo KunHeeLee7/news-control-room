@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { companyLabel, confirmed, loadPicked, savePicked, withAnd } from './watchlist.js'
+import { confirmed, loadPicked, nameOf, savePicked, withAnd } from './watchlist.js'
 
 test('이름이 겹치는 기업만 티커를 붙여 구분한다', () => {
   const companies = [
@@ -8,10 +8,10 @@ test('이름이 겹치는 기업만 티커를 붙여 구분한다', () => {
     { ticker: 'CHIP', name_ko: '반도체' },
     { ticker: 'NVDA', name_ko: '엔비디아' },
   ]
-  assert.equal(companyLabel(companies, 'CARS'), '반도체 (CARS)')
-  assert.equal(companyLabel(companies, 'CHIP'), '반도체 (CHIP)')
-  assert.equal(companyLabel(companies, 'NVDA'), '엔비디아')
-  assert.equal(companyLabel(companies, 'MSFT'), 'MSFT')
+  assert.equal(nameOf(companies, 'CARS'), '반도체 (CARS)')
+  assert.equal(nameOf(companies, 'CHIP'), '반도체 (CHIP)')
+  assert.equal(nameOf(companies, 'NVDA'), '엔비디아')
+  assert.equal(nameOf(companies, 'MSFT'), 'MSFT')
 })
 
 const setStorage = (storage) =>

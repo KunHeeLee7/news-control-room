@@ -1,6 +1,6 @@
 # 경제 뉴스 관제실 프론트엔드
 
-React와 Vite로 만든 [관심 기업 화면](../docs/prd-관심기업브리핑.md#6-화면과-시연)이다. 전체 뉴스와 맞춤 목록에서 사건을 열고, 기업별로 발표·공시를 확인하거나 질문할 수 있다.
+React와 Vite로 만든 [관심 기업 화면](../docs/prd-관심기업브리핑.md#6-화면과-시연)이다. 전체 소식과 기업별 소식을 읽고, 발표·공시 근거를 확인하고, 채팅방에서 질문할 수 있다.
 
 ## 실행
 
@@ -28,22 +28,34 @@ npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort
 
 | 위치 | 하는 일 |
 |---|---|
-| `src/App.jsx` | 상태 관리, 화면 연결 |
-| `src/components/Sidebar.jsx` | 왼쪽 메뉴와 관심 기업 선택 |
-| `src/components/ListPane.jsx` | 관심 기업, 전체 뉴스, 주요 소식, 전체 채팅 |
-| `src/components/Watchlist.jsx` | 관심 기업 선택 버튼. 기업은 서버가 준 만큼 나온다 |
-| `src/components/BriefingCard.jsx` | 관심 기업 소식 박스 |
+| `src/App.jsx` | 소식·읽음·질문 상태를 모으고 화면을 연결 |
+| `src/components/Sidebar.jsx` | 왼쪽 메뉴, 소식 묶음, 관심 기업, 채팅방 목록 |
+| `src/components/Picker.jsx` | 오른쪽 위 관심 기업 고르기 |
+| `src/components/Stage.jsx` | 화면을 옮길 때의 움직임과 보던 위치 |
+| `src/components/NewsList.jsx` | 전체 소식과 주요 소식 |
+| `src/components/WatchPages.jsx` | 관심 기업 첫 화면과 기업 화면 |
 | `src/components/NewsCard.jsx` | 소식 박스 |
-| `src/components/NewsDetail.jsx` | 밀려 나오는 소식 자세히 보기 |
-| `src/components/Chat.jsx` | 대화와 질문창 |
-| `src/components/MajorBadge.jsx` | "주요" 표시 |
-| `src/components/Toast.jsx` | 새 소식 알림 |
+| `src/components/NewsDetail.jsx` | 소식 자세히 보기 |
+| `src/components/BriefingDetail.jsx` | 기업 기준으로 보는 소식과 근거 |
+| `src/components/ChatRoom.jsx`, `Chat.jsx` | 채팅방, 대화와 질문창 |
+| `src/components/Mascot.jsx` | 캐릭터 토리 |
+| `src/components/ThemeButton.jsx` | 밝게·어둡게 버튼 |
 | `src/api/index.js` | VITE_API_URL로 서버와 예시 모드 선택 |
 | `src/api/http.js` | 실제 HTTP 요청과 오류 처리 |
-| `src/components/BriefingDetail.jsx` | 기업별 근거와 질문 |
-| `src/api/mockEvents.js` | 예시 소식 |
-| `src/api/mockBriefings.js` | 예시 기업과 관심 기업 소식 |
-| `src/lib/` | 새 소식·지난 소식·주요 기준, 시각과 인사, 고른 기업 저장, 시안용 시계 |
+| `src/api/mockEvents.js`, `mockBriefings.js` | 예시 소식과 예시 기업 |
+| `src/lib/route.js`, `nav.js` | 주소와 화면 이동 |
+| `src/lib/news.js` | 읽음, 새 소식·지난 소식, 소식과 기업 연결 |
+| `src/lib/talk.js` | 답 확인, 이어 묻기, 대화 저장 |
+| `src/lib/companies.js` | 기업 소개와 연간 보고서 주소 |
+| `src/index.css` | 색과 모양. 어두운 색은 맨 위에 모아 둔다 |
+
+읽은 소식, 고른 기업, 나눈 대화, 화면 색은 이 브라우저에만 저장한다. 예시와 서버 모드의 대화는 분리한다. 채팅방마다 최근 문답 40개를 보관한다.
+
+## 기업에 관해 질문하기
+
+관심 기업에서 회사를 열고 **소식 골라 질문하기**를 누른다. 발표 원문과 공시가 모두 확인된 소식을 고르면 질문창이 열린다. 기업별 소식 상세에서도 바로 물을 수 있다. 회사만 지정하는 요청은 서버가 지원하지 않는다.
+
+같은 기사의 일반 대화(`#chat/rule`)와 기업 대화(`#chat/CHIP/rule`, `#chat/CARS/rule`)는 따로 보관한다. 기업 근거가 사라지면 이전 답을 숨기고 전송을 멈춘다. 기업 질문을 계속하려면 연결이 확인된 소식을 고른다.
 
 ## 요청과 응답
 
@@ -54,4 +66,4 @@ npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort
 | 일반 목록과 상세 | `GET /events`, `GET /events/{id}` |
 | 1분마다 새 소식 확인 | `GET /events/new?since=...` · 마지막으로 성공한 서버의 checked_at 사용 |
 | 기업 선택과 맞춤 카드 | `GET /companies`, `GET /briefings?tickers=CHIP,CARS` |
-| 일반 또는 기업 질문 | `POST /ask` · 이어 묻기는 근거가 있는 최근 문답 최대 세 쌍 사용 |
+| 전체 검색·소식·기업 질문 | `POST /ask` · 기업은 소식 ID와 티커를 함께 전송한다. 같은 범위에서 근거가 있는 최근 문답 최대 세 쌍을 사용한다. |
