@@ -177,6 +177,189 @@ def test_bad_state_header_stops_before_poll(tmp_path, invalid):
         execute(tmp_path, [])
 
 
+def test_full_first_page_does_not_invent_a_gap_or_new_events():
+    state = {}
+    full = batch(*(row(n) for n in range(BATCH)))
+    first = trial.evaluate(state, full, NOW)
+    a = first["channels"]["curated"]
+    assert a["full_page"] and a["baseline"] and not a["possible_gap"]
+    assert a["added_ids"] is a["removed_ids"] is first["added_ids"] is None
+    assert first["live_candidates"] == 0
+    assert first["days_et"]["2026-12-28"]["gaps"] == 0
+    for i in (1, 2):
+        later = trial.evaluate(state, full, NOW + i * INTERVAL)
+        channel = later["channels"]["curated"]
+        assert channel["added_ids"] == channel["removed_ids"] == later["added_ids"] == 0
+        assert channel["unchanged_ids_polls"] == i
+        assert channel["latest_age_seconds"] == i * 300
+    assert len(state["polls"]) == 3
+    assert state["polls"][-1]["by_channel"]["curated"]["http"] == 200
+
+
+def test_added_ids_are_not_new_events_and_may_move_between_queries():
+    state = {}
+    trial.evaluate(state, batch(STORY), NOW)
+    noise = row(2, published=NOW + S, title="Will Apple approve a dividend?")
+    shifted = trial.evaluate(state, batch(noise, watch=Page((STORY, noise), status=200)), NOW + INTERVAL)
+    assert shifted["channels"]["watch"]["added_ids"] == 2
+    assert shifted["channels"]["curated"]["removed_ids"] == 1
+    assert shifted["added_ids"] == 1 and shifted["live_candidates"] == 0
+    assert state["polls"][-1]["by_channel"]["curated"]["review"] == 1
+    added = row(3, published=NOW + INTERVAL + S, title="Microsoft announces a dividend")
+    changed = trial.evaluate(state, batch(added, watch=Page((added,), status=200)), NOW + 2 * INTERVAL)
+    assert changed["added_ids"] == changed["live_candidates"] == 1
+    assert changed["origins"] == {"live": 1}
+    assert changed["channels"]["curated"]["unchanged_ids_polls"] == 0
+    assert changed["channels"]["curated"]["latest_published"] == stamp(added.published)
+    assert changed["channels"]["curated"]["latest_age_seconds"] == 299
+    assert "new_ids=1" in trial._summary(changed)
+
+
+def test_no_union_when_coverage_changes():
+    state = {}
+    trial.evaluate(state, batch(STORY), NOW)
+    late = row(5, published=NOW + INTERVAL, title="Tesla declares dividend")
+    partial = trial.evaluate(state, batch(STORY, watch=DOWN), NOW + INTERVAL)
+    assert partial["added_ids"] is None
+    recovered = trial.evaluate(state, batch(STORY, watch=Page((late,))), NOW + 2 * INTERVAL)
+    assert recovered["added_ids"] is None and recovered["origins"] == {"recovery": 1}
+    assert recovered["live_candidates"] == 0
+    assert recovered["channels"]["watch"]["possible_gap"]
+    assert trial.evaluate(state, batch(STORY, watch=Page((late,))), NOW + 3 * INTERVAL)["added_ids"] == 0
+
+
+def test_legacy_state_can_resume_without_exposing_content(tmp_path):
+    execute(tmp_path, [response(STORY), response()])
+    path = tmp_path / "state.json"
+    old = json.loads(path.read_text())
+    old.pop("failures", None)
+    for q in old["previous"].values():
+        q.pop("unchanged", None)
+    for key in ["added_ids", "unique_urls", "by_channel"]:
+        old["polls"][0].pop(key, None)
+    path.write_text(json.dumps(old))
+    next_poll = execute(tmp_path, [response(STORY), response()], NOW + INTERVAL)
+    assert next_poll["added_ids"] == 0 and next_poll["events"] == {"repeat": 1}
+    assert "paper.com" not in path.read_text()
+    assert "Apple" not in trial._summary(next_poll)
+
+
+def test_network_outage_persists_wait_across_processes_then_clears(tmp_path):
+    now = NOW
+    for delay in (300, 600, 1200, 1800, 1800):
+        out = execute(tmp_path, [httpx.ConnectError("hidden"), httpx.ReadTimeout("hidden")], now)
+        assert out["retryable"] and out["status"] == "unmeasured"
+        now += delay * S
+        assert out["next_at"] == stamp(now)
+        assert execute(tmp_path, [], now - S)["status"] == "wait"
+    ok = execute(tmp_path, [response(STORY), response()], now)
+    assert ok["next_at"] == stamp(now + INTERVAL)
+    assert json.loads((tmp_path / "state.json").read_text())["failures"] == 0
+
+
+def simulate_follow(folder, results, *, start=NOW, resume=False):
+    clock = [start]
+    calls = []
+    waits = []
+
+    def http(_):
+        calls.append(clock[0])
+        result = results[len(calls) - 1]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    async def sleep(seconds):
+        assert 0 < seconds <= 3600
+        waits.append(seconds)
+        clock[0] += seconds * S
+        assert len(waits) < 10
+
+    rc = asyncio.run(
+        trial.follow(
+            folder,
+            clock=lambda: clock[0],
+            sleep=sleep,
+            transport=httpx.MockTransport(http),
+            database=None,
+            resume=resume,
+        )
+    )
+    assert rc == 2
+    assert len(calls) == len(results)
+    return waits, calls
+
+
+def test_follow_retries_and_stops_on_denial(tmp_path, capsys):
+    waits, calls = simulate_follow(
+        tmp_path,
+        [
+            httpx.ConnectError("very private"),
+            httpx.ConnectError("very private"),
+            response(STORY),
+            response(),
+            httpx.Response(403),
+        ],
+    )
+    assert waits == [300, 300] and calls[-1] == NOW + 2 * INTERVAL
+    assert simulate_follow(tmp_path, [], start=NOW + H) == ([], [])
+    out = capsys.readouterr().out
+    assert "unmeasured" in out and "ok" in out and "denied" in out
+    assert "very private" not in out and "Apple" not in out
+
+
+@pytest.mark.parametrize("code", [429, 503])
+def test_follow_obeys_retry_after_and_restart(tmp_path, code):
+    execute(tmp_path, [response(), response()])
+    waits, calls = simulate_follow(
+        tmp_path,
+        [
+            httpx.Response(code, headers={"retry-after": "4500"}),
+            response(STORY),
+            response(),
+            httpx.Response(401),
+        ],
+        start=NOW + S,
+    )
+    assert waits == [299, 3600, 900, 300]
+    assert calls == [NOW + INTERVAL, NOW + 4800 * S, NOW + 4800 * S, NOW + 5100 * S]
+    assert simulate_follow(tmp_path, [httpx.Response(403)], start=NOW + 5101 * S, resume=True)[0] == [
+        299
+    ]
+
+
+def test_follow_stops_on_invalid_feed_and_rejects_concurrent_observers(tmp_path):
+    invalid = httpx.Response(200, content=b"broken", headers={"content-type": "application/json"})
+    assert simulate_follow(tmp_path, [invalid, invalid])[0] == []
+    with FileLock(tmp_path / "follow.lock"), pytest.raises(Timeout):
+        simulate_follow(tmp_path, [])
+
+
+def test_follow_interruption_preserves_cooldown_and_releases_lock(tmp_path):
+    async def interrupt(_):
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(
+            trial.follow(
+                tmp_path,
+                clock=lambda: NOW,
+                sleep=interrupt,
+                transport=httpx.MockTransport(lambda _: response()),
+                database=None,
+            )
+        )
+    with FileLock(tmp_path / "follow.lock", timeout=0):
+        assert execute(tmp_path, [], NOW + S)["status"] == "wait"
+
+
+@pytest.mark.parametrize("options", [["--follow"], ["--live", "--follow", "--cycles", "2"]])
+def test_follow_requires_opt_in_and_no_mixed_mode(options):
+    with pytest.raises(SystemExit) as result:
+        trial.main(options)
+    assert result.value.code == 2
+
+
 def test_saturation_and_cleanup():
     state = {}
     trial.evaluate(state, batch(row(900)), NOW)

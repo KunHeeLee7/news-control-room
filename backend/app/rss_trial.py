@@ -109,6 +109,9 @@ def _page_stats(page, previous, now):
     gap = previous is not None and now - time_of(previous["at"]) > TOLERANCE
     saturated = page.received == BATCH
     overlap = len(ids.intersection(previous["ids"])) if previous else None
+    latest = max((row.published for row in page.stories), default=None)
+    added = len(ids) - overlap if previous else None
+    unchanged = previous is not None and not gap and not added and len(ids) == len(previous["ids"])
     return {
         "error": None,
         "status": page.status,
@@ -117,7 +120,12 @@ def _page_stats(page, previous, now):
         "rejected": page.rejected,
         "overlap": overlap,
         "full_page": saturated,
-        "possible_gap": gap or (saturated and not overlap),
+        "possible_gap": gap or (saturated and overlap == 0),
+        "added_ids": added,
+        "removed_ids": len(previous["ids"]) - overlap if previous else None,
+        "unchanged_ids_polls": previous.get("unchanged", 0) + 1 if unchanged else 0,
+        "latest_published": stamp(latest) if latest else None,
+        "latest_age_seconds": int((now - latest).total_seconds()) if latest else None,
         "baseline": previous is None,
     }
 
@@ -187,14 +195,41 @@ def evaluate(state, pages, now, *, filings=None):
         if filings is not None:
             proofs[evidence(story, filings, at)] += 1
         records.append({"published": stamp(story.published), "seen": stamp(at), "origin": origin})
+    # Compare the union only if both successive snapshots covered both queries.
+    # A story crossing from curated to the watch list is not a second arrival.
+    comparable = (
+        len(good) == len(QUERIES)
+        and all(k in previous for k in QUERIES)
+        and len({previous[k]["at"] for k in QUERIES}) == 1
+        and not any(stats[k]["possible_gap"] for k in good)
+    )
+    old_ids = {sid for k in good for sid in previous.get(k, {}).get("ids", [])}
     for key in good:
-        previous[key] = {"at": stamp(at), "ids": [token(s.id) for s in pages[key].stories]}
+        previous[key] = {
+            "at": stamp(at),
+            "ids": [token(s.id) for s in pages[key].stories],
+            "unchanged": stats[key]["unchanged_ids_polls"],
+        }
+    ids = {sid for k in good for sid in previous[k]["ids"]}
+    added_ids = len(ids - old_ids) if comparable else None
     state.update(previous=previous, marks=[_encode(m) for m in history], records=records)
     status = "ok" if len(good) == len(QUERIES) else "partial" if good else "unmeasured"
     brief = {
         "at": stamp(at),
         "status": status,
         "counts": {k: stats[k]["valid"] for k in QUERIES},
+        "added_ids": added_ids,
+        "by_channel": {
+            k: {
+                "added_ids": stats[k].get("added_ids"),
+                "latest_published": stats[k].get("latest_published"),
+                "error": stats[k]["error"],
+                "http": stats[k]["status"],
+                "review": stats[k].get("selection", {}).get("review", 0) if k in good else None,
+            }
+            for k in QUERIES
+        },
+        "unique_urls": len(addresses) if good else None,
         "missing_or_gap": any(row.get("possible_gap", True) for row in stats.values()),
         "origins": dict(origins) if good else None,
     }
@@ -215,6 +250,8 @@ def evaluate(state, pages, now, *, filings=None):
         "at": stamp(at),
         "status": status,
         "channels": stats,
+        "added_ids": added_ids,
+        "live_candidates": origins["live"] if good else None,
         "unique_urls": len(addresses) if good else None,
         "events": dict(events) if good else None,
         "origins": brief["origins"],
@@ -241,6 +278,17 @@ def _save(path, value):
             temp.unlink(missing_ok=True)
 
 
+def _transient(page):
+    return page.error in ("network", "timeout", "provider_wait") or page.status in (
+        408,
+        429,
+        500,
+        502,
+        503,
+        504,
+    )
+
+
 async def once(folder=HOME, *, clock=time_of, transport=None, database=LIVE, resume=False):
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "state.json"
@@ -253,6 +301,8 @@ async def once(folder=HOME, *, clock=time_of, transport=None, database=LIVE, res
             or not isinstance(state.get("previous", {}), dict)
             or any(not isinstance(state.get(k, []), list) for k in ("records", "marks", "polls"))
             or type(state.get("blocked", False)) is not bool
+            or type(state.get("failures", 0)) is not int
+            or not 0 <= state.get("failures", 0) <= 4
         ):
             raise ValueError("bad state")
         start = time_of(clock())
@@ -265,7 +315,12 @@ async def once(folder=HOME, *, clock=time_of, transport=None, database=LIVE, res
         _save(path, state)
         pages = await collect(transport=transport, clock=clock)
         now = time_of(clock())
-        until = max([now + INTERVAL] + [page.retry_at for page in pages.values() if page.retry_at])
+        # Remember backoff even if the process restarts before the next request.
+        failed = all(p.error and _transient(p) for p in pages.values())
+        failures = min(state.get("failures", 0) + 1, 4) if failed else 0
+        state["failures"] = failures
+        pause = INTERVAL * min(6, 2 ** max(failures - 1, 0))
+        until = max([now + pause] + [page.retry_at for page in pages.values() if page.retry_at])
         state.update(next_at=stamp(until), blocked=any(p.status in (401, 403) for p in pages.values()))
         _save(path, state)
         filings = None
@@ -277,7 +332,9 @@ async def once(folder=HOME, *, clock=time_of, transport=None, database=LIVE, res
             except (sqlite3.Error, OSError, ValueError):
                 check = "unavailable"
         result = evaluate(state, pages, now, filings=filings)
-        result.update(next_at=stamp(until), blocked=state["blocked"], filing_source=check)
+        result.update(
+            next_at=stamp(until), blocked=state["blocked"], filing_source=check, retryable=failed
+        )
         state["latest"] = result
         _save(path, state)
         _save(folder / "latest.json", result)
@@ -301,16 +358,76 @@ async def run(cycles, *, resume=False, clock=time_of, sleep=asyncio.sleep, **opt
     return int(incomplete)
 
 
+def _summary(report):
+    def metric(x):
+        return "-" if x is None else str(x)
+
+    when = time_of(report["at"]).astimezone(ET).strftime("%m-%d %H:%M:%S ET")
+    channels = []
+    for key, item in report.get("channels", {}).items():
+        if item["error"]:
+            channels.append(f"{key}={item['error']}")
+            continue
+        note = (
+            "baseline"
+            if item["baseline"]
+            else "gap"
+            if item["possible_gap"]
+            else f"+{item['added_ids']}"
+        )
+        channels.append(f"{key}={item['valid']}({note})")
+    return " | ".join(
+        [
+            when,
+            report["status"],
+            *channels,
+            f"new_ids={metric(report.get('added_ids'))}",
+            f"live_candidates={metric(report.get('live_candidates'))}",
+            f"next={report.get('next_at', '-')}",
+        ]
+    )
+
+
+async def follow(folder=HOME, *, resume=False, clock=time_of, sleep=asyncio.sleep, **options):
+    """Local observation only. Stop on explicit denials and unrecoverable input."""
+    folder.mkdir(parents=True, exist_ok=True)
+    with FileLock(folder / "follow.lock", timeout=0):
+        while True:
+            result = await once(folder, clock=clock, resume=resume, **options)
+            print(_summary(result), flush=True)
+            status = result["status"]
+            if (
+                status == "denied"
+                or result.get("blocked")
+                or (status == "unmeasured" and not result["retryable"])
+            ):
+                return 2
+            if status != "wait":
+                resume = False
+            delay = (time_of(result["next_at"]) - time_of(clock())).total_seconds()
+            # Re-check a long provider deadline, including after suspend or clock changes.
+            await sleep(min(3600, max(0, delay)))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--live", action="store_true", help="contact TickerTick only")
-    parser.add_argument("--cycles", type=int, default=1, help="1-288, at least five minutes apart")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--cycles", type=int, default=1, help="1-288, at least five minutes apart")
+    mode.add_argument(
+        "--follow", action="store_true", help="observe until Ctrl+C with automatic recovery"
+    )
     parser.add_argument("--resume", action="store_true", help="after resolving a provider denial")
     opts = parser.parse_args(argv)
     if not opts.live or not 1 <= opts.cycles <= 288:
         parser.error("--live and 1 to 288 cycles required")
     try:
+        if opts.follow:
+            return asyncio.run(follow(resume=opts.resume))
         return asyncio.run(run(opts.cycles, resume=opts.resume))
+    except KeyboardInterrupt:
+        print("Stopped. Keep data/rss-trial to resume.")
+        return 130
     except (Timeout, OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
         print("State or lock unavailable. Stop and check data/rss-trial.")
         return 2
