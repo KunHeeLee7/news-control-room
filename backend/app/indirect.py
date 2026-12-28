@@ -59,12 +59,27 @@ _IMPACT = re.compile(
 )
 
 
-def impacts(text):
-    return list(_IMPACT.finditer("".join(text.split())))
+_STEM = re.compile(
+    r"(피해|손실|손해|타격|매출|이익|수익|판매량|구매량|공장|생산|조업|운영)(?:이|가|을|를|은|는)?"
+    r"(발생|확정|확인|입|봤|받|감소|급감|하락|중단)"
+)
+# After the stem: denied, asked about or only possible.
+_UNSURE = r"(?!(?:하|되)?지(?:는|도)?않|(?:했|됐|되었|하였|었|았)?(?:는지|을수|을지)|여부|할|될|하면|되면|을수|을지)"
 
 
 def asserts_impact(text):
-    return bool(impacts(text))
+    return bool(_IMPACT.search("".join(text.split())))
+
+
+def adds_impact(text, said):
+    """True when a recap asserts a loss that none of the earlier answers asserted."""
+    said = ["".join(part.split()) for part in said]
+    for m in _IMPACT.finditer("".join(text.split())):
+        stem = _STEM.match(m[0])
+        same = rf"{stem[1]}(?:이|가|을|를|은|는)?{stem[2]}{_UNSURE}"
+        if not any(re.search(same, part) for part in said):
+            return True
+    return False
 
 
 def review_issue(event, part, reason, unknown):

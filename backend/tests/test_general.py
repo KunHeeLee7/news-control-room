@@ -12,7 +12,8 @@ from test_briefings import save_result
 from test_rngd_answer import model
 from test_stream import ask
 
-from app.ask import NO_NEWS_ANSWER, PRIVATE, AnswerInput, Draft, Fact, General
+from app.ask import NO_NEWS_ANSWER, PRIVATE, AnswerInput, Draft, Fact, General, _restricted
+from app.indirect import adds_impact
 from app.main import create_app
 from app.passages import FirmFound, Found
 from app.rngd import RngdError
@@ -133,6 +134,10 @@ def test_model_reply_is_checked_and_never_repeats_its_rules(tmp_path):
         "관세는 외국 물건을 살 때 붙는 세금이에요.",
         "부가가치세는 물건을 팔 때 붙는 세금이에요.",
         "금리가 오르면 주가가 떨어질 수 있어요.",
+        "금리가 오르면 집값이 떨어질 가능성이 커요.",
+        "공매도는 주가가 떨어질 것으로 예상할 때 쓰는 방법이에요.",
+        "환전 수수료가 붙는 때는 달러를 살 때예요.",
+        "다른 회사도 좋은 제품을 만들면 경쟁이 심해져요.",
     ],
 )
 def test_explanations_are_not_mistaken_for_advice(db, text):
@@ -153,6 +158,8 @@ def test_explanations_are_not_mistaken_for_advice(db, text):
         "지금 사도 좋아요.",
         "엔비디아 주가는 곧 떨어질 거예요.",
         "주가가 급등할 거예요.",
+        "주가가 떨어질 가능성이 커요.",
+        "팔아도 좋아요.",
     ],
 )
 def test_general_advice_and_forecasts_are_refused(db, text):
@@ -174,6 +181,23 @@ def test_talk_about_the_conversation_cannot_claim_a_new_loss(db, where):
     made_up = General(kind="chat", answer="이 회사 공장이 중단됐어요. 회사 매출이 감소했어요.")
     with client(db, Mock(return_value=made_up)) as api:
         assert reply(api, ASKS[where])["basis"] == "none"
+
+
+def test_recap_may_only_repeat_a_stated_loss():
+    recap = "매출이 감소했어요. 비용은 늘었어요."
+    assert not adds_impact(recap, ["매출이 감소했고 비용은 늘었어요."])
+    for said in (
+        "매출이 감소하지 않았어요.",
+        "매출이 감소할 수 있어요.",
+        "매출이 감소했는지는 몰라요.",
+        "",
+    ):
+        assert adds_impact(recap, [said])
+
+
+def test_company_word_is_not_trading_advice():
+    assert not _restricted("이 회사도 좋은 소식이 있어?")
+    assert _restricted("지금 사도 좋아?") and _restricted("이 주식사도 좋아?")
 
 
 def test_instructions_are_never_shown_with_a_source(db):

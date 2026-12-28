@@ -64,7 +64,7 @@ SHORT_SALE_TERM = re.compile(
 ADVICE = re.compile(
     r"매수|매도|투자추천|종목추천|매매추천|사도(?:될|돼|되)|사야(?:해|하|될|할|돼)|"
     r"팔아야|팔아도(?:될|돼|되)|살까|팔까|사세요|파세요|목표가|"
-    r"(?:주식|종목)(?:을|를)?(?:사자|팔자)|(?:사도|팔아도)좋|투자하는(?:걸|것을)추천|"
+    r"(?:주식|종목)(?:을|를)?(?:사자|팔자)|팔아도좋|투자하는(?:걸|것을)추천|"
     r"(?:주가|가격).{0,15}(?:예측|예상|전망|오를|내릴|얼마|상승|하락)|pricetarget|predict.*price",
     re.IGNORECASE,
 )
@@ -79,7 +79,7 @@ TRADE_EN = re.compile(
 GENERAL_ADVICE = re.compile(
     r"투자추천|종목추천|매매추천|목표가|(?:매수|매도|투자)(?:하세요|하시|해보세요|하는(?:게|것이|편이)좋|를?추천)|"
     r"(?:사|파|팔아보|사보)세요|(?:사|파)는(?:게|것이|편이)(?:좋|유리)|"
-    r"(?:사야|팔아야)(?:해|하|할|될|돼|되)|(?:사도|팔아도)(?:될|돼|되|괜찮|좋)|"
+    r"(?:사야|팔아야)(?:해|하|할|될|돼|되)|(?:사도|팔아도)(?:될|돼|되|괜찮)|팔아도좋|"
     r"(?:매수|매도|투자)(?:하는(?:걸|것을|게|것이|편이|편을))?(?:을|를|가|이)?"
     r"(?:추천(?:해요|합니다|드)|권(?:해요|합니다|해드|장해요)|유리(?:해요|합니다))|"
     # "외국 물건을 살 때 붙는 세금" only explains. "지금이 살 때예요" advises.
@@ -90,9 +90,20 @@ GENERAL_ADVICE = re.compile(
 )
 
 
+# Read with its spaces: "회사도 좋은 소식" is not "사도 좋아요".
+BUY_OK = re.compile(r"(?:(?<![가-힣])|지금|주식|종목)사도\s*좋")
+# A textbook cause and effect, or the meaning of a term, is not a forecast.
+EXPLAINS = re.compile(
+    r"[가-힣]면(?:집값|환율|주가)(?:이|가|은|는)?(?:오를|내릴|떨어질|상승할|하락할)가능성|"
+    r"(?:오를|내릴|떨어질|상승할|하락할)것으로(?:예상|기대)할때|"
+    r"(?:때|경우)는[가-힣]{0,15}?(?:살|팔)때(?:예요|이에요|입니다)"
+)
+
+
 def _advises(text: str) -> bool:
-    compact = re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", text).casefold())
-    return bool(TRADE_EN.search(text) or GENERAL_ADVICE.search(compact))
+    text = unicodedata.normalize("NFKC", text).casefold()
+    compact = EXPLAINS.sub(" ", re.sub(r"[\W_]+", "", text))
+    return bool(TRADE_EN.search(text) or BUY_OK.search(text) or GENERAL_ADVICE.search(compact))
 
 
 def _restricted(text: str) -> bool:
@@ -100,6 +111,8 @@ def _restricted(text: str) -> bool:
     compact = "".join(text.split())
     if compact.rstrip("?.!") == "공매도":
         return False
+    if BUY_OK.search(text):
+        return True
     return bool(TRADE_EN.search(text) or ADVICE.search(SHORT_SALE_TERM.sub(" ", compact)))
 
 
@@ -500,10 +513,9 @@ class QuestionService:
             if _advises(text):
                 return False
             if chat:  # It repeats this conversation, so its figures must already be there.
-                if body.ticker or body.event_id:
-                    before = "".join("".join(turn.answer for turn in history).split())
-                    if any(m[0] not in before for m in indirect.impacts(text)):
-                        return False
+                before = [turn.answer for turn in history]
+                if (body.ticker or body.event_id) and indirect.adds_impact(text, before):
+                    return False
                 return not unsupported(text, said, body.question)
             # Next to a company or a news item, a figure or a loss reads as a fact about it.
             return not (body.ticker or body.event_id) or not (
