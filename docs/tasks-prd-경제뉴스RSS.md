@@ -2,7 +2,7 @@
 
 [경제 뉴스 RSS 기획서](prd-경제뉴스RSS.md) · [작업 분해 지침](../ai-dev-tasks/generate-tasks.md) · [실행 지침](../ai-dev-tasks/process-task-list.md)
 
-2026년 12월 28일 · 박민호 · [1.3 검증 결과](검증결과.md#rss-13-기사-항목-검증) 승인 완료 · 하위 작업 3/22 승인 · 다음 1.4
+2026년 12월 28일 · 박민호 · [1.4 검증 결과](검증결과.md#rss-14-출처별-요청-검증) 승인 완료 · 하위 작업 4/22 승인 · 다음 1.5
 
 **먼저 보여 줄 결과**　1.5에서 앱이 실제로 읽은 시장 보도와 은행규제 발표 건수를 각각 보여 준다. 3.4에서는 공식 발표가 없는 날에도 홈에서 원문을 열 수 있게 한다. 번역을 켜기 전까지 수집·저장·표시에 쓰는 모델 호출은 0회다.
 
@@ -11,17 +11,18 @@
 - 1.1 · [출처 정책](../backend/app/rss_sources.py) · [정책 시험](../backend/tests/test_rss_sources.py) · [개발 기록](개발기록.md#rss-11-출처-등록과-동작별-권한) · [검증 결과](검증결과.md#rss-11-출처별-사용-범위)
 - 1.2 · [HTTP 수신](../backend/app/rss_fetch.py) · [모의 HTTP 시험](../backend/tests/test_rss_fetch.py) · [개발 기록](개발기록.md#rss-12-등록된-피드-수신) · [검증 결과](검증결과.md#rss-12-http-수신-검증)
 - 1.3 · [RSS·Atom 판독](../backend/app/rss_parse.py) · [항목 시험](../backend/tests/test_rss_parse.py) · [개발 기록](개발기록.md#rss-13-제목과-발행-시각-검증) · [검증 결과](검증결과.md#rss-13-기사-항목-검증)
+- 1.4 · [조건부 요청](../backend/app/rss_fetch.py) · [출처별 대기](../backend/app/rss_poll.py) · [가상 시계 시험](../backend/tests/test_rss_poll.py) · [개발 기록](개발기록.md#rss-14-출처별-재시도와-요청-간격) · [검증 결과](검증결과.md#rss-14-출처별-요청-검증)
 
 아래 경로는 저장소 루트 기준이다. 나머지 신규 파일명은 제안이며 공용 파일은 실제 연결 위치가 확정된 뒤 필요한 부분만 수정한다.
 
 | 작업 | 신규 파일 제안 | 기존 파일과의 관계 |
 |---|---|---|
-| 1.1~1.5 | `backend/app/rss_sources.py`, `backend/app/rss_fetch.py`, `backend/app/rss_parse.py`, `backend/app/rss_probe.py` | `backend/app/fed_feed.py`, `backend/app/us_feeds.py`, `backend/app/supply_audit.py`를 참고한다. 언론 기사를 공식 발표로 등록하는 경로는 쓰지 않는다 |
+| 1.1~1.5 | `backend/app/rss_sources.py`, `backend/app/rss_fetch.py`, `backend/app/rss_parse.py`, `backend/app/rss_poll.py`, `backend/app/rss_probe.py` | `backend/app/fed_feed.py`, `backend/app/us_feeds.py`, `backend/app/supply_audit.py`를 참고한다. 언론 기사를 공식 발표로 등록하는 경로는 쓰지 않는다 |
 | 2.1~2.5 | `backend/app/rss_store.py`, `backend/app/rss_worker.py` | `backend/app/db.py`, `backend/app/news_loop.py`, `backend/app/launch.py`, `backend/app/service_snapshot.py`의 저장·기동·복원 방식을 대조한다. 저장 방식이 정해진 뒤에만 필요한 연결부와 이전 절차를 정한다 |
 | 3.1 | `backend/app/rss_api.py`, `frontend/src/api/rss.js` | `backend/app/main.py`, `frontend/src/api/http.js`, `frontend/src/api/index.js`에서 합의한 조회 방식과 서버·예시 구분을 적용한다 |
 | 3.2~3.4 | `frontend/src/components/RssHeadlines.jsx`, `frontend/src/lib/rss.js`, `frontend/src/lib/rss.test.js` | `frontend/src/App.jsx`, `frontend/src/components/ListPane.jsx`, `frontend/src/lib/time.js`, `frontend/src/index.css`는 기준본의 연결 후보이다. 화면 개편본에서 위치를 다시 확인한다. `frontend/src/lib/poll.js`와 `frontend/src/components/ExternalLink.jsx`는 재사용을 검토한다 |
 | 4.1~4.4 | `backend/app/rss_translate.py` | `backend/app/budgets.py`, `backend/app/rngd.py`, `backend/app/news_loop.py`의 기존 호출 장부와 자동 분석 예산을 사용한다. 3단계 목록에 번역 상태만 추가한다 |
-| 1~5 검증 | `backend/tests/test_rss_sources.py`, `backend/tests/test_rss_fetch.py`, `backend/tests/test_rss_parse.py`, `backend/tests/test_rss_store.py`, `backend/tests/test_rss_worker.py`, `backend/tests/test_rss_api.py`, `backend/tests/test_rss_translate.py`, `backend/tests/test_rss_integration.py` | 기존 `backend/tests/`의 피드·공시·API·질문·저장 시험과 `frontend/src/lib/poll.test.js`를 함께 확인한다. 5단계 실측에 1.5의 관찰 도구를 재사용한다 |
+| 1~5 검증 | `backend/tests/test_rss_sources.py`, `backend/tests/test_rss_fetch.py`, `backend/tests/test_rss_parse.py`, `backend/tests/test_rss_poll.py`, `backend/tests/test_rss_store.py`, `backend/tests/test_rss_worker.py`, `backend/tests/test_rss_api.py`, `backend/tests/test_rss_translate.py`, `backend/tests/test_rss_integration.py` | 기존 `backend/tests/`의 피드·공시·API·질문·저장 시험과 `frontend/src/lib/poll.test.js`를 함께 확인한다. 5단계 실측에 1.5의 관찰 도구를 재사용한다 |
 | 기록 | 이 작업 목록 | 합의한 변경만 [API 명세서](API명세서.md)·[ERD](ERD.md)·[로직 흐름도](로직흐름도.md)·[실행 안내](실행안내.md)에 반영한다. 실제 변경과 시험 기록은 [개발 기록](개발기록.md)·[검증 결과](검증결과.md)에 남긴다 |
 
 ## 작업
@@ -34,7 +35,7 @@
   - [x] **1.1 출처별 사용 범위와 기본 설정 정리** · RSS-01. Capital Data Wire 자체 기사와 연준 은행규제 발표의 피드 주소, 기사 도메인, 출처 유형, 요청 간격, 근거 URL과 확인일을 정의한다. **확인**　자동 조회·제목 저장·표시·외부 전송을 따로 판정한다. 허용 근거가 없는 동작과 꺼진 출처는 실행되지 않는다. BLS·SEC와 같은 기사의 대체 피드는 꺼 둔다.
   - [x] **1.2 등록한 주소에서만 응답 받기** · RSS-01, RSS-06. HTTPS 주소, 리디렉션, 요청 시간과 응답 크기를 제한한다. **확인**　모의 HTTP로 허용한 응답만 읽고, 다른 도메인으로의 이동·용량 초과·시간 초과를 구별한다. 기사 상세 페이지 요청은 0건이다.
   - [x] **1.3 제목과 발행 시각 검증** · RSS-02, RSS-06. 피드 형식을 XML 루트로 판별하고 ID·매체·제목·원문 URL·발행·수정 시각을 읽는다. **확인**　본문 없는 유효 기사는 남긴다. 날짜 누락·미래 발행·허용 밖 링크는 해당 항목만 제외한다. 수집·수정 시각을 발행 시각으로 대신 쓰지 않는다. DTD·외부 엔티티·깨진 XML은 거부하고 HTML은 실행하지 않는다.
-  - [ ] **1.4 출처별 재시도와 요청 간격 적용** · RSS-01, RSS-06. 조건부 요청과 대기 상태를 출처별로 둔다. **확인**　가상 시계로 304는 정상 무변경, 403은 점검, 429·503은 Retry-After 또는 재시도 대기로 구분한다. 대기 중인 출처의 재요청은 0회이고 다른 출처는 정시에 조회한다.
+  - [x] **1.4 출처별 재시도와 요청 간격 적용** · RSS-01, RSS-06. 조건부 요청과 대기 상태를 출처별로 둔다. **확인**　가상 시계로 304는 정상 무변경, 403은 점검, 429·503은 Retry-After 또는 재시도 대기로 구분한다. 대기 중인 출처의 재요청은 0회이고 다른 출처는 정시에 조회한다.
   - [ ] **1.5 앱에서 실제 피드 두 곳 읽기** · RSS-01, RSS-02, RSS-06. 허용된 출처만 일회성으로 읽고 응답 상태·수신 건수·제외 사유·고유 URL 수·최신 발행 시각을 출력한다. **확인**　두 출처별 원문 표본과 결과를 대조한다. 브라우저에서 본 40건과 15건은 과거 관측치다. 연결 실패는 그대로 기록한다. 운영 DB 쓰기·모델 호출·원문 덤프 저장은 0건이다.
 
 ### 2. 저장과 장애 복구

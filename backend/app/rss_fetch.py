@@ -1,6 +1,7 @@
 """One bounded GET of a reviewed RSS feed. No retries, article requests or parsing."""
 
 import asyncio
+import re
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 
@@ -31,6 +32,13 @@ class FeedResponse:
     body: bytes | None = field(repr=False)
     etag: str | None = None
     retry_after: str | None = None
+
+
+def _etag(value: str | None) -> str | None:
+    """Only replay a single bounded, quoted HTTP entity tag."""
+    if value and re.fullmatch(r'(?:W/)?"[\x21\x23-\x7e]{0,1024}"', value):
+        return value
+    return None
 
 
 async def _read_body(response: httpx.Response) -> bytes:
@@ -68,6 +76,7 @@ async def fetch_feed(
     key: str,
     *,
     enabled: AbstractSet[str] = frozenset(),
+    etag: str | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> FeedResponse:
     """Return bytes only for a complete HTTP 200. Other statuses carry metadata only."""
@@ -83,11 +92,14 @@ async def fetch_feed(
             or url.port is not None
         ):
             raise FetchError("invalid_url")
+        headers = HEADERS.copy()
+        if validator := _etag(etag):
+            headers["If-None-Match"] = validator
         # The outer deadline also covers streams that keep making slow progress.
         async with (
             asyncio.timeout(TOTAL_SECONDS),
             httpx.AsyncClient(
-                headers=HEADERS,
+                headers=headers,
                 timeout=IO_SECONDS,
                 follow_redirects=False,
                 trust_env=False,
@@ -100,7 +112,7 @@ async def fetch_feed(
             return FeedResponse(
                 status_code=response.status_code,
                 body=await _read_body(response) if response.status_code == 200 else None,
-                etag=response.headers.get("etag"),
+                etag=_etag(response.headers.get("etag")),
                 retry_after=response.headers.get("retry-after"),
             )
     except httpx.InvalidURL:
