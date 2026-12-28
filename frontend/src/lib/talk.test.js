@@ -299,3 +299,25 @@ test('일반 지식으로 답하면 근거가 없어도 보여주고 이어서 �
   assert.ok(checkAnswer({ ...general, basis: 'sources' }, key, 'any').error)
   assert.equal(historyOf([{ id: 1, question: '관세가 뭐야?', ...general }]).length, 1)
 })
+
+test('숨긴 답이 있으면 그 뒤의 문답만 이어서 보낸다', () => {
+  const turn = (id, more) => ({ id, question: `q${id}`, answer: `a${id}`, event_ids: ['x'], ...more })
+  const talk = [turn(1), { id: 2, question: 'q2', old: true, error: '숨김' }, turn(3)]
+  assert.deepEqual(historyOf(talk).map((m) => m.question), ['q3'])
+  assert.equal(historyOf([turn(1), turn(3)]).length, 2)
+})
+
+test('실시간 주소가 없는 예전 서버에는 한 번에 받는 주소로 다시 묻는다', async (t) => {
+  const real = globalThis.fetch
+  t.after(() => { globalThis.fetch = real })
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    calls.push([url, JSON.parse(init.body).history.length])
+    return url.endsWith('/ask/stream')
+      ? new Response('{"detail":"Not Found"}', { status: 404 })
+      : new Response('{"answer":"답"}', { status: 200, headers: { 'X-Chat-History': 'reset' } })
+  }
+  const history = Array.from({ length: 6 }, () => ({ question: 'q', answer: 'a' }))
+  assert.deepEqual(await askQuestion({ question: 'q', history }), { answer: '답', historyReset: true })
+  assert.deepEqual(calls, [['/ask/stream', 6], ['/ask', 3]])
+})

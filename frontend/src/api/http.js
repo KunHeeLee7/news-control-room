@@ -30,12 +30,19 @@ export const getBriefings = (tickers) => request(`/briefings?tickers=${tickers.m
 // 답을 쓰는 대로 받는다. 한 줄에 JSON 하나씩 오고, 앞의 줄은 지금까지 쓴 답(text), 마지막 줄은 확인을 마친 결과(status)다.
 // 자료를 찾고 답을 만드느라 오래 걸릴 수 있어 100초까지 기다린다.
 export async function askQuestion(body, onText) {
-  const res = await fetch(`${BASE}/ask/stream`, {
+  const post = (path, data) => fetch(BASE + path, {
     signal: AbortSignal.timeout(100_000),
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
   })
+  const res = await post('/ask/stream', body)
   let last = { status: res.status, detail: null }
-  if (!res.ok) last.detail = (await res.json().catch(() => null))?.detail
+  // 화면과 서버는 따로 배포한다. 예전 서버에는 이 주소가 없으므로 한 번에 받는 주소로 다시 묻는다.
+  // 없는 소식은 200으로 와서 마지막 줄에 404가 적히므로 섞이지 않는다. 예전 서버는 이전 문답을 3개까지만 받는다.
+  if (res.status === 404 || res.status === 405) {
+    const old = await post('/ask', { ...body, history: body.history?.slice(-3) })
+    const reply = await old.json().catch(() => null)
+    last = { status: old.status, detail: reply?.detail, result: reply, history_reset: old.headers.get('X-Chat-History') === 'reset' }
+  } else if (!res.ok) last.detail = (await res.json().catch(() => null))?.detail
   else {
     last = null
     const read = (line) => {

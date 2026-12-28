@@ -66,7 +66,7 @@ def trace(app, port):
         path = request.url.path
         info = [str(port), request.method, path, str(request.query_params)]
         slow = False
-        if request.method == "POST" and path == "/ask":
+        if request.method == "POST" and path in ("/ask", "/ask/stream"):
             body = await request.json()
             info.extend([body.get("ticker"), "history", len(body.get("history", []))])
             slow = body.get("ticker") == "CHIP"
@@ -78,8 +78,11 @@ def trace(app, port):
 
         res.body_iterator = replay()
         info.extend([res.status_code, res.headers.get("access-control-allow-origin")])
-        if res.status_code == 200 and "application/json" in res.headers.get("content-type", ""):
-            obj = json.loads(raw)
+        kind = res.headers.get("content-type", "")
+        if res.status_code == 200 and ("application/json" in kind or "ndjson" in kind):
+            obj = json.loads(raw.splitlines()[-1] if "ndjson" in kind else raw)
+            if path == "/ask/stream":
+                obj = obj.get("result")
             if isinstance(obj, dict):
                 for key in ("checked_at", "analysis_status", "answer_status", "revision", "event_id"):
                     if key in obj:

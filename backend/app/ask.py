@@ -64,7 +64,7 @@ SHORT_SALE_TERM = re.compile(
 ADVICE = re.compile(
     r"매수|매도|투자추천|종목추천|매매추천|사도(?:될|돼|되)|사야(?:해|하|될|할|돼)|"
     r"팔아야|팔아도(?:될|돼|되)|살까|팔까|사세요|파세요|목표가|"
-    r"(?:주식|종목)(?:을|를)?(?:사자|팔자)|"
+    r"(?:주식|종목)(?:을|를)?(?:사자|팔자)|(?:사도|팔아도)좋|투자하는(?:걸|것을)추천|"
     r"(?:주가|가격).{0,15}(?:예측|예상|전망|오를|내릴|얼마|상승|하락)|pricetarget|predict.*price",
     re.IGNORECASE,
 )
@@ -79,8 +79,14 @@ TRADE_EN = re.compile(
 GENERAL_ADVICE = re.compile(
     r"투자추천|종목추천|매매추천|목표가|(?:매수|매도|투자)(?:하세요|하시|해보세요|하는(?:게|것이|편이)좋|를?추천)|"
     r"(?:사|파|팔아보|사보)세요|(?:사|파)는(?:게|것이|편이)(?:좋|유리)|"
-    r"(?:사야|팔아야)(?:해|하|할|될|돼|되)|(?:사도|팔아도)(?:될|돼|되|괜찮)|(?:살|팔)(?:때|타이밍|기회)|"
-    r"(?:주가|주식|종목|코인|비트코인|환율|집값).{0,20}(?:오를|내릴|상승할|하락할)(?:거|것|전망|예상|가능성|수밖)|pricetarget"
+    r"(?:사야|팔아야)(?:해|하|할|될|돼|되)|(?:사도|팔아도)(?:될|돼|되|괜찮|좋)|"
+    r"(?:매수|매도|투자)(?:하는(?:걸|것을|게|것이|편이|편을))?(?:을|를|가|이)?"
+    r"(?:추천(?:해요|합니다|드)|권(?:해요|합니다|해드|장해요)|유리(?:해요|합니다))|"
+    # "외국 물건을 살 때 붙는 세금" only explains. "지금이 살 때예요" advises.
+    r"(?:지금이|지금은|이제|바로)(?:살|팔)(?:때|타이밍|기회)|"
+    r"(?:살|팔)(?:때|타이밍|기회)(?:예요|이에요|입니다|네요|가왔|가됐)|"
+    r"(?:주가|주식|종목|코인|비트코인|환율|집값).{0,20}(?:오를|내릴|떨어질|뛸|(?:상승|하락|급등|급락|폭락)할)"
+    r"(?:거|것|전망|예상|가능성|수밖)|pricetarget"
 )
 
 
@@ -494,6 +500,10 @@ class QuestionService:
             if _advises(text):
                 return False
             if chat:  # It repeats this conversation, so its figures must already be there.
+                if body.ticker or body.event_id:
+                    before = "".join("".join(turn.answer for turn in history).split())
+                    if any(m[0] not in before for m in indirect.impacts(text)):
+                        return False
                 return not unsupported(text, said, body.question)
             # Next to a company or a news item, a figure or a loss reads as a fact about it.
             return not (body.ticker or body.event_id) or not (

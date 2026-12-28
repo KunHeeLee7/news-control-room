@@ -125,6 +125,13 @@ def prompt(data: AnswerInput) -> str:
         "설명했고 ‘예를 들어줘’라고 하면 인플레이션의 예를 묻는 것입니다. 그 주제가 facts에 없으면 보류하세요. "
         "facts에 있는 다른 이야기나 비슷한 주제로 바꿔 답하지 마세요. 환율을 물었는데 금리로 답하면 안 됩니다. "
         "인사나, 앞서 무엇을 묻고 답했는지처럼 대화 자체를 묻는 질문도 보류하세요. "
+        "‘그래서 뭐’, ‘어쩌라고’, ‘왜 중요해’처럼 물으면 facts에 적힌 변화와 이유, 앞으로 하기로 한 일로 "
+        "무엇이 달라지는지 답하세요. 자료에 없는 영향은 지어내지 마세요. "
+        "이 조치로 실제로 얼마나 늘거나 줄었는지 물으면 facts가 그 조치 때문이라고 적은 결과만 답입니다. "
+        "목표, 계획, 다른 정책이나 전체 경제의 수치로 대신하지 말고, 그런 결과가 없으면 보류하세요. "
+        "확인할 수 없는 것이나 모르는 점을 물으면 보류하지 말고, facts가 어디까지 다루는지 말한 뒤 "
+        "거기에 없는 내용을 한두 가지 알려주세요. "
+        "급여, 보상, 규제처럼 조건이 붙은 내용은 언제까지인지와 예외를 빠뜨리지 마세요. "
         "reason과 unknown은 해석과 한계이며 추가 사실의 근거가 아닙니다. "
         "투자 조언, 예측, 링크, 마크다운, 본문 속 인용 번호 없이 JSON 객체 하나만 출력하세요. "
         + rules
@@ -179,11 +186,11 @@ def general_prompt(data: AnswerInput) -> str:
     )
 
 
-def _leaks(text: str) -> bool:
-    """The answer must not repeat its own instructions."""
-    rules = "".join((GENERAL + STYLE).split())
+def _leaks(text: str, rules: str = GENERAL + STYLE, size: int = 18) -> bool:
+    """The answer must not repeat its own instructions. Quoted samples are there to be repeated."""
+    rules = "".join(re.sub(r"‘[^’]*’", " ", rules).split())
     said = "".join(text.split())
-    return any(said[i : i + 18] in rules for i in range(max(0, len(said) - 17)))
+    return any(said[i : i + size] in rules for i in range(max(0, len(said) - size + 1)))
 
 
 def _unique(pairs):
@@ -242,16 +249,23 @@ class RngdAnswerer:
         self.client = client
 
     def __call__(self, data: AnswerInput) -> Draft | None:
-        show = data.on_text
+        show, asked = data.on_text, prompt(data)
+        rules = asked.rsplit("\n", 1)[0]  # The sources follow on the last line and may be repeated.
+
+        def preview(raw):
+            text = _clean(written(raw), data)
+            if not _leaks(text, rules, 30):
+                show(text)
+
         if show is None:
-            raw = self.client.generate(prompt(data))
+            raw = self.client.generate(asked)
         else:
-            raw = self.client.generate_stream(
-                prompt(data), lambda text: show(_clean(written(text), data))
-            )
+            raw = self.client.generate_stream(asked, preview)
         draft = parse(raw)
         if draft is None:
             return None
+        if _leaks(draft.answer, rules, 30):
+            return Draft(answer=draft.answer, citations=())  # Without a source it is never shown.
         return Draft(answer=_clean(draft.answer, data), citations=draft.citations)
 
     def general(self, data: AnswerInput) -> General:

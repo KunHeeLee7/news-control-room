@@ -19,7 +19,7 @@ _LINK = r"\s*(?:,\s*(?:and|or)?|to|and|or|through|-|~|–|—)\s*"
 # One scale word can serve a range or a list: $1.5 to $2 billion.
 _EN = re.compile(
     rf"(?:US)?\$\s*\(?{_NUM}\)?(?:[\s-]*{_WORD})?(?:{_LINK}(?:US)?\$\s*{_NUM}(?:[\s-]*{_WORD})?)*"
-    rf"|(?:USD\s*{_NUM}(?:[\s-]*{_WORD})?)|{_NUM}(?:[\s-]*{_WORD})?[\s-]*(?:dollars?\b|달러)",
+    rf"|(?:USD\s*{_NUM}(?:[\s-]*{_WORD})?)|{_NUM}(?:[\s-]*{_WORD})?[\s-]*(?:(?:U\.?S\.?\s*)?dollars?\b|달러)",
     re.IGNORECASE,
 )
 _EN_ITEM = re.compile(rf"({_NUM})\)?(?:[\s-]*({_WORD}))?", re.IGNORECASE)
@@ -32,6 +32,8 @@ _AMOUNT = rf"(?:{_PART}\s*)*{_NUM}\s*[천백십]?\s*[조억만]?"
 _KOREAN = re.compile(
     rf"(?<![\d.,])({_AMOUNT})\s*(?:달러\s*)?(?:(?:~|-|–|에서|부터)\s*({_AMOUNT})\s*)?(?:미국\s*)?달러"
 )
+_ONE_UNIT = re.compile(rf"({_NUM})\s*([천백십]?\s*[조억만]?)")
+_DENIED = re.compile(r"[^.!?\d]{0,15}?(?:아니|아닌|아닙)")
 _PERCENT = re.compile(
     rf"({_NUM})(?:{_LINK}{_NUM})*[\s|-]*(?:%|퍼센트|percent|basis points?|bps?\b)", re.IGNORECASE
 )
@@ -91,15 +93,30 @@ def _plain(text):
 
 def _found(text):
     """Yield (kind, value, start, end) for every amount with a recognised unit."""
+    korean = list(_KOREAN.finditer(text))
     for m in _EN.finditer(text):
-        scale = 0
+        if any(k.start() < m.start() and m.end() <= k.end() for k in korean):
+            continue  # 5,000달러 inside 4만 5,000달러 is not an amount of its own.
+        scale, scaled = 0, None
         for item in reversed(list(_EN_ITEM.finditer(m[0]))):
-            scale = _SCALE[item[2].lower()] if item[2] else scale
-            yield "$", _value(item[1]).scaleb(scale), *m.span()
+            value = _value(item[1])
+            if item[2]:
+                scale, scaled = _SCALE[item[2].lower()], value
+            elif scaled is not None and ("," in item[1] or value > scaled):
+                # $500,000 to $5 million is complete, while $3 and $2 billion may share the word.
+                yield "$", value, *m.span()
+                if "," in item[1]:
+                    continue
+            yield "$", value.scaleb(scale), *m.span()
     for m in _CENTS.finditer(text):
         yield "$", _value(m[1]) / 100, *m.span()
-    for m in _KOREAN.finditer(text):
-        for part in filter(None, m.groups()):
+    for m in korean:
+        first, last = m.groups()
+        shared = _ONE_UNIT.fullmatch(last.strip()) if last else None
+        # 15~20억 shares its unit. 5,000~1만 does not, because a range goes up.
+        if shared and re.fullmatch(_NUM, first.strip()) and _value(first.strip()) < _value(shared[1]):
+            first = first.strip() + shared[2]
+        for part in filter(None, (first, last)):
             yield "$", _korean(part), *m.span()
     for m in _PERCENT.finditer(text):
         basis = 100 if re.search("basis|bps?$", m[0], re.IGNORECASE) else 1
@@ -164,7 +181,11 @@ def unsupported(answer: str, sources, question: str = "") -> bool:
     checked = []
     for kind, value, start, end in _found(text):
         about = _ABOUT.search(text[:start]) or _ABOUT_AFTER.match(text, end)
-        checked.append(((kind, value.normalize()), _supported(kind, value, about, known, bare, units)))
-    # An answer may repeat the asked amount to correct it, but only next to a supported one.
-    asked = claims(question) if any(ok for _, ok in checked) else set()
-    return any(not ok and claim not in asked for claim, ok in checked)
+        ok = _supported(kind, value, about, known, bare, units)
+        checked.append(((kind, value.normalize()), ok, bool(_DENIED.match(text, end))))
+    # An answer may repeat the asked amount to correct it: 5억 달러가 아니라 5천만 달러예요.
+    asked = claims(question) if question else set()
+    right = {claim[0] for claim, ok, _ in checked if ok}
+    return any(
+        not ok and not (denied and claim in asked and claim[0] in right) for claim, ok, denied in checked
+    )

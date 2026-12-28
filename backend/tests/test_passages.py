@@ -234,6 +234,13 @@ def test_slow_model_does_not_block_other_questions(db):
         ("$1.5 to $2 billion", "15억~20억 달러"),
         ("25-percent", "25%"),
         ("25 cents", "0.25달러"),
+        ("$45,000", "4만 5,000달러"),
+        ("$305,200", "30만 5,200달러"),
+        ("$1.5 to $2 billion", "15~20억 달러"),
+        ("$1 million to $2 million", "100~200만 달러"),
+        ("$5,000 to $10,000", "5,000~1만 달러"),
+        ("$500,000 to $5 million", "50만 달러에서 500만 달러"),
+        ("12 billion U.S. dollars", "120억 달러"),
     ],
 )
 def test_same_amount_across_languages(english, korean):
@@ -289,6 +296,8 @@ def test_rounded_and_spelled_amounts(answer, source):
         ("100억 달러", "one billion dollars"),
         ("500 million 달러", "$50 million"),
         ("50여억 달러", "$50 million"),
+        ("1,200억 달러", "12 billion U.S. dollars"),
+        ("5,000억 달러", "$500,000 to $5 million"),
     ],
 )
 def test_spelled_and_mixed_magnitudes_are_checked(answer, source):
@@ -307,3 +316,7 @@ def test_question_amount_is_not_evidence():
     asked = "마이크론이 5억 달러 약속했어?"
     assert unsupported("네, 5억 달러를 약속했어요.", ["$50 million"], asked)
     assert not unsupported("5억 달러가 아니라 5천만 달러예요.", ["$50 million"], asked)
+    rate = ["$50 million at 5 percent"]
+    assert unsupported("네, 5억 달러를 약속했고 금리는 5%예요.", rate, asked)
+    assert unsupported("5억 달러를 약속했고 5천만 달러도 냈어요.", rate, asked)
+    assert not unsupported("500달러와 200만 달러예요.", ["fines of $500 and $2 million"])

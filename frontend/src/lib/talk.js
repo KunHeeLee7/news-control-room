@@ -16,8 +16,10 @@ export const companyKey = ({ event_id, revision }, ticker) => [event_id, revisio
 export const hasSource = (m) => !m.archived && Boolean(['general', 'chat'].includes(m.basis) || m.source || m.event_ids?.length || m.evidence?.length || m.extra_evidence?.length)
 
 // 다음 질문과 함께 보낼 최근 문답 6개. 자료에서 답을 못 찾은 질문(none)도 주제가 이어지게 넣고, 거절과 실패는 뺀다.
+// 숨긴 답(old)이 있으면 그 뒤의 문답만 보낸다. 서버가 모르는 문답이 섞이면 대화를 모두 버리기 때문이다.
 export const historyOf = (talk) =>
   talk
+    .slice(talk.findLastIndex((m) => m.old) + 1)
     .filter((m) => hasSource(m) || (!m.archived && m.basis === 'none' && m.answer))
     .slice(-6)
     .map(({ question, answer }) => ({ question, answer }))

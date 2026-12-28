@@ -286,6 +286,9 @@ export default function App() {
   // ───── 질문 ─────
   const watchStatus = watch.failed ? 'companies' : watch.status
   const matchOf = (eventId, t) => !FAILED[watchStatus] && links.get(eventId)?.firms.find((f) => f.ticker === t)?.match
+  // 답이 온 때의 기업 소식 목록. 방금 들어온 소식을 인용한 답을 다음 확인 전에 숨기지 않는다.
+  const checkedAt = useRef(null)
+  useEffect(() => { checkedAt.current = watch.checkedAt }, [watch.checkedAt])
   // 소식을 기업 기준으로 보면서 물으면 기업 공시까지 함께 묻는다.
   const ask = ({ event_id, ticker: t }, question, old) => {
     const event = event_id && eventOf(event_id)
@@ -298,16 +301,17 @@ export default function App() {
       target,
       scope: scopeOf({ card, match, event }),
       title: event ? event.title_ko : card?.title_ko,
+      seen: () => checkedAt.current,
       ...(match && { key: companyKey(card, t), expected: evidenceKey(match.evidence) }),
     }
-    send(to, about, question, old)
+    send(to, about, question, old, talkOf(event_id, t))
     go(to, { from: here })
   }
   // 저장된 답은 현재 소식과 기업 근거를 다시 확인한 뒤에만 표시한다.
   const talkOf = (eventId, t) => {
     const list = talks[chatPath(eventId, t)] ?? EMPTY
     // 기업 전체 대화에서는 인용한 소식이 그 기업과 더는 연결되지 않는 답만 숨긴다.
-    if (!eventId) return t && watch.loaded && !FAILED[watchStatus] ? hideOld(list, (m) => m.event_ids?.some((x) => !matchOf(x, t))) : list
+    if (!eventId) return t && watch.loaded && !FAILED[watchStatus] ? hideOld(list, (m) => m.seenAt !== watch.checkedAt && m.event_ids?.some((x) => !matchOf(x, t))) : list
     const card = links.get(eventId)?.card
     const event = eventOf(eventId)
     const match = t && matchOf(eventId, t)

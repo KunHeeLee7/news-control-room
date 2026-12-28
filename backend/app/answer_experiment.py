@@ -112,7 +112,7 @@ def check(db, client, rows):
                     result["answer_status"] == "answered"
                     and result["evidence"] == pair
                     and current.get("history") == number - 1
-                    and current.get("citations")
+                    and bool(current.get("citations"))
                 )
                 if number == 2:
                     passed = passed and all(
