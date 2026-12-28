@@ -351,7 +351,7 @@
     - B.3 허용 범위 안에서만 보조 출처를 시험한다. 근거가 부족하면 비활성으로 남기고 대안을 기록한다. 중복·오류·재수집·기존 경로 회귀를 확인한다.
     - 12/27 결과 · [기간별 실측·후보별 약관](검증결과.md#62-b-공급량과-이용-조건). 공식 발표 주간 10→14건, 발행기관 4곳 유지. GDELT 통계와 IR은 운영 미편입. SEC 10개사·IR 2곳·BLS 응답 13/13 성공. 30일 SEC 139건 중 선택 양식 10건. 12/27 민호 승인.
     - 관련 파일 · [PRD](prd-관심기업브리핑.md#11-실사용-서비스-전환), [수집기](../backend/app/us_feeds.py), [조사](../backend/app/supply_audit.py), [수집 시험](../backend/tests/test_us_feeds.py), [조사 시험](../backend/tests/test_supply_audit.py), [재생](audit62a.py), [독립 집계](audit62b.py), [실행 안내](../backend/README.md#62-b-보조-피드와-공급량-조사), [흐름](로직흐름도.md), [요약](../README.md), [개발 기록](개발기록.md#작업-62-b-공급량과-이용-조건)
-  - [ ] **6.2-C 관심 기업 수시 공시(8-K) 수집** · F7 · 구현과 자체 검증 완료, 팀 승인 대기 · [결과](검증결과.md#62-c-관심-기업-수시-공시) · [안내](../backend/README.md#62-c-관심-기업-수시-공시-수집)
+  - [x] **6.2-C 관심 기업 수시 공시(8-K) 수집** · F7 · 구현과 자체 검증 완료, 12/28 I2 감사와 보완을 거쳐 [I3](검증결과.md#i3-건희-수시공시-통합)에서 승인·통합 · [결과](검증결과.md#62-c-관심-기업-수시-공시) · [안내](../backend/README.md#62-c-관심-기업-수시-공시-수집)
   - [x] **6.3-A 신규·정정 공시 추적** · F3·F4·F6 · [판정 기준](검증결과.md#63-a)
     - 발행사별 마지막 확인 위치와 문서 식별자·공개 시각·정정 관계를 보존한다. 신규 문서와 기존 문서의 정정을 구분해 변경 목록을 6.4로 넘긴다.
     - 검증 · 주기 확인과 재시작 후 누락·중복 등록 0건. 색인 연결 후 추가·변경 문단만 새 임베딩하고 삭제·이동·변경 없는 문단 및 과거 판 인용을 대조한다.
@@ -491,13 +491,15 @@
 
 12/28 · [PRD 13절](prd-관심기업브리핑.md#13-일반-뉴스-대화와-기업-공시-대화-개선). I6의 정답표를 개발용 대화 사례로 사용하지 않는다. 미발표 항목은 미확인으로 남긴다.
 
+**현재 상태** · Q2·Q3의 코드는 반영했다. 질문별 원문·공시 검색, 기업 전체와 전체 소식 채팅, 일반 지식 구분, 금액 검사, 실시간 답변, 서버 재시작 뒤 이어 묻기다. [API 응답](API명세서.md#e-같은-질문을-세-가지-상황에서-확인하기)에 필드가 늘었고 뉴스 DB 구조는 그대로다. 고정 질문 15건은 API로 물어 [결과](검증결과.md#q-질문-답변과-이어-묻기)를 적었다. 변경 전 `develop`에서 같은 질문을 잰 기준값과 Chrome 채점이 없으므로 아래 항목은 열어 둔다.
+
 - [ ] **Q1 원인과 기준선** · App.jsx, NewsDetail.jsx, ask.py와 rngd_answer.py에서 일반 상세·전체 채팅·기업별 질문의 입력과 보류 경로를 구분한다. 백악관 해외 이전, 노동부 인력 허브, EIA 수력 등 3개 사건에서 말투 변형·영향 기업·중요성·근거 부족·후속을 각 1건씩 총 15건 고정한다. 답할 수 있는 범위와 허용 출처를 생성 전에 적고 같은 카드 판으로 전후 비교한다.
 - [ ] **Q2 근거 검색** · 일반 상세에 해당 판의 원문과 이미 검증된 기업별 근거를 연결한다. 필요 시 기업·공시일 제한 검색을 비교한다. 누락, 미래 공시, 다른 사건·기업 혼입을 측정한다. API 응답 또는 DB 변경안은 먼저 협의한다.
 - [ ] **Q3 답변과 재검증** · 질문 의도에 먼저 답한 사례, 단순 요약 반복, 불필요한 보류와 정당한 보류를 구분한다. 15건의 같은 질문으로 Chrome·실제 NPU를 다시 확인한다. 목표는 근거 없는 기업·숫자, 이전 사건 혼입, 미래 공시 사용 각 0건과 답변 가능 사례의 불필요한 보류·요약 반복 감소다. 기준선이 0이면 유지한다. 지연과 호출 수도 함께 비교한다.
 
 ### 공용 서버와 동시 접속
 
-12/28 순서 조정. 민호는 I5-F1 → I5-F2 → I5 잔여 검증 → I5-F3 → I5-F4 → 대화 개선 순으로 진행한다. 지석에게 I5-A·B 위임을 제안한다. 수락 전이며 실제 배포와 접속 시험은 뒤로 미룬다. I6·I7의 기존 승인 조건을 유지한다. 아래 부하와 시간은 시험 전 정한 제안값이며 실측 후 공개한다.
+12/28 순서 조정. 민호는 I5-F1 → I5-F2 → I5 잔여 검증 → I5-F3 → I5-F4 → 대화 개선 순으로 진행한다. I5-A·B는 지석이 맡아 배포와 접속 시험을 진행했다. 결과는 [서버 배포 작업 목록](deploy/tasks-prd-서버배포.md)에 있다. 로그인 없이 공개하고 화면과 API의 주소를 나눴으므로 아래 I5-A의 접근 제어, 같은 주소 조건과 다르다. 두 번째 외부 기기는 미확인이라 두 항목은 열어 둔다. I6·I7의 기존 승인 조건을 유지한다. 아래 부하와 시간은 시험 전 정한 제안값이며 실측 후 공개한다.
 
 - **분담 제안** · 공유된 통합 SHA에서 지석 전용 `feature/jiseok-deploy`를 만든 뒤 배포 설정·비대화형 실행·운영 문서·동시성 시험을 맡긴다. 민호는 수집·판정·대화·공시 검색을 맡는다. 공통 실행기·데이터 경로·인증 계약은 변경 전 협의한다. 통합 브랜치에서 직접 개발하지 않는다. main 반영과 외부 공개는 별도 승인이다.
 - **우선 검토** · [Railway 영구 볼륨](https://docs.railway.com/volumes)·[네트워크](https://docs.railway.com/networking/public-networking)·[Supabase Postgres](https://supabase.com/docs/guides/database/overview)·[pgvector](https://supabase.com/docs/guides/database/extensions/pgvector) 참조. Railway 단일 인스턴스와 영구 볼륨에 SQLite·Chroma·공시·잠금·장부를 보존한다. 기존 로컬 전용 바인딩과 허용 호스트, 플랫폼 포트, 서버 환경 설정, 첫 기동 시간, SEC·RNGD 외부 연결과 키 사용 범위, SQLite 잠금·복원, 종료 신호를 시험한다. Supabase를 검토하면 인증만 쓸지, DB까지 옮길지 나눈다. PostgreSQL·pgvector 전환은 이관·검색 동등성·복구 계획을 따로 승인한 뒤 진행한다.
@@ -527,7 +529,7 @@
     - 관련 파일 · [화면 검사](audit57.mjs), [조회](../frontend/src/lib/hooks.js)
   - [x] **6.6.2 목록 갱신과 선택 유지** · 열린 탭을 60초마다 다시 조회한다. 실패해도 받은 카드를 남기고 확인 시각과 재시도를 보여 준다. · [기록](개발기록.md#작업-661662-열어-둔-화면의-자동-갱신) · 12/27 지석 승인.
     - 검증 · 정상 연결에서 판정 저장 후 70초(간격 60초와 요청 제한 10초) 안에 표시한다. 겹친 요청, 중복 타이머, 이전 선택의 늦은 응답 반영 0건. 조회에 실패해도 카드와 쓰던 질문이 남고, 서버가 돌아오면 누르지 않아도 회복한다.
-    - 관련 파일 · [반복 조회](../frontend/src/lib/poll.js), [시험](../frontend/src/lib/poll.test.js), [조회](../frontend/src/lib/hooks.js), [화면](../frontend/src/App.jsx), [관심 기업](../frontend/src/components/WatchPane.jsx), [예시 응답](../frontend/src/api/mock.js)
+    - 관련 파일 · [반복 조회](../frontend/src/lib/poll.js), [시험](../frontend/src/lib/poll.test.js), [조회](../frontend/src/lib/hooks.js), [화면](../frontend/src/App.jsx), 관심 기업(이후 화면 재설계로 없어짐), [예시 응답](../frontend/src/api/mock.js)
   - [x] **6.6.3 사건 판과 근거** · 카드와 상세의 사건 ID·판, 기사와 공시 문단이 맞을 때만 보여 준다. · [기록](개발기록.md#작업-663664-읽는-동안-바뀐-소식과-쓰던-질문) · 12/27 지석 승인.
     - 검증 · 판이 다르면 최신 카드를 다시 받도록 안내한다. 새 판정을 기다리는 동안 카드가 목록에서 빠져도 이유를 알린다. 사건보다 늦게 나온 공시가 근거로 쓰이는지는 실제 자료로 6.6.5에서 확인한다.
     - 관련 파일 · [상세](../frontend/src/components/BriefingDetail.jsx), [화면](../frontend/src/App.jsx), [화면 검사](audit57.mjs)
@@ -539,7 +541,7 @@
     - 검증 · 같은 사건 ID·판·티커로 작업자 기록, API, 화면의 UTC 시각을 맞춘다. 너비 390·1366·1920px, 서버 중단과 복구, 작업자만 멈춘 경우를 나눠 기록한다. 사건보다 늦게 나온 공시를 근거로 쓴 카드가 있으면 중단하고 민호에게 알린다.
     - 12/27 결과 · 실제 자료로 두 기업, 갱신, 근거, 서버 중단과 복구, 창 너비를 확인하고 화면 문제 8건을 고쳤다. **기업 질문은 같은 카드에서 4개 중 1개만 답해 미달이다.** 공시를 찾는 단계부터 답하는 단계까지 정보가 어디서 빠지는지 확인하고, 민호와 맞춰 고친 뒤 다시 확인한다. 화면 수정은 12/27 지석이 먼저 커밋하기로 했다. 새 발표 알림은 미확인이다. · [기록](개발기록.md#작업-665-실제-뉴스와-공시로-확인)
     - 12/27 재확인 · [이슈 1번](https://github.com/KunHeeLee7/news-control-room/issues/1)을 고쳤다. 질문에도 발표 원문 문장을 넘긴다. 실제 화면의 같은 카드에서 질문 3개에 답하고 자료 밖 질문은 보류해 기준을 채웠다. 새 발표 알림은 여전히 미확인이라 6.8에서 새 발표를 추적할 때 함께 확인한다. · [결과](검증결과.md#665-실제-뉴스와-공시--1227)
-    - 관련 파일 · [질문](../backend/app/ask.py), [질문 시험](../backend/tests/test_ask.py), [검증 결과](검증결과.md), [개발 기록](개발기록.md), [화면](../frontend/src/App.jsx), [관심 기업](../frontend/src/components/WatchPane.jsx), [카드](../frontend/src/components/NewsCard.jsx), [핵심 값](../frontend/src/lib/figure.js), [목록 정리](../frontend/src/lib/watchlist.js), [조회](../frontend/src/lib/hooks.js), [화면 검사](audit57.mjs)
+    - 관련 파일 · [질문](../backend/app/ask.py), [질문 시험](../backend/tests/test_ask.py), [검증 결과](검증결과.md), [개발 기록](개발기록.md), [화면](../frontend/src/App.jsx), 관심 기업(이후 화면 재설계로 없어짐), [카드](../frontend/src/components/NewsCard.jsx), [핵심 값](../frontend/src/lib/figure.js), [목록 정리](../frontend/src/lib/watchlist.js), [조회](../frontend/src/lib/hooks.js), [화면 검사](audit57.mjs)
 - [ ] **6.7 팀원용 단일 실행 명령** · F6~F9 · 12/27 지석 승인. Windows는 미확인
   - 선수 도구·네트워크·예산을 명시하고 키 외의 주소·모델·차원은 검증된 기본 설정에서 읽는다. 이어서 한 명령으로 의존성, 키 숨김 입력, DB 전환·백업, 공시 준비, 서버·작업자·화면 시작과 종료를 관리한다. 개인 경로, 다른 작업 폴더, 수동 DB 복사를 제거한다.
   - 검증 · 공백이 있는 경로에서 첫 실행과 재실행, 키 누락·오류, 포트 충돌, 중단 후 재개를 시험한다. 사용자에게 실패 위치와 복구 방법 표시, 키의 로그·웹 번들·명령행 노출 0건, 종료 후 남은 자식 프로세스 0개. 기존 /health 응답만으로 성공 표시 금지. 수집·색인·작업자·키의 준비 상태와 마지막 성공 시각을 각각 확인한다.
@@ -636,7 +638,7 @@
 | 5.7-A | [독립 감사](프론트감사-5.7-A.md), [재현 검사](audit57.mjs), [API](API명세서.md) | [기록](개발기록.md#작업-57-a-지석-프론트-독립-감사) |
 | 5.7-B | [화면 실행법](../frontend/README.md) | [작업 트리와 복귀 방법](개발기록.md#작업-57-b-통합-작업-공간과-기준-버전-고정) |
 | 5.7-C | [상세 조회](../backend/app/db.py), [명세](API명세서.md), [서버 검사](../backend/tests/test_api.py), [대화](../frontend/src/lib/talk.js), [링크 검사](../frontend/src/lib/url.js), [화면 검사](audit57.mjs) | [세부 파일](#57-c-세부-계획과-검증-기준) · [결과](개발기록.md#작업-57-c6-독립-검사-재실행) |
-| 5.7-D | [검증 실행](../backend/browser57.cmd), [시연 도구](../backend/tests/browser57.py), [창 크기](../frontend/src/index.css), [메뉴](../frontend/src/App.jsx), [스크롤](../frontend/src/lib/hooks.js), [카드](../frontend/src/components/BriefingCard.jsx), [상세](../frontend/src/components/BriefingDetail.jsx), [목록](../frontend/src/components/ListPane.jsx), [기업 표시](../frontend/src/lib/watchlist.js), [단위 검사](../frontend/src/lib/watchlist.test.js), [빌드 검사](audit57.mjs) | [브라우저 기록](개발기록.md#작업-57-d-실제-브라우저-검증) |
+| 5.7-D | [검증 실행](../backend/browser57.cmd), [시연 도구](../backend/tests/browser57.py), [창 크기](../frontend/src/index.css), [메뉴](../frontend/src/App.jsx), [스크롤](../frontend/src/lib/hooks.js), 카드(이후 화면 재설계로 없어짐), [상세](../frontend/src/components/BriefingDetail.jsx), 목록(이후 화면 재설계로 없어짐), [기업 표시](../frontend/src/lib/watchlist.js), [단위 검사](../frontend/src/lib/watchlist.test.js), [빌드 검사](audit57.mjs) | [브라우저 기록](개발기록.md#작업-57-d-실제-브라우저-검증) |
 | 5.7-E | [화면](../frontend/README.md), [서버](../backend/app/main.py), [명세](API명세서.md) | 작업 트리 기준, 브라우저 기록과 실제 요청 대조 |
 | 5.8 | [인계 안내](인계리허설.md), [검증 결과](검증결과.md) | 재현·발표 검수표 |
 
