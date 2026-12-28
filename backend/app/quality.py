@@ -20,7 +20,7 @@ def enrich(db, event):
             """SELECT a.body_text FROM articles a JOIN event_versions v
           ON a.id=v.article_id AND a.event_id=v.event_id WHERE a.id=? AND v.event_id=?
           AND v.revision=? AND a.source_kind='official' AND a.state='done'
-          AND v.prompt_version='news-card-v4'""",
+          AND v.prompt_version IN ('news-card-v4','news-card-v5')""",
             (event.article_id, event.event_id, event.revision),
         ).fetchone()
     if row and row[0]:

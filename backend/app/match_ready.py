@@ -36,7 +36,8 @@ def candidates(db, companies, prompt_version):
                 f"""SELECT m.event_id,m.revision,m.company_id FROM event_companies m
                 JOIN events e ON e.id=m.event_id AND e.revision=m.revision
                 JOIN event_versions v ON v.event_id=m.event_id AND v.revision=m.revision
-                WHERE m.state='pending' AND m.company_id IN ({marks}) AND v.prompt_version IN ('news-card-v1','news-card-v2','news-card-v3',?)
+                WHERE m.state='pending' AND m.company_id IN ({marks})
+                  AND v.prompt_version IN ('news-card-v1','news-card-v2','news-card-v3','news-card-v4',?)
                 ORDER BY m.match_id""",
                 (*companies, prompt_version),
             )

@@ -36,6 +36,56 @@ def test_same_quantity(source, same):
 
 
 @pytest.mark.parametrize(
+    ("source", "translation"),
+    [
+        ("above the five-year average", "5년 평균을 웃돌았다."),
+        ("its three-year average", "지난 3년간의 평균"),
+        ("10-year average", "10년간 평균"),
+        ("Five-year average", "５년 평균"),
+        ("the two-year average", "2년 평균치"),
+    ],
+)
+def test_average_window_is_a_single_claim(source, translation):
+    assert _numbers(source) == _numbers(translation) and len(_numbers(source)) == 1
+
+
+@pytest.mark.parametrize(
+    ("source", "wrong"),
+    [
+        ("the five-year average", "5년 동안 늘었다."),
+        ("the five-year average", "5년 전"),
+        ("the five-year average", "5년"),
+        ("the five-year average", "5배"),
+        ("the five-year average", "5개 주"),
+        ("the five-year average", "6년 평균"),
+        ("the five-year average", "-5년 평균"),
+        ("the five-year average", "5년 평균보다 5% 증가"),
+        ("the twenty-five-year average", "5년 평균"),
+        ("a twenty five-year average", "5년 평균"),
+        ("the five-year high", "5년 평균"),
+        ("a five-year agreement", "5년 평균"),
+        ("5 years of data", "5년 평균"),
+        ("the 15-year average", "5년 평균"),
+        ("the 5-year average", "5년 만기"),
+    ],
+)
+def test_window_cannot_authorize_other_units_or_durations(source, wrong):
+    assert _numbers(wrong) - _numbers(source)
+
+
+def test_failed_average_repair_preserves_original_source_and_hides_draft():
+    job = {"article_id": 77, "title": "Inventory", "body": "Above the five-year average."}
+    client = Mock()
+    good = CARD | {"summary_ko": "재고가 예년 평균을 웃돌았다."}
+    client.generate_json.side_effect = [CARD | {"summary_ko": "미확인수치 964년 평균"}, good]
+    assert draft_card(client, job, SimpleNamespace(action="create")) == good
+    first, second = client.generate_json.call_args_list
+    assert first.args[1] == second.args[1]
+    assert "평균" in second.args[0] and "964" not in str(second)
+    assert "미확인수치" not in str(second)
+
+
+@pytest.mark.parametrize(
     "wrong",
     [
         "38,100 Bcf",

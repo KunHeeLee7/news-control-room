@@ -111,6 +111,8 @@ def test_missing_and_failed_evidence_do_not_generate(db, state):
     "ticker,name,line,card,passed",
     [
         ("CHIP", "Chip Works", "Chip Works pledged 1 billion dollars.", "news-card-v4", True),
+        ("CHIP", "Chip Works", "Chip Works pledged 1 billion dollars.", "news-card-v5", True),
+        ("META", "Meta Platforms", "The founding partners include Meta.", "news-card-v5", True),
         ("META", "Meta Platforms", "The founding partners include Meta.", "news-card-v4", True),
         ("CHIP", "Chip Works", "Another company pledged 1 billion dollars.", "news-card-v4", False),
         ("CHIP", "Chip Works", "Chip Works pledged 1 billion dollars.", "older-card", False),

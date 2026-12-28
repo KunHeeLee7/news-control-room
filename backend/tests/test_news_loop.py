@@ -155,14 +155,15 @@ def test_lease_and_interrupted_company_resume(db, index, monkeypatch):
     assert rows(db, "select count(*) from event_versions") == [(1,)]
 
 
-def test_v1_pending_recovers_without_republishing(db, index):
+@pytest.mark.parametrize("version", ["news-card-v1", "news-card-v4"])
+def test_pending_recovers_without_republishing(db, index, version):
     add(db, "later")
     stub = Stub()
     stub.replies = [LABEL, CARD, VECTOR, LINKED]
     m = metered(db, stub)
     assert tick(db, m)["matches"] == {"pending": 1}
     with db.transaction(True) as c:
-        c.execute("update event_versions set prompt_version='news-card-v1'")
+        c.execute("update event_versions set prompt_version=?", (version,))
     assert tick(db, m, index)["matches"] == {"indirect": 1}
     assert len(m.ids) == 4
 

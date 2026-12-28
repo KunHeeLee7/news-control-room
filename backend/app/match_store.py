@@ -54,7 +54,7 @@ def _mention(body, name, *, position=0):
 def _snapshot(c, event_id, revision, company_id):
     row = c.execute(
         """SELECT v.snapshot_json, v.article_id, a.published_at, a.publisher, a.title, a.url, co.ticker,co.name_en,
-               CASE WHEN v.prompt_version='news-card-v4' AND a.source_kind='official'
+               CASE WHEN v.prompt_version IN ('news-card-v4','news-card-v5') AND a.source_kind='official'
                     THEN a.body_text END AS official_text
            FROM event_versions v
            JOIN articles a ON a.id=v.article_id AND a.event_id=v.event_id AND a.state='done'
