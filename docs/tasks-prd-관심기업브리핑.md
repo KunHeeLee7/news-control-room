@@ -477,6 +477,11 @@
     - 12/28 [F3 검사 결과](검증결과.md#i5-f3-기사-발행-실패-재검증) · 비교 기간의 표기 오류 재현과 보완. 사본 모의 응답 6종과 중복 제외 자동 검사 350개 통과. 첫 연결 실패 후 민호 PC에서 실제 Gemma 2/2 성공. 시험 DB에서 초안 발행 1건, 보정·중복 0건. 운영 77번은 미재처리. 민호가 사본 검증과 수정분을 승인했다.
   - [ ] **I5-F4 공시 금액·기간·조건** · 별도 승인 후 109번의 공시 조건과 질문 근거를 대조한다. 61번의 잠재 위험 과장도 별도 검토한다.
 
+  - [x] **I5-UI 관심 기업 중심 화면 통합** · 12/28 민호가 건희의 `feature/frontend-redesign`을 통합 브랜치에 반영하고 검증하도록 요청했다. [화면 기준](prd-관심기업브리핑.md#i5-ui-관심-기업-중심-화면-통합) · [검증 결과](검증결과.md#i5-ui-관심-기업-중심-화면-통합)
+    - GitHub 양쪽 끝 커밋과 공통 조상, 변경 경로 및 충돌을 확인한다. I5-F4 미커밋 작업과 인덱스는 분리한다.
+    - 프론트 단위 시험·린트·예시와 서버 빌드, 백엔드 회귀 및 별도 브라우저에서 기업 전환·근거·이어 묻기·장애 복구·모바일을 확인한다. 실패와 보완, 미확인을 구별해 기록한다. 결과 승인 전에는 체크·커밋하지 않는다.
+    - 12/28 검증 후 민호의 develop 반영 요청 · 격리 병합 충돌 0건. 기업 단독 질문 422와 동일 사건의 기업 대화 혼재를 재현해 보완했다. 화면 35개, Chrome 17개 시나리오, 서버 1,570개 통과·Windows에서 2개 생략. [개발 기록](개발기록.md#i5-ui-관심-기업-중심-화면-통합) · 리디자인과 통합 보완을 `develop`에 반영했다. 운영 배포는 별도다.
+
 ### 대화 품질 우선 개선
 
 12/28 · [PRD 13절](prd-관심기업브리핑.md#13-일반-뉴스-대화와-기업-공시-대화-개선). I6의 정답표를 개발용 대화 사례로 사용하지 않는다. 미발표 항목은 미확인으로 남긴다.
@@ -585,6 +590,7 @@
 
 | 작업 | 현재 파일 | 예정 파일 |
 |---|---|---|
+| I5-UI | [화면 및 파일 안내](../frontend/README.md), [연결](../frontend/src/App.jsx), [기업](../frontend/src/components/WatchPages.jsx), [공시](../frontend/src/components/BriefingDetail.jsx), [방](../frontend/src/components/ChatRoom.jsx), [메뉴](../frontend/src/components/Sidebar.jsx), [상태](../frontend/src/lib/hooks.js), [주소](../frontend/src/lib/route.js), [대화](../frontend/src/lib/talk.js) | [주소 시험](../frontend/src/lib/route.test.js), [대화 시험](../frontend/src/lib/talk.test.js), [검증](검증결과.md#i5-ui-관심-기업-중심-화면-통합) |
 | 6 | [단계별 관련 파일](#6-실사용-서비스), [감사](실사용감사-6.0.md) | 수집·공시 준비·운영·실행과 재현 검사는 해당 단계에서 확정 |
 | 0 | [DB 함수](../backend/app/db.py), [기업 관계](ERD.md), [화면 통신](../frontend/src/api/index.js), [기존 테스트](../backend/tests/test_db.py), [예시 생성](../backend/app/seed_demo.py), [화면 검사](../frontend/package.json), [AGENTS.md](../AGENTS.md), [기획서](prd-관심기업브리핑.md), [API 명세](API명세서.md), [개발 기록](개발기록.md) | 기존 문서에 기록 |
 | 1.1 | [백업과 복원](../backend/app/snapshots.py), [DB 연결](../backend/app/db.py), [복구 시험](../backend/tests/test_migration.py), [후속 이력 시험](../backend/tests/test_db.py), [사용법](../backend/README.md), [개발 기록](개발기록.md#작업-11-검증) | 승인 완료 |
