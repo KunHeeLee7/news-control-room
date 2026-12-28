@@ -146,18 +146,21 @@ def _download(client, url, clock):
     return request_bytes(client, url, clock)
 
 
+def retry_at(response, clock):
+    wait = response.headers.get("retry-after", "").strip()
+    if wait:
+        try:
+            return clock() + timedelta(seconds=int(wait)) if wait.isdigit() else _date(wait)
+        except (ValueError, OverflowError, FeedError):
+            pass
+    return None
+
+
 def request_bytes(client, url, clock):
     """Read a fixed, caller-approved feed or a validated Fed detail URL."""
     with client.stream("GET", url, follow_redirects=False) as response:
         if response.status_code != 200:
-            wait = response.headers.get("retry-after", "").strip()
-            retry = None
-            if wait:
-                try:
-                    retry = clock() + timedelta(seconds=int(wait)) if wait.isdigit() else _date(wait)
-                except (ValueError, OverflowError, FeedError):
-                    pass
-            raise FeedError(f"http_{response.status_code}", retry)
+            raise FeedError(f"http_{response.status_code}", retry_at(response, clock))
         data = bytearray()
         for chunk in response.iter_bytes(chunk_size=65536):
             data.extend(chunk)

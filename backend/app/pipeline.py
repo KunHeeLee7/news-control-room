@@ -30,6 +30,12 @@ key_value는 예를 들어 무역 협상, 금리 결정처럼 한국어로 풀�
 "why_ko":"중요한 이유","good_ko":"기대 요인","worry_ko":"주의할 점",
 "importance":3,"importance_reason":"중요도 근거"}"""
 
+# A filing title is only a form heading, e.g. "Other Events" for a merger.
+COMPANY_CARD = """
+이번 자료는 기업이 직접 제출한 공시다. 원문 제목은 서식의 항목 이름이므로 번역해서 쓰지 않는다.
+title_ko에는 본문에서 실제로 일어난 일을 회사 이름과 함께 쓴다. 회사 이름은 {name}(으)로 쓴다.
+숫자는 어떤 값에도 쓰지 않는다. 분기와 회계연도는 '이번 분기', '이번 회계연도'처럼 쓴다."""
+
 # A conservative lexical check, not a semantic verification of the entire statement.
 _NUMBER = re.compile(
     r"[$€£₩]?[+−-]?\d+(?:,\d{3})*(?:\.\d+)?(?:\s?(?:%포인트|%p|%|bp|년|월|일|분기|명|달러|원|배|[만억조](?:원|달러|명)?))?",
@@ -72,7 +78,10 @@ def draft_card(client, job, match):
     source = card_source(job)
     allowed = _numbers("\n".join(source.values()))
     data = json.dumps({"action": match.action, "source": source}, ensure_ascii=False)
-    system = CARD_SYSTEM
+    base = CARD_SYSTEM
+    if job.get("issuer_name"):
+        base += COMPANY_CARD.format(name=job["issuer_name"])
+    system = base
     for attempt in range(2):
         code = "invalid_json"
         try:
@@ -98,7 +107,7 @@ def draft_card(client, job, match):
         job.get("diagnostics", []).append(
             {"article_id": job["article_id"], "stage": "card", "code": code}
         )
-        system = CARD_SYSTEM + (
+        system = base + (
             f"\n직전 검증 오류는 {code}입니다. 같은 필드로 처음부터 다시 작성하세요. "
             "importance만 정수로 쓰고 나머지 값은 숫자와 기호 없이 짧은 한국어로 쓰세요. "
             "각 값은 한 문장, 요약은 최대 백 자, 핵심 항목과 핵심 값은 열 자 이내로 쓰세요."
@@ -141,6 +150,7 @@ class NewsWorker:
             if c.execute("PRAGMA user_version").fetchone()[0] != 4:
                 raise ValueError("Worker requires SQLite v4")
             registered = dict(c.execute("SELECT company_id,name_en FROM companies"))
+            self.names_ko = dict(c.execute("SELECT company_id,name_ko FROM companies"))
             if not set(self.companies) <= registered.keys():
                 raise ValueError("Unknown company")
             self.names = tuple(registered[k] for k in self.companies)
@@ -230,6 +240,7 @@ class NewsWorker:
         scope = self.sources.get(job["source_id"], SourceScope())
         issuer = scope.company_id
         job["country"] = scope.country
+        job["issuer_name"] = self.names_ko.get(issuer)
         job["institution"] = f"issuer:{issuer}" if issuer else scope.institution
         try:
             label = label_article(self.client, job, company_release=issuer is not None)

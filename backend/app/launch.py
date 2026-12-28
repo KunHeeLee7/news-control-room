@@ -38,7 +38,7 @@ from .db import LIVE, ROOT, Database, stamp, time_of
 from .filing_index import FilingIndex, IndexUnavailable
 from .index_repair import inspect
 from .main import create_rngd_app
-from .service_status import clock, look, settling, show
+from .service_status import CURRENT, clock, look, settling, show
 from .vectors import default_folder
 
 HOST = "127.0.0.1"
@@ -554,7 +554,8 @@ def watch(stop, server, worker, view, url):
                     say("바뀌는 것이 있으면 알려 드립니다." + " Enter를 누르면 다시 보여 줍니다." * asks)
                 for name, (state, text) in parts.items():
                     # While the index is partial, SEC can recover or fail independently.
-                    notice = (state, text) if name == "공시" and state == "부분" else state
+                    detail = name == CURRENT or (name == "공시" and state == "부분")
+                    notice = (state, text) if detail else state
                     if seen.get(name, notice) != notice:
                         say(f"[{clock(stamp())}] {name}: {text}")
                     seen[name] = notice

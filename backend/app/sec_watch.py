@@ -10,7 +10,17 @@ from pathlib import Path
 import httpx
 
 from .db import LIVE, stamp, time_of
-from .sec_annual import COMPANIES, HOME, UNCHANGED_ITEMS, Problem, download, record, secret, url_for
+from .sec_annual import (
+    COMPANIES,
+    HOME,
+    UNCHANGED_ITEMS,
+    Problem,
+    annual_client,
+    download,
+    record,
+    secret,
+    url_for,
+)
 
 # No connection was made, so the other companies would only wait for the same answer.
 UNREACHED = {"ConnectError", "ConnectTimeout"}
@@ -158,7 +168,8 @@ def main():
     cycle = 0
     with httpx.Client(
         timeout=40, trust_env=False, headers={"User-Agent": f"NewsControlRoom student project {contact}"}
-    ) as client:
+    ) as raw_client:
+        client = annual_client(raw_client, home)
         while True:
             cycle += 1
             report = scan(folder, manifest, client)

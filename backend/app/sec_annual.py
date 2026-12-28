@@ -16,6 +16,7 @@ from dotenv import dotenv_values
 
 from . import rngd
 from .db import LIVE, stamp, time_of
+from .sec_wait import SecClient
 from .supply_audit import COMPANIES
 
 HOME = LIVE.parent / "check63"
@@ -116,6 +117,10 @@ def candidates(key, doc, at):
     return sorted(rows, key=lambda r: (r["accepted"], r["number"]), reverse=True)
 
 
+def annual_client(client, home):
+    return SecClient(client, home, clock=time_of, error=lambda code, until: Problem(code))
+
+
 def download(client, url):
     with client.stream("GET", url, follow_redirects=False) as r:
         if r.status_code != 200:
@@ -199,12 +204,15 @@ def capture(folder, contact, *, transport=None, pause=time.sleep, accept=None, a
         trust_env=False,
         transport=transport,
         headers={"User-Agent": f"NewsControlRoom student project {contact}"},
-    ) as client:
+    ) as raw_client:
+        client = annual_client(raw_client, folder.parent if folder.name == "sec" else folder)
 
         def fetch(url):
             pause(1)
-            report["requests"] += 1
-            return download(client, url)
+            try:
+                return download(client, url)
+            finally:
+                report["requests"] = client.requests
 
         for key, cik in COMPANIES.items():
             entry = {"status": "not_requested", "skipped": []}
@@ -273,9 +281,12 @@ def capture(folder, contact, *, transport=None, pause=time.sleep, accept=None, a
                 except (ValueError, KeyError, TypeError, OSError, httpx.HTTPError) as exc:
                     entry["status"] = type(exc).__name__
             print(key, entry["status"], entry.get("period", ""), entry.get("size", ""), flush=True)
-            record(folder / "progress.json", report)
-    record(folder / "progress.json", report)
-    record(folder / "manifest.json", report)
+            if client.requests:
+                record(folder / "progress.json", report)
+    # A local refusal must not replace a good baseline with an empty pass.
+    if client.requests or all(r["status"] == "saved" for r in report["companies"].values()):
+        record(folder / "progress.json", report)
+        record(folder / "manifest.json", report)
     return report
 
 

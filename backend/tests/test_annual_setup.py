@@ -3,6 +3,7 @@
 import hashlib
 import random
 from contextlib import closing
+from datetime import timedelta
 
 import httpx
 import pytest
@@ -266,7 +267,10 @@ def test_catalog_from_checked_progress_without_network(tmp_path, bad):
 
 
 @pytest.mark.parametrize("bad", [None, b"damaged"])
-def test_raw_only_retries_and_preserves_healthy_companies(tmp_path, bad):
+def test_raw_only_retries_and_preserves_healthy_companies(tmp_path, bad, monkeypatch):
+    from test_news_loop import wall_clock
+
+    clock = wall_clock(monkeypatch, AT)
     rows = stored_downloads(tmp_path)
     old = rows["NVDA"]
     path = tmp_path / (old["sha256"] + ".htm")
@@ -296,6 +300,14 @@ def test_raw_only_retries_and_preserves_healthy_companies(tmp_path, bad):
         if status != "saved":
             assert set(sec.source_issues(tmp_path)) == {"NVDA"}
             assert (path.read_bytes() if path.exists() else None) == bad
+        if status == "http_429":
+            before = (tmp_path / "manifest.json").read_bytes()
+            clock["wall"] += timedelta(minutes=14)
+            blocked = service_capture(tmp_path, reply, {})
+            assert blocked["requests"] == 0 and requests == [old["url"]]
+            assert blocked["companies"]["NVDA"]["status"] == "http_429"
+            assert (tmp_path / "manifest.json").read_bytes() == before
+            clock["wall"] += timedelta(minutes=1)
     assert requests == [old["url"]] * 3
     assert not sec.source_issues(tmp_path)
     assert service_capture(tmp_path, reply, {})["requests"] == 0

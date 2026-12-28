@@ -497,9 +497,16 @@ def test_service_restores_one_raw_on_next_sec_check(home, monkeypatch, capsys):
         return client(**(kwargs | {"transport": httpx.MockTransport(reply)}))
 
     monkeypatch.setattr(httpx, "Client", make_client)
+    from test_news_loop import wall_clock
+
+    clock = wall_clock(monkeypatch, time_of())
     assert launch.filings(db, MAIL) == 1
     assert not launch.downloaded(db) and not raw.exists()
     assert "백업 준비가 미완료" in capsys.readouterr().out
+    clock["wall"] += timedelta(minutes=14)
+    assert news_loop.sync_sec(db, object(), MAIL) == {"AAPL": "http_503"}
+    assert urls == [entry["url"]] and not raw.exists()
+    clock["wall"] += timedelta(minutes=1)
     assert news_loop.sync_sec(db, object(), MAIL) == {"AAPL": "ok"}
     assert launch.downloaded(db) and raw.read_bytes() == html()
     assert launch.filings(db, MAIL) == 1

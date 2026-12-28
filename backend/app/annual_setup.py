@@ -35,8 +35,10 @@ QUERIES = {
 }
 
 
-def prepare(db, folder, report):
-    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+def prepare(db, folder, report, *, manifest=None):
+    # A local SEC pause can leave the previous on-disk catalog intact or absent.
+    if manifest is None:
+        manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
     groups = {}
     for key in COMPANIES:
         info = manifest["companies"].get(key, {})
@@ -213,12 +215,13 @@ def setup(mode, *, service=False, contact=None):
     """Run one pass. The returned report carries the failure code for the caller to explain."""
     home = LIVE.parent / "annual" if service else HOME
     db = Database(LIVE if service else home / "trial.sqlite3")
+    manifest = None
     if mode == "run":
         contact = contact or secret("SEC contact email: ")
         if service:
-            recover_catalog(db, contact)
+            manifest = recover_catalog(db, contact)
         else:
-            capture(home / "sec", contact, accept=extract)
+            manifest = capture(home / "sec", contact, accept=extract)
     report = {
         "utc": stamp(),
         "scope": "service" if service else "trial",
@@ -233,7 +236,7 @@ def setup(mode, *, service=False, contact=None):
     start = monotonic()
     report["status"] = "incomplete"
     try:
-        groups = prepare(db, home / "sec", report)
+        groups = prepare(db, home / "sec", report, manifest=manifest)
         record(output, report)
         if mode != "prepare":
             with closing(FilingIndex(db, model=MODEL, dimension=DIM)) as index:

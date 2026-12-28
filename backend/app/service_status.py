@@ -7,9 +7,11 @@ from datetime import timedelta
 
 import httpx
 
+from . import company_filings
 from .db import LIVE, stamp, time_of
 from .fed_feed import FEED
 from .sec_annual import COMPANIES
+from .sec_wait import STOP, read_wait
 from .sec_watch import UNREACHED
 from .storage_policy import WARN
 from .us_feeds import FEEDS
@@ -135,7 +137,7 @@ def filing_part(cycles, ready, checks=None):
         status = "확인 못 함"
         message = f"SEC 확인 실패 {clock(sec['at'])} (성공 {good}/{total}). {when} 다시 확인합니다."
     else:
-        status, message = "정상", f"SEC 새 공시는 {clock(sec['at'])}에 모두 확인했습니다."
+        status, message = "정상", f"SEC 연차공시는 {clock(sec['at'])}에 모두 확인했습니다."
 
     if index.get("state") == "unavailable":
         return "부분", f"공시 색인을 열 수 없습니다. {message}"
@@ -147,6 +149,92 @@ def filing_part(cycles, ready, checks=None):
         return ("확인 못 함" if status == "확인 못 함" else "미확인"), f"색인 재확인 전입니다. {message}"
     label = "정상. " if status == "정상" else ""
     return status, f"{label}공시 색인 {count}/{total}개사 확인 {clock(index['at'])}. {message}"
+
+
+CURRENT = "수시공시(8-K)"
+
+
+def current_part(db, report, sources, worker_state):
+    """Polls can outlive the three-second round. Check the committed issuer rows."""
+    if report.get("scope") != "service" or not report.get("companies"):
+        return None
+    selected = company_filings.sources(db, report["companies"])
+    if not selected:
+        return None
+    now = time_of()
+    rows = {r["feed_url"]: r for r in sources}
+    try:
+        refusal = read_wait(db.path.parent / "annual/sec-wait.json")
+        # Older databases may only have a refusal on an issuer no longer selected.
+        for key in COMPANIES:
+            row = rows.get(company_filings.feed_url(key))
+            if row and row["last_error"]:
+                code, _, until = row["last_error"].partition("|")
+                if code in STOP and (not refusal or time_of(until) > refusal[1]):
+                    refusal = code, time_of(until)
+        if refusal and refusal[1] > now:
+            return "대기", f"SEC 공동 대기({refusal[0]}). {clock(refusal[1])} 이후 다시 확인합니다."
+    except (OSError, ValueError, TypeError, OverflowError):
+        return "미확인", "SEC 대기 기록을 확인할 수 없습니다."
+    problems = []
+    for url, issuer in selected.items():
+        row = rows.get(url)
+        reason = issuer_issue(row, now, refusal)
+        if reason:
+            problems.append(f"{issuer['ticker']} {reason}")
+    count = len(selected)
+    if problems:
+        state = "부분" if len(problems) < count else "확인 못 함"
+        return state, f"확인 {count - len(problems)}/{count}개사. " + ", ".join(problems)
+    if worker_state != "정상":
+        return "미확인", "작업자가 응답하면 다시 확인합니다."
+    for cycle in reversed(report["cycles"]):
+        poll = cycle.get("sources", {}).get("sec", {})
+        if poll.get("status") in ("error", "ok"):
+            if poll["status"] == "ok":
+                break
+            # A retry can finish after the round. Only failed issuers need a newer success.
+            failed = {
+                ticker
+                for ticker, entry in poll.get("companies", {}).items()
+                if entry.get("status") == "error"
+            }
+            started = cycle.get("start") or cycle["end"]
+            if any(
+                rows[url]["last_success_at"] <= started
+                for url, issuer in selected.items()
+                if not failed or issuer["ticker"] in failed
+            ):
+                return "확인 못 함", "최근 수집 오류가 발생해 다시 확인해야 합니다."
+            break
+    return "정상", f"정상. {count}/{count}개사 확인."
+
+
+def issuer_issue(row, now, refusal):
+    if not row:
+        return "미확인"
+    if not row["enabled"]:
+        return "중지"
+    if row["last_error"]:
+        return "확인 실패"
+    if not row["last_success_at"]:
+        return "미확인"
+    try:
+        at = time_of(row["last_success_at"])
+        if refusal and at < refusal[1]:
+            return "대기 후 미확인"
+        if not timedelta() <= now - at <= timedelta(minutes=company_filings.INTERVAL, seconds=STUCK):
+            return "최근 확인 필요"
+        cursor = json.loads(row["cursor_value"] or "{}")
+        if not isinstance(cursor, dict):
+            return "기록 확인 필요"
+        if cursor.get("failing"):
+            return "원문 재시도 중"
+        if cursor.get("skipped") or cursor.get("rejected"):
+            return "격리 건 있음"
+    except (ValueError, TypeError, OverflowError):
+        return "기록 확인 필요"
+    return None
 
 
 def source_part(row):
@@ -177,7 +265,7 @@ def look(db, worker, ready, url):
     cycles = report.get("cycles", [])
     with db.transaction() as c:
         sources = c.execute(
-            "SELECT feed_url,last_success_at,last_error,cursor_value FROM sources"
+            "SELECT feed_url,last_success_at,last_error,cursor_value,enabled FROM sources"
         ).fetchall()
         waiting = c.execute(
             "SELECT count(*) FROM articles WHERE state IN ('pending','processing')"
@@ -189,7 +277,10 @@ def look(db, worker, ready, url):
         filing = filing_part(cycles, ready, report.get("filing_checks"))
         if filing[0] == "정상" and parts["작업자"][0] != "정상":
             filing = ("미확인", "작업자가 응답하면 공시 상태를 다시 확인합니다.")
-        parts["공시"] = filing
+        parts["공시"] = filing[0], "연차공시(10-K) " + filing[1]
+        current = current_part(db, report, sources, parts["작업자"][0])
+        if current:
+            parts[CURRENT] = current
     parts |= {SOURCES[s["feed_url"]]: source_part(s) for s in sources if s["feed_url"] in SOURCES}
     return parts | {"저장 공간": space_part()}
 

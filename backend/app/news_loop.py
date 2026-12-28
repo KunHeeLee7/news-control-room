@@ -16,7 +16,7 @@ from pathlib import Path
 import httpx
 from chromadb.errors import ChromaError
 
-from . import storage_policy
+from . import company_filings, storage_policy
 from .annual_setup import DIM, MODEL, anchors, live_client, prepare, recover_catalog
 from .annual_sync import apply_scan
 from .budgets import allowances, remaining
@@ -28,7 +28,16 @@ from .match_recovery import failed_targets, retry_failed
 from .pipeline import NewsWorker, SourceScope
 from .quality import VERSION as SERVICE_VERSION
 from .rngd import RngdClient, RngdError
-from .sec_annual import COMPANIES, EMAIL, Problem, record, saved_contact, secret, source_issues
+from .sec_annual import (
+    COMPANIES,
+    EMAIL,
+    Problem,
+    annual_client,
+    record,
+    saved_contact,
+    secret,
+    source_issues,
+)
 from .sec_watch import UNREACHED, scan
 from .us_feeds import FEEDS, Collectors
 
@@ -179,6 +188,14 @@ def cycle(db, feeds, meter, index, companies, *, jobs, offset=0, now=None, feed_
             for sid, url in c.execute("SELECT id,feed_url FROM sources WHERE kind='official'")
             if url in INSTITUTIONS
         }
+        issuers = {
+            url: sid for sid, url in c.execute("SELECT id,feed_url FROM sources WHERE kind='official'")
+        }
+    scopes.update(
+        (issuers[url], SourceScope("US", company_id=row["company_id"]))
+        for url, row in company_filings.sources(db, companies).items()
+        if url in issuers
+    )
     worker = NewsWorker(
         db,
         meter.settings,
@@ -238,7 +255,7 @@ def sync_sec(db, meter, contact):
     errors = {}
     if source_issues(home / "sec", anchors(db)):
         manifest = recover_catalog(db, contact)
-        prepare(db, home / "sec", {"companies": {}})
+        prepare(db, home / "sec", {"companies": {}}, manifest=manifest)
         errors = {key: r["status"] for key, r in manifest["companies"].items() if r["status"] != "saved"}
         if set(errors.values()) & (UNREACHED | {"http_403", "http_429", "http_503"}):
             return errors
@@ -247,7 +264,8 @@ def sync_sec(db, meter, contact):
     folder = Path(str(db.path) + ".filings") / "tracking"
     with httpx.Client(
         timeout=40, trust_env=False, headers={"User-Agent": f"NewsControlRoom student project {contact}"}
-    ) as client:
+    ) as raw_client:
+        client = annual_client(raw_client, home)
         report = scan(folder, manifest, client)
         results = report["results"]
         if not any(r["status"] in ("http_403", "http_429", "http_503") for r in results.values()):
@@ -317,7 +335,9 @@ def run(
     next_poll = 0
     window = None
     unreached = False
-    with feeds_factory(db, include_facts=True) as feeds:
+    # The bounded trial keeps its original five feeds so earlier runs stay comparable.
+    filings = () if trial or not company_filings.sources(db, companies) else companies
+    with feeds_factory(db, include_facts=True, companies=filings, contact=contact) as feeds:
         number = 0
         while rounds is None or number < rounds:
             storage_policy.check_space(db.path.parent)
