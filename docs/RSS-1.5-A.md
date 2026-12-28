@@ -112,6 +112,12 @@ Benzinga 장중 4건은 중복된 우선주 매입 보도 1건, 주가 움직임
 
 원매체를 대조한 사례로 [BleepingComputer](https://www.bleepingcomputer.com/terms-of-use/)는 재배포에 서면 허가를 요구한다. [FreightWaves](https://www.freightwaves.com/terms-of-use)와 [Seeking Alpha](https://seekingalpha.com/about/terms)는 자사 사이트 자동 수집을 제한한다. 77개 도메인을 전부 심사한 것은 아니다. 미확인 출처는 표시·저장·번역·RAG 대상에서 제외한다.
 
+### 1.5-C 추가 조사 · 12/29 02:01 KST
+
+[FTC 공개 RSS](https://www.ftc.gov/news-events/stay-connected/ftc-rss-feeds)의 [발표 목록](https://www.ftc.gov/feeds/press-release.xml)과 [미 법무부 반독점국 RSS 안내](https://www.justice.gov/atr/news-feeds)의 Press Releases 링크를 브라우저에서 한 번씩 열었다. 각각 10개, 25개 고유 주소이며 제목과 시각이 있는 항목도 10개와 25개였다. 양쪽 모두 최신 시각은 뉴욕 12/22 07:00이었다. 뉴욕 12/28 정오 전 24시간은 양쪽 모두 0개였다. 법무부 목록은 OPA 발표 21건, OPA 연설 3건, 지역 검찰 발표 1건으로 구성돼 일괄 시장 속보로 간주할 수 없다.
+
+[FTC 정책](https://www.ftc.gov/policy-notices/website-policy)은 대부분의 미국 정부 제작 자료와 제3자 콘텐츠를 구분한다. [법무부 정책](https://www.justice.gov/legalpolicies)은 별도 표시가 없는 자체 정보의 복제·배포를 안내한다. 두 기관은 자체 발표에 출처와 원문 링크를 붙이는 조건으로 후속 검토한다. 제3자 인용·첨부·기관 인장과 로고는 제외한다. 이번에는 두 기관 모두 수집기 등록을 보류한다. TickerTick에서 같은 주소를 발견하더라도 직접 확인한 정부 발표로 자동 승격하지 않는다.
+
 ## 5. 다음 검증 제안
 
 1. 승인 후 TickerTick 종합과 관심 기업 쿼리를 5분 간격으로 비교한다. 동시에 여러 사용자가 켜도 서버에서만 요청한다. 금융 매체 지정은 중복 2건을 빼고 장중 주소 28개를 보탰지만 매체 사용권이 확인될 때까지 제외한다.
