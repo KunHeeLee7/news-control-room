@@ -314,3 +314,23 @@ def test_schema_exclusion_constraint_and_backup(db, tmp_path):
     restored = Database.restore(copy, tmp_path / "restored.db", demo=True)
     assert not restored.claim_next(T + timedelta(days=1))
     assert rows(restored, "SELECT state FROM articles") == [("excluded",)]
+
+
+def test_first_error_names_field_without_leaking_model_text(db):
+    add(db, "Gas stocks", body="Inventories of 3,810 billion cubic feet were above normal.")
+    client = Stub()
+    client.replies = [
+        LABEL,
+        dict(CARD, why_ko="비공개값 9234억 달러"),
+        dict(CARD, title_ko="천연가스 재고 증가", summary_ko="재고는 3810 Bcf로 평균 이상입니다."),
+    ]
+    worker = client.worker(db, companies=())
+    assert worker.run_once(now=T)["action"] == "create"
+    assert worker.run_once(now=T) is None
+    assert rows(db, "SELECT count(*) FROM event_versions") == [(1,)]
+    diag = worker.diagnostics[0]
+    assert diag["code"] == "unsupported_number" and diag["field"] == "why_ko"
+    retry = json.dumps(client.requests[2], ensure_ascii=False)
+    assert "why_ko에 원문과 대조할 수 없는 수치" in retry
+    assert "9234" not in retry + str(diag) and "비공개값" not in retry + str(diag)
+    assert len(client.requests) == 3

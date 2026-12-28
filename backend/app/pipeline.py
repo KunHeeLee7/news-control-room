@@ -36,16 +36,60 @@ COMPANY_CARD = """
 title_ko에는 본문에서 실제로 일어난 일을 회사 이름과 함께 쓴다. 회사 이름은 {name}(으)로 쓴다.
 숫자는 어떤 값에도 쓰지 않는다. 분기와 회계연도는 '이번 분기', '이번 회계연도'처럼 쓴다."""
 
-# A conservative lexical check, not a semantic verification of the entire statement.
+# Only spelling variants are interchangeable. Never convert magnitudes or infer dates.
 _NUMBER = re.compile(
-    r"[$€£₩]?[+−-]?\d+(?:,\d{3})*(?:\.\d+)?(?:\s?(?:%포인트|%p|%|bp|년|월|일|분기|명|달러|원|배|[만억조](?:원|달러|명)?))?",
+    r"(?P<daily>(?<!\w)(?:일일|하루|일평균|daily)[ \t]*)?"
+    r"(?P<prefix>(?:[$€£¥₩](?:[ \t]*[+−-])?|[+−-](?:[ \t]*[$€£¥₩])?)[ \t]*)?"
+    r"(?P<value>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)"
+    r"(?:[ \t]*(?P<unit>"
+    r"(?:%|퍼센트)[ \t]*(?:포인트|points?|p)(?![a-z])|퍼센트|%"
+    r"|(?:percent(?:age)?(?:[ \t]+points?)?|bps?"
+    r"|(?:million|billion|trillion)[ \t]+cubic[ \t]+feet|mmcf|[mbt]cf|cubic[ \t]+feet"
+    r"|(?:thousand|million|billion|trillion)(?:[ \t]+dollars?)?|dollars?|usd"
+    r"|states)(?![a-z])|개[ \t]*주|개|년|월|일|분기|명|달러|원|배|[만억조](?:[ \t]*(?:원|달러|명))?"
+    r"))?",
     re.IGNORECASE,
 )
+# Keep a report date intact. Its day is not a quantity or a negative number.
+_CLAIM = re.compile(
+    r"(?P<date>(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)"
+    r"|\b(?:January|February|March|April|May|June|July|August|September|October|November|December)"
+    r"[ \t]+(?:[12]\d|3[01]|0?[1-9])(?![\d%]|\.\d))|" + _NUMBER.pattern,
+    re.IGNORECASE,
+)
+# Inventories and daily flows can have the same digits and volume unit.
+_DAILY_AFTER = re.compile(r"[ \t]*(?:/[ \t]*(?:day|d|일)|per[ \t]+day)(?![a-z])", re.IGNORECASE)
+_UNIT_NAMES = {
+    "millioncubicfeet": "mmcf",
+    "billioncubicfeet": "bcf",
+    "trillioncubicfeet": "tcf",
+    "states": "개주",
+    "percent": "%",
+    "percentage": "%",
+    "퍼센트": "%",
+    "bps": "bp",
+}
 
 
 def _numbers(text):
     text = unicodedata.normalize("NFKC", text).replace("−", "-")
-    return {m[0].replace(" ", "").casefold() for m in _NUMBER.finditer(text)}
+    result = set()
+    for m in _CLAIM.finditer(text):
+        if m["date"]:
+            result.add(("", m["date"].casefold(), "date"))
+            continue
+        unit = "".join((m["unit"] or "").split()).casefold()
+        if unit.endswith(("point", "points", "포인트")) or unit in {"%p", "퍼센트p"}:
+            unit = "%p"
+        unit = _UNIT_NAMES.get(unit, unit)
+        if m["daily"] or _DAILY_AFTER.match(text, m.end()):
+            unit += "/day"
+        sign = "".join((m["prefix"] or "").split())
+        # Compare decimal strings exactly without float rounding or scale conversions.
+        whole, _, fraction = m["value"].replace(",", "").partition(".")
+        value = (whole or "0") + ("." + fraction).rstrip("0").rstrip(".")
+        result.add((sign, value, unit))
+    return result
 
 
 class Card(BaseModel):
@@ -76,7 +120,7 @@ def card_source(job):
 def draft_card(client, job, match):
     """Only the exact input sent to the generator can support numeric claims."""
     source = card_source(job)
-    allowed = _numbers("\n".join(source.values()))
+    allowed = set().union(*(_numbers(text) for text in source.values()))
     data = json.dumps({"action": match.action, "source": source}, ensure_ascii=False)
     base = CARD_SYSTEM
     if job.get("issuer_name"):
@@ -84,6 +128,7 @@ def draft_card(client, job, match):
     system = base
     for attempt in range(2):
         code = "invalid_json"
+        bad_field = None
         try:
             raw = client.generate_json(system, data, max_tokens=800, temperature=0.2 * attempt)
             card = Card.model_validate(raw).model_dump()
@@ -91,9 +136,11 @@ def draft_card(client, job, match):
             if not _NUMBER.fullmatch(value):
                 code = "invalid_key_value"
                 card["key_value"] = plain_korean(value)
-            if any(_numbers(text) - allowed for text in card.values() if isinstance(text, str)):
-                code = "unsupported_number"
-                raise ValueError("Unsupported number")
+            for field, text in card.items():
+                if isinstance(text, str) and _numbers(text) - allowed:
+                    code = "unsupported_number"
+                    bad_field = field  # Card fields only, never untrusted model keys or text.
+                    raise ValueError("Unsupported number")
             return card
         except RngdError as exc:
             if exc.code != "invalid_generation":
@@ -104,14 +151,21 @@ def draft_card(client, job, match):
             code = f"invalid_{field}"
         except ValueError:
             pass
-        job.get("diagnostics", []).append(
-            {"article_id": job["article_id"], "stage": "card", "code": code}
-        )
+        diagnostic = {"article_id": job["article_id"], "stage": "card", "code": code}
+        if bad_field:
+            diagnostic["field"] = bad_field
+        job.get("diagnostics", []).append(diagnostic)
         system = base + (
             f"\n직전 검증 오류는 {code}입니다. 같은 필드로 처음부터 다시 작성하세요. "
             "importance만 정수로 쓰고 나머지 값은 숫자와 기호 없이 짧은 한국어로 쓰세요. "
             "각 값은 한 문장, 요약은 최대 백 자, 핵심 항목과 핵심 값은 열 자 이내로 쓰세요."
         )
+        if bad_field:
+            system += (
+                f" {bad_field}에 원문과 대조할 수 없는 수치가 있습니다. "
+                "단위를 환산하거나 숫자를 한글로 바꾸지 마세요. 수량과 기간을 생략하고 "
+                "원문에서 확인되는 비교 방향이나 핵심 사실만 쓰세요. 불명확하면 확인 필요로 쓰세요."
+            )
         if code == "invalid_key_value":
             system += ' key_label은 "주요 조치"로, key_value는 발표의 핵심 행동을 순수 한글로 쓰세요. 영문이나 숫자를 쓰지 마세요.'
     raise RngdError("invalid_card")
