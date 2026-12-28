@@ -437,7 +437,7 @@ def test_missing_filings_are_built(monkeypatch, capsys, done, mode):
 @pytest.mark.parametrize(
     ("report", "how"),
     [
-        ({"companies": {"NFLX": {"status": "http_403"}}}, "10분 뒤"),
+        ({"companies": {"NFLX": {"status": "http_403"}}}, "최소 15분"),
         ({"companies": {"NFLX": {"status": "ConnectError"}}}, "인터넷 연결"),
         ({"companies": {"NFLX": {"status": "registered"}}, "error": "connection_error"}, "인터넷 연결"),
         ({"companies": {"NFLX": {"status": "registered"}}, "error": "quota_exhausted"}, "내일"),
@@ -445,7 +445,7 @@ def test_missing_filings_are_built(monkeypatch, capsys, done, mode):
         (sec_annual.Problem("unreadable_config"), "unreadable_config"),
     ],
 )
-def test_partial_or_failed_filings(monkeypatch, capsys, report, how):
+def test_partial_or_failed_filings(home, monkeypatch, capsys, report, how):
     most = [key for key in sec_annual.COMPANIES if key != "NFLX"]
     build(monkeypatch, (), most, report)
     assert launch.filings(None, MAIL) == 9
@@ -454,7 +454,27 @@ def test_partial_or_failed_filings(monkeypatch, capsys, report, how):
     build(monkeypatch, (), (), {"companies": {"AAPL": {"status": "http_429"}}})
     with pytest.raises(launch.Stop) as error:
         launch.filings(None, MAIL)
-    assert "10분 뒤" in error.value.how
+    assert "최소 15분" in error.value.how
+
+
+@pytest.mark.parametrize("code", ["http_403", "http_429", "http_503"])
+def test_install_shows_shared_sec_deadline(home, monkeypatch, code):
+    now = time_of("2026-12-28T14:30:00Z")
+    deadline = now + timedelta(hours=2, microseconds=1)
+    monkeypatch.setattr(launch, "time_of", lambda: now)
+    path = home / "annual/sec-wait.json"
+    sec_annual.record(path, {"code": code, "until": stamp(deadline)})
+    original = path.read_bytes()
+    report = {"companies": {"AAPL": {"status": code}}}
+    text = launch.advice(report, ["AAPL"])
+    expected = (deadline + timedelta(seconds=1)).astimezone()
+    assert f"{expected:%Y-%m-%d %H:%M:%S}" in text
+    assert "10분 뒤" not in text
+    monkeypatch.setattr(launch, "time_of", lambda: deadline)
+    assert "시간이 지났습니다" in launch.advice(report, ["AAPL"])
+    assert path.read_bytes() == original
+    path.write_bytes(b"bad")
+    assert "기록을 확인할 수 없습니다" in launch.advice(report, ["AAPL"])
 
 
 def test_service_restores_one_raw_on_next_sec_check(home, monkeypatch, capsys):

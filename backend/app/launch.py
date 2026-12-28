@@ -38,6 +38,7 @@ from .db import LIVE, ROOT, Database, stamp, time_of
 from .filing_index import FilingIndex, IndexUnavailable
 from .index_repair import inspect
 from .main import create_rngd_app
+from .sec_wait import MINUTES, STOP, read_wait
 from .service_status import CURRENT, clock, look, settling, show
 from .vectors import default_folder
 
@@ -331,8 +332,22 @@ def advice(report, keys):
     code = next((c for c in [*codes, report.get("error", "")] if c not in fine), "원인 미확인")
     if "quota" in code:
         return "오늘 쓸 수 있는 준비용 호출을 다 썼습니다. 내일 다시 실행하면 이어서 합니다."
-    if code in ("http_403", "http_429", "http_503"):
-        return "SEC가 요청을 받아 주지 않았습니다. 10분 뒤 다시 실행하세요."
+    if code in STOP:
+        message = "SEC가 요청을 받아 주지 않았습니다."
+        try:
+            wait = read_wait(HOME / "annual/sec-wait.json")
+            if wait is None:
+                return f"{message} 최소 {MINUTES}분 대기하며 SEC가 더 길게 지정하면 그때까지 기다립니다."
+            until = wait[1]
+            if until <= time_of():
+                return f"{message} 대기 시간이 지났습니다. 다시 실행할 수 있습니다."
+            # Never invite a retry before a fractional-second deadline.
+            if until.microsecond:
+                until = until.replace(microsecond=0) + timedelta(seconds=1)
+            local = until.astimezone()
+        except (ValueError, OSError, OverflowError):
+            return f"{message} SEC 대기 기록을 확인할 수 없습니다. 담당자에게 알려 주세요."
+        return f"{message} 이 PC 시각 {local:%Y-%m-%d %H:%M:%S} 이후 다시 실행할 수 있습니다."
     if any(word in code for word in ("Connect", "Timeout", "Network", "timeout", "connection_error")):
         return "인터넷 연결을 확인하고 다시 실행하세요. 받은 데까지 이어서 합니다."
     return f"다시 실행하면 이어서 합니다. ({code})"
