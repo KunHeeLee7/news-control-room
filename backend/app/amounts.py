@@ -30,10 +30,12 @@ _SMALL = {"천": 1000, "백": 100, "십": 10, "": 1}
 _PART = rf"{_NUM}\s*(?:[천백십]\s*[조억만]?|[조억만])"
 _AMOUNT = rf"(?:{_PART}\s*)*{_NUM}\s*[천백십]?\s*[조억만]?"
 _KOREAN = re.compile(
-    rf"(?<![\d.,])({_AMOUNT})\s*(?:달러\s*)?(?:(?:~|-|–|에서|부터)\s*({_AMOUNT})\s*)?(?:미국\s*)?달러"
+    rf"(?<![\d.,])({_AMOUNT})\s*(달러\s*)?(?:(?:~|-|–|에서|부터)\s*({_AMOUNT})\s*)?(?:미국\s*)?달러"
 )
 _ONE_UNIT = re.compile(rf"({_NUM})\s*([천백십]?\s*[조억만]?)")
-_DENIED = re.compile(r"[^.!?\d]{0,15}?(?:아니|아닌|아닙)")
+_DENIED = re.compile(
+    r"[^.!?\d]{0,15}?(?:아니|아닌|아닙|틀[린렸려]|맞지\s*않|잘못)|보다\s*(?:적|많|작|큰|크)"
+)
 _PERCENT = re.compile(
     rf"({_NUM})(?:{_LINK}{_NUM})*[\s|-]*(?:%|퍼센트|percent|basis points?|bps?\b)", re.IGNORECASE
 )
@@ -111,10 +113,15 @@ def _found(text):
     for m in _CENTS.finditer(text):
         yield "$", _value(m[1]) / 100, *m.span()
     for m in korean:
-        first, last = m.groups()
+        first, own, last = m.groups()
         shared = _ONE_UNIT.fullmatch(last.strip()) if last else None
         # 15~20억 shares its unit. 5,000~1만 does not, because a range goes up.
-        if shared and re.fullmatch(_NUM, first.strip()) and _value(first.strip()) < _value(shared[1]):
+        if (
+            shared
+            and not own
+            and re.fullmatch(_NUM, first.strip())
+            and _value(first.strip()) < _value(shared[1])
+        ):
             first = first.strip() + shared[2]
         for part in filter(None, (first, last)):
             yield "$", _korean(part), *m.span()

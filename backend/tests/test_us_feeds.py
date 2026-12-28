@@ -347,3 +347,10 @@ def test_every_source_catches_up_after_a_long_outage(tmp_path, error, rolled):
     # A list that no longer reaches the last release seen leaves a hole. It must be told, not hidden.
     hole = [stamp(AT + timedelta(days=-1)), stamp(AT + timedelta(days=-0.5))]
     assert [c.get("gap") for c in cursors()] == [hole if rolled else None] * 5
+
+
+def test_empty_release_does_not_hide_the_others():
+    empty = item("eia", 2).replace("Official&amp;nbsp;text.", "")
+    good, bad, total = parse_items("eia", rss("eia", item("eia", 1), empty))
+    assert len(good) == 1 and total == 2
+    assert [row["reason"] for row in bad] == ["missing_content"]
