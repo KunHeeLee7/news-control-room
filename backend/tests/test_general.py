@@ -324,3 +324,11 @@ def test_model_is_told_when_the_last_topic_was_outside_the_sources(db, where):
         assert data.aside and "일반 이야기였습니다" in prompt(data)
         reply(api, again | {"history": [turn, found]})
         assert not provider.call_args.args[0].aside
+
+
+@pytest.mark.parametrize("where", ASKS)
+def test_answer_without_a_source_is_asked_again_as_general_knowledge(db, where):
+    general = Mock(return_value=General(kind="general", answer=TEXT))
+    with client(db, general, Draft(answer="출처 없이 쓴 답이에요.", citations=())) as api:
+        got = reply(api, ASKS[where])
+        assert got["basis"] == "general" and got["answer"].endswith(TEXT)

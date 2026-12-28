@@ -200,3 +200,25 @@ def test_citation_numbers_in_the_prose_are_removed():
     raw = '{"answer":"10억 달러를 내요 [2]. 함께 참여해요. [1, 2]","citations":[1,2]}'
     assert parse(raw).answer == "10억 달러를 내요. 함께 참여해요."
     assert written(raw) == parse(raw).answer
+
+
+def reply(db, question, answer, citations=(1,)):
+    text = json.dumps({"answer": answer, "citations": list(citations)}, ensure_ascii=False)
+    body = {"choices": [{"message": {"content": text}, "finish_reason": "stop"}]}
+    data = AnswerInput(question, (), None, (Fact("금리", "연준이 금리를 올렸어요."),))
+    return model(db, lambda request: httpx.Response(200, json=body))(data)
+
+
+def test_saying_the_sources_lack_it_is_a_hold(tmp_path):
+    db = make_db(tmp_path)
+    for text in (
+        "제공된 자료에는 기준금리의 정의가 없어요. 자료는 인상 사실만 다루고 있어요.",
+        "제공된 자료는 금리 인상을 다루고 있어요. 뜻에 대한 설명은 나와 있지 않아요.",
+    ):
+        assert reply(db, "기준금리가 뭐야?", text) is None
+        assert reply(db, "여기서 확인할 수 없는 건 뭐야?", text).answer == text
+    for text in (
+        "공시에는 뚜렷한 나쁜 소식이 없어요. 대신 공급 위험이 있어요.",
+        "자료에는 5천만 달러라고 나와요. 받는 곳은 없어요.",
+    ):
+        assert reply(db, "나쁜 소식 있어?", text).answer == text
