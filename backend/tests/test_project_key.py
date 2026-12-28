@@ -71,7 +71,10 @@ def test_cancel_and_custom_limit(path, monkeypatch):
     monkeypatch.setattr(project_key, "secret", lambda _: "")
     with pytest.raises(rngd.RngdError, match="cancelled"):
         project_key.configure()
-    path.write_text(path.read_text(encoding="utf-8").replace("5000", "1234"), encoding="utf-8")
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("RNGD_DAILY_LIMIT=10000", "RNGD_DAILY_LIMIT=1234"),
+        encoding="utf-8",
+    )
     monkeypatch.setattr(project_key, "secret", lambda _: "not-a-real-credential")
     project_key.configure()
     assert rngd.RngdSettings.load().daily_limit == 1234

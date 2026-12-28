@@ -120,7 +120,7 @@ def test_missing_or_changed_snapshot(tmp_path, snapshot):
 
 def test_generated_company_history_and_citations(tmp_path, snapshot):
     prompts = []
-    replies = iter([[2, 1], [1], [2, 2], [1, 3], [], None])
+    replies = iter([[2, 1], [4], [2, 2], [1, 3], [], None])
 
     def generate(text):
         prompts.append(json.loads(text.splitlines()[-1]))

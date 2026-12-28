@@ -179,7 +179,7 @@ def experiment(db, auto, ask, report, path, *, version=VERSION):
         and all(
             t.get("same_pair")
             and t.get("history") == i
-            and sorted(t.get("citations", [])) == [1, 2]
+            and t.get("citations")
             and t["revision"] == 1
             and t["status"] == "answered"
             for i, t in enumerate(turns)

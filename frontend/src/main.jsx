@@ -2,10 +2,9 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.jsx'
-import { loadPicked } from './lib/watchlist'
+import { loadTheme, showTheme } from './lib/theme'
 
-// 고른 기업이 있으면 관심 기업부터 연다. 없으면 전체 뉴스가 열린다.
-if (!location.hash && loadPicked().length) history.replaceState(null, '', '#watch')
+showTheme(loadTheme()) // 처음부터 고른 색으로 그린다
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>

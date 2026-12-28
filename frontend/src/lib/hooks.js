@@ -1,36 +1,20 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { askQuestion, getBriefings, getCompanies } from '../api'
+import { infoOf } from './companies'
 import { MINUTE, poll } from './poll'
-import { askFailure, checkAnswer, finishTalk, historyOf, unanswered } from './talk'
+import { askFailure, checkAnswer, finishTalk, historyOf, isTalksKey, loadTalks, saveTalks } from './talk'
 import { confirmed, loadPicked, savePicked } from './watchlist'
 
-// 메뉴에 보이는 순서와 이름
-export const VIEW_NAMES = { watch: '관심 기업', home: '전체 뉴스', major: '주요 소식', chat: '전체 채팅' }
+const EMPTY = []
 
-const subscribe = (onChange) => {
-  window.addEventListener('hashchange', onChange)
-  return () => window.removeEventListener('hashchange', onChange)
-}
-
-// 주소의 # 뒤로 화면을 정한다: #watch, #home, #major, #chat, #home/pce
-export function useRoute() {
-  const hash = useSyncExternalStore(subscribe, () => window.location.hash)
-  const [view, id] = hash.slice(1).split('/')
-  return { view: Object.hasOwn(VIEW_NAMES, view) ? view : 'home', id }
-}
-
-export const go = (path) => {
-  window.location.hash = path
-}
-
-// 관심 기업. 고를 수 있는 기업은 서버가 정하고, 고른 티커는 브라우저에만 저장한다.
-// 화면을 열거나(open) 선택을 바꾸면 관련 소식을 받고, 열어 둔 동안 1분마다 다시 받는다.
-// 기업 판정만 늦게 끝난 소식은 새 소식 확인(/events/new)에 나오지 않아 따로 조회해야 한다.
-export function useWatch(open) {
-  const [companies, setCompanies] = useState(null) // 아직 받지 못했으면 null
+// 기업과 소식의 관련. 소식 카드에는 고르지 않은 기업도 표시하므로 모든 기업의 관련을 받는다.
+// 고를 수 있는 기업은 서버가 정하고, 고른 티커는 브라우저에만 저장한다.
+// 기업 판정만 늦게 끝난 소식은 새 소식 확인(/events/new)에 나오지 않아 1분마다 따로 조회한다.
+export function useWatch() {
+  const [list, setList] = useState(null) // 아직 받지 못했으면 null
   const [failed, setFailed] = useState(false)
   const [tries, setTries] = useState(0)
-  const [picked, setPicked] = useState(loadPicked)
+  const [saved, setSaved] = useState(loadPicked)
   const [result, setResult] = useState(null) // { tickers, checked_at, analysis_status, items, requestError }
 
   // 공시 준비가 끝나거나 기업이 늘면 열어 둔 화면에도 나타나도록 1분마다 다시 받는다.
@@ -38,7 +22,11 @@ export function useWatch(open) {
     let active = true
     const load = () =>
       getCompanies()
-        .then((list) => active && setCompanies(list))
+        .then((next) => {
+          if (!active) return
+          setFailed(false)
+          setList(next)
+        })
         .catch(() => active && setFailed(true))
     const stop = poll(load, MINUTE, 0)
     return () => {
@@ -47,97 +35,100 @@ export function useWatch(open) {
     }
   }, [tries])
 
-  // 서버에 없는 티커가 하나라도 섞이면 요청 전체가 거절되므로 목록에 있는 것만 보낸다.
-  const tickers = (companies ?? []).map((c) => c.ticker).filter((t) => picked.includes(t)).join()
+  const companies = useMemo(() => (list ?? EMPTY).map((c) => ({ ...c, ...infoOf(c.ticker) })), [list])
+  const tickers = companies.map((c) => c.ticker).join()
   useEffect(() => {
-    if (!open || !tickers) return
+    if (!tickers) return
     let active = true
     const load = async () => {
       const next = await getBriefings(tickers.split(','))
         .then(confirmed)
         .catch((error) => ({ requestError: error.status ? 'server' : 'network' }))
-      if (!active) return // 늦게 도착한 이전 선택의 응답은 버린다
+      if (!active) return
       // 실패하면 받아 둔 소식은 그대로 두고 이유만 덧붙인다.
-      setResult((old) => (next.requestError && old?.tickers === tickers ? { ...old, ...next } : { ...next, tickers }))
+      setResult((old) => (next.requestError ? { ...old, ...next } : { ...next, tickers }))
     }
     const stop = poll(load, MINUTE, 0)
     return () => {
       active = false
       stop()
     }
-  }, [open, tickers, tries])
+  }, [tickers, tries])
 
-  const toggle = (ticker) => {
-    const next = picked.includes(ticker) ? picked.filter((t) => t !== ticker) : [...picked, ticker]
-    setPicked(next)
+  const pick = (ticker, on) => {
+    const next = on ? [...new Set([...saved, ticker])] : saved.filter((t) => t !== ticker)
+    setSaved(next)
     savePicked(next)
-    return next
   }
 
-  // 다시 받는다. 이미 보이는 카드는 새 결과가 올 때까지 그대로 둔다.
+  // 기업 목록이 달라지면 이전 목록의 공시 근거로 질문을 보내지 않는다.
+  const current = tickers && result?.tickers === tickers ? result : null
+  // 재시도 중에도 실패 안내와 질문 제한은 성공 응답을 받을 때까지 유지한다.
   const retry = () => {
-    setFailed(false)
-    setResult((old) => (old?.items && old.analysis_status !== 'unavailable' ? { ...old, requestError: undefined } : null))
     setTries((n) => n + 1)
   }
 
   return {
-    companies: companies ?? [],
-    ready: companies !== null,
-    failed: failed && !companies,
-    picked,
-    toggle,
-    tickers,
-    result: result?.tickers === tickers ? result : null,
+    companies,
+    ready: list !== null,
+    failed,
+    picked: companies.map((c) => c.ticker).filter((t) => saved.includes(t)),
+    pick,
+    items: current?.items ?? EMPTY,
+    loaded: Boolean(current?.items),
+    status: result?.requestError ?? current?.analysis_status,
+    checkedAt: current?.checked_at,
     retry,
   }
 }
 
-// 질문과 답. key와 대화를 나누는 기준은 talk.js에 있다. target은 { event_id, ticker }이고 전체 채팅이면 비어 있다.
-// 기업 상세는 보고 있는 기업(ticker)의 대화 하나만 유지한다. 기업을 바꾸면 비우고, 돌아와도 이전 요청을 복원하지 않는다.
-// 같은 기업에서 소식이나 근거가 바뀌면(changed) 답은 비운다(cleared).
-export function useTalks(activeKey = null, expectedEvidence = null, ticker = null) {
-  const scope = JSON.stringify([activeKey, expectedEvidence])
-  const [active, setActive] = useState({ scope, ticker, changed: false, cleared: false })
-  const [talks, setTalks] = useState({})
-  const nextId = useRef(0)
-  if (active.scope !== scope) {
-    const changed = active.ticker === ticker
-    const talk = changed ? Object.values(talks).flat() : []
-    setActive({ scope, ticker, changed, cleared: changed && (active.cleared || talk.some((m) => m.answer)) })
-    setTalks({ [activeKey]: unanswered(talk) })
-  }
+// 채팅방마다 쌓는 질문과 답. 새로고침해도 이어진다.
+// about은 { target: 서버에 보낼 대상, scope, key와 expected: 기업 공시까지 물었을 때 답을 확인할 기준, title: 소식 제목 }이다.
+export function useTalks() {
+  const [talks, setTalks] = useState(loadTalks)
+  const busy = useRef(new Set())
+  // 처음 읽은 값과, 다른 탭에서 받아 온 값은 다시 저장하지 않는다.
+  const stored = useRef(talks)
+  useEffect(() => {
+    if (stored.current !== talks) saveTalks(talks)
+  }, [talks])
+  // 다른 탭에서 나눈 대화를 받아 온다. 이 탭에서 답을 기다리는 방은 그대로 둔다.
+  useEffect(() => {
+    const onStorage = (e) => {
+      if (!isTalksKey(e.key)) return
+      const others = loadTalks()
+      setTalks((mine) => {
+        const kept = [...busy.current].filter((room) => mine[room]).map((room) => [room, mine[room]])
+        const next = { ...others, ...Object.fromEntries(kept) }
+        if (!kept.length) stored.current = next
+        return next
+      })
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
 
   // 다시 물을 때는 실패한 문답(old)을 빼고 맨 아래에 새로 묻는다. 답은 번호로 찾아 물어본 자리에 넣는다.
-  const ask = async (key, target, question, old) => {
-    if (talks[key]?.some((m) => m.waiting)) return
-    const id = ++nextId.current
-    const history = historyOf(talks[key] ?? [])
-    setTalks((t) => ({ ...t, [key]: [...(t[key] ?? []).filter((m) => m.id !== old?.id), { id, question, waiting: true }] }))
-    const reply = await askQuestion({ event_id: null, ...target, question, history })
-      .then((r) => (target.ticker ? checkAnswer(r, key, expectedEvidence) : r))
-      .catch(askFailure)
-    setTalks((t) => {
-      const next = finishTalk(t[key], id, reply)
-      return next === t[key] ? t : { ...t, [key]: next }
-    })
+  const ask = async (room, about, question, old, shown) => {
+    if (busy.current.has(room)) return
+    busy.current.add(room)
+    const { target, scope, key, expected, title, seen } = about
+    const talk = talks[room] ?? []
+    const id = Math.max(0, ...talk.map((m) => m.id)) + 1
+    // 서버는 같은 것에 대해 나눈 대화만 이어 준다. 다른 대상이 섞이면 이전 대화를 모두 버린다.
+    const history = historyOf((shown ?? talk).filter((m) => m.scope === scope))
+    const item = { id, question, waiting: true, scope, title, ticker: target.ticker }
+    setTalks((t) => ({ ...t, [room]: [...(t[room] ?? []).filter((m) => m.id !== old?.id), item] }))
+    // 쓰는 중인 답(draft)은 보여주기만 한다. 확인을 마친 답이 오면 바뀐다.
+    const onText = (draft) =>
+      setTalks((t) => ({ ...t, [room]: t[room]?.map((m) => (m.id === id && m.waiting ? { ...m, draft } : m)) }))
+    const reply = await askQuestion({ event_id: null, ...target, question, history }, onText)
+      .then((r) => (key ? checkAnswer(r, key, expected) : r))
+      .catch((e) => askFailure(e))
+    busy.current.delete(room)
+    // 기업 답에는 물어본 기업이 다시 실려 온다. 질문할 때 적어 둔 값을 지키도록 뒤에 둔다.
+    setTalks((t) => ({ ...t, [room]: finishTalk(t[room], id, { ...reply, id, scope, ticker: target.ticker, seenAt: seen?.() }) }))
   }
 
-  return { talks, ask, changed: active.changed, cleared: active.cleared }
-}
-
-// 대화에 새 말이 붙으면 마지막 질문까지 내린다. 답이 길어도 첫 줄부터 읽을 수 있게 질문을 맨 위에 둔다.
-// 처음 열거나 다른 대화(key)로 바꿀 때는 움직이지 않는다.
-export function useScrollToNewTalk(ref, talk, key) {
-  const seen = useRef({ talk, key })
-  useEffect(() => {
-    const before = seen.current
-    seen.current = { talk, key }
-    if (!talk?.length || before.talk === talk || before.key !== key) return
-    const body = ref.current.querySelector('.in')
-    const last = body?.querySelector('.talk')?.lastElementChild
-    if (!last) return
-    const panel = body.scrollHeight > body.clientHeight ? body : ref.current
-    panel.scrollBy?.(0, last.getBoundingClientRect().top - panel.getBoundingClientRect().top - 16)
-  }, [ref, talk, key])
+  return { talks, ask }
 }

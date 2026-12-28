@@ -143,8 +143,6 @@ def parse_items(key, raw):
             url = "https://" + url.removeprefix("http://")
         title = " ".join((node.findtext("title") or "").split())
         body = _body(key, node)
-        if not title or not body:
-            raise FeedError("missing_content")
         row = {
             "title": title,
             "url": url,
@@ -152,6 +150,9 @@ def parse_items(key, raw):
             "body": body,
             "published_at": stamp(fed._date(node.findtext("pubDate") or "")),
         }
+        if not title or not body:
+            rejects.append(dict(row, reason="missing_content"))  # The other releases are still good.
+            continue
         if not re.fullmatch(source.path, url):
             rejects.append(dict(row, reason="invalid_link"))
             continue

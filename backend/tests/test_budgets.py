@@ -14,7 +14,7 @@ from test_pipeline import CFG, LABEL, VECTOR, Stub, T, add, rows
 from app import db as storage
 from app.budgets import allowances
 from app.news_loop import Meter
-from app.rngd import RngdClient, RngdError
+from app.rngd import RngdClient, RngdError, RngdSettings
 
 db = test_pipeline.db
 index = test_pipeline.index
@@ -26,11 +26,12 @@ def make(db, stub, purpose, total=20, cap=80):
     )
 
 
-@pytest.mark.parametrize("total", [0, 1, 9, 10, 50, 4999, 5000])
+@pytest.mark.parametrize("total", [0, 1, 9, 10, 50, 4999, 5000, 10000])
 def test_split(total):
     plan = allowances(total)
     assert sum(plan.values()) == total and plan["reserve"] * 10 >= total
     assert allowances(5000) == {"setup": 1000, "auto": 3000, "ask": 500, "reserve": 500}
+    assert allowances(RngdSettings.daily_limit)["ask"] == 1000
 
 
 def test_isolation_restart_and_cap(db):

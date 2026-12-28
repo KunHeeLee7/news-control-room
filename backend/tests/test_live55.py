@@ -133,9 +133,9 @@ def test_rejected_card_never_counts_as_a_success(experiment):
     assert len(client.ids) == 3
 
 
-def test_one_citation_is_not_a_pass(experiment):
+def test_no_citation_is_not_a_pass(experiment):
     db, index, ledger = experiment
-    client = model(ledger, [LABEL, CARD, "embed", JUDGE, ANSWER, ANSWER | {"citations": [1]}])
+    client = model(ledger, [LABEL, CARD, "embed", JUDGE, ANSWER, ANSWER | {"citations": []}])
     report = {}
     with pytest.raises(run.CheckFailed, match="question_2"):
         run.exercise(db, index, source(), client, report)

@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, nullcontext
 from datetime import timedelta
 from pathlib import Path
-from threading import Event
+from threading import Barrier, Event
 
 import httpx
 from fastapi.testclient import TestClient
@@ -228,7 +228,15 @@ def replay(folder, n, concurrent, published):
     inputs = articles(n, published)
     feeds = Replay(db, source, inputs)
     auto = news_loop.Meter(CFG, db, 2000, httpx.MockTransport(model), purpose="auto")
-    ask = news_loop.Meter(CFG, db, 20, httpx.MockTransport(model), purpose="ask")
+    # Both questions of a wave and the worker meet here, so they overlap at any machine speed.
+    meet = Barrier(3, timeout=30)
+
+    def answer(request):
+        if not request.url.path.endswith("/embeddings"):
+            meet.wait()
+        return model(request)
+
+    ask = news_loop.Meter(CFG, db, 20, httpx.MockTransport(answer), purpose="ask")
     server = create_app(db, answerer=RngdAnswerer(ask))
     done = Event()
     pending = []
@@ -243,6 +251,7 @@ def replay(folder, n, concurrent, published):
             if concurrent and i in triggers:
                 for client, aid in zip(clients, db.order[:2], strict=True):
                     pending.append(pool.submit(question, client, db.rows[aid], i, db.elapsed))
+                meet.wait()
 
         db.launch = launch
         since = reader.get("/events").json()["checked_at"]

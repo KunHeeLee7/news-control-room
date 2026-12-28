@@ -1,0 +1,9 @@
+# Only what the backend image needs. Keys, data and the screen can never slip in.
+*
+!backend/pyproject.toml
+!backend/uv.lock
+!backend/app
+!backend/migrations
+!deploy/healthcheck.py
+**/__pycache__
+**/.env*
