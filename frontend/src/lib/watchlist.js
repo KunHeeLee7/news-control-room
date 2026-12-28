@@ -1,35 +1,35 @@
+import { readJson, writeJson } from './storage.js'
 import { isWebUrl } from './url.js'
 
-// 고른 기업의 티커만 브라우저에 저장한다. 저장이 막혔거나 값이 깨졌어도 화면은 계속 쓸 수 있다.
+// 고른 기업의 티커만 브라우저에 저장한다.
 const KEY = 'watch-tickers'
 
 export function loadPicked() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(KEY))
-    return Array.isArray(saved) ? [...new Set(saved.filter((t) => typeof t === 'string'))] : []
-  } catch {
-    return []
-  }
+  const saved = readJson(KEY)
+  return Array.isArray(saved) ? [...new Set(saved.filter((t) => typeof t === 'string'))] : []
 }
 
-export function savePicked(tickers) {
-  try {
-    localStorage.setItem(KEY, JSON.stringify(tickers))
-  } catch {
-    // 저장하지 못하면 이 탭을 닫을 때까지만 선택이 유지된다.
-  }
+export const savePicked = (tickers) => writeJson(KEY, tickers)
+
+// 기업 소식을 받지 못한 이유. 관련이 없는 것과 헷갈리지 않게 따로 알린다.
+export const FAILED = {
+  server: '서버에서 기업 소식을 불러오지 못했어요.',
+  network: '서버에 연결할 수 없어요. 네트워크를 확인해 주세요.',
+  unavailable: '지금은 공시를 확인할 수 없어요.',
+  companies: '기업 목록을 불러오지 못했어요.',
 }
 
-export const RELATIONS = { direct: '직접 관련', indirect: '간접 관련' }
+const RELATIONS = { direct: '직접 관련', indirect: '간접 관련' }
+
+// 기업이 직접 낸 발표는 관련 정도 대신 회사 발표라고 적는다.
+export const relationOf = ({ own, match }) => (own ? '회사 발표' : RELATIONS[match.relation])
 
 // '2023-10-17' → '2023.10.17'
 export const dotDate = (day) => day.replaceAll('-', '.')
 
-export const nameOf = (companies, ticker) => companies.find((c) => c.ticker === ticker)?.name_ko ?? ticker
-
-// 표시명이 같은 기업은 티커로 구분한다. 질문에는 원래 회사명을 사용한다.
-export function companyLabel(companies, ticker) {
-  const name = nameOf(companies, ticker)
+// 화면에 쓰는 기업 이름. 표시명이 같은 기업은 티커로 구분한다.
+export function nameOf(companies, ticker) {
+  const name = companies.find((c) => c.ticker === ticker)?.name_ko ?? ticker
   return companies.some((c) => c.ticker !== ticker && c.name_ko === name) ? `${name} (${ticker})` : name
 }
 

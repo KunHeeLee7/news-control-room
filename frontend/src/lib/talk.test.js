@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { evidenceKey } from './watchlist.js'
 import { askQuestion } from '../api/http.js'
-import { askFailure, checkAnswer, companyKey, finishTalk, historyOf, unanswered } from './talk.js'
+import {
+  askFailure, checkAnswer, companyKey, finishTalk, hideOld, historyOf, loadTalks, saveTalks,
+} from './talk.js'
 
 const evidence = [
   { kind: 'event', article_id: 1, url: 'https://example.org/event' },
@@ -29,16 +31,44 @@ test('출처가 있는 최근 문답 3개만 오래된 순으로 보낸다', () 
   assert.deepEqual(historyOf([]), [])
 })
 
-test('소식이 바뀌면 답을 받지 못한 질문만 남기고 저절로 다시 묻지 않는다', () => {
-  const left = unanswered([
-    { id: 1, question: '답을 받음', answer: 'a', evidence },
-    { id: 2, question: '보류', answer: '근거가 없어요', answer_status: 'insufficient_evidence', evidence: [] },
-    { id: 3, question: '버려진 답', stale: true, error: '그사이 소식이 바뀌었어요' },
-    { id: 4, question: '기다리는 중', waiting: true },
+test('소식이 바뀌면 이전 답은 숨기고 질문만 남기며 저절로 다시 묻지 않는다', () => {
+  const left = hideOld(
+    [
+      { id: 1, question: '바뀌기 전', answer: 'a', evidence, scope: 'old' },
+      { id: 2, question: '지금 것', answer: 'b', evidence, scope: 'now' },
+      { id: 3, question: '기다리는 중', waiting: true, scope: 'old' },
+    ],
+    (m) => m.scope !== 'now',
+  )
+  assert.deepEqual(left.map((m) => [m.id, m.answer, Boolean(m.old), Boolean(m.waiting)]), [
+    [1, undefined, true, false], [2, 'b', false, false], [3, undefined, false, true],
   ])
-  assert.deepEqual(left.map((m) => [m.id, m.question]), [[3, '버려진 답'], [4, '기다리는 중']])
-  assert.ok(left.every((m) => m.error && !m.waiting && !m.stale)) // '다시 시도'를 눌러야 묻는다
-  assert.deepEqual(historyOf(left), [])
+  assert.deepEqual(historyOf(left), [{ question: '지금 것', answer: 'b' }])
+})
+
+test('새 대화로 바뀌면 같은 것에 대해 물은 문답만 끊는다', () => {
+  const talk = [
+    { id: 1, question: '소식만', answer: 'a', scope: 'event' },
+    { id: 2, question: '기업 공시', answer: 'b', scope: 'k' },
+    { id: 3, question: '기업 공시 2', waiting: true, scope: 'k' },
+  ]
+  const next = finishTalk(talk, 3, { answer: 'c', historyReset: true })
+  assert.deepEqual(next.map((m) => Boolean(m.archived)), [false, true, false])
+})
+
+test('저장한 대화를 다시 읽고, 기다리던 질문은 멈춘 것으로 바꾼다', () => {
+  const box = new Map()
+  globalThis.localStorage = { getItem: (k) => box.get(k) ?? null, setItem: (k, v) => box.set(k, v) }
+  saveTalks({ chat: [{ id: 1, question: 'q', answer: 'a' }, { id: 2, question: 'w', waiting: true }], 'chat/NVDA': [] })
+  const { chat, ...rest } = loadTalks()
+  assert.deepEqual(rest, {})
+  assert.equal(chat[0].answer, 'a')
+  assert.ok(!chat[1].waiting && chat[1].error)
+  for (const bad of ['{', 'null', '5', '{"chat":5}', '{"chat":[null,{"id":"x"}]}']) {
+    box.set('talks', bad)
+    assert.deepEqual(loadTalks(), {}, bad)
+  }
+  delete globalThis.localStorage
 })
 
 test('물어본 소식, 버전, 기업의 답만 받는다', () => {
@@ -136,7 +166,7 @@ test('서버가 앞 문답을 확인하지 못하면 이전 답은 읽기만 가
 test('이전 기업이나 바뀐 판에 늦게 도착한 초기화 통지는 현재 대화를 건드리지 않는다', () => {
   const talk = [{ id: 3, question: '새 기업', answer: '새 답', evidence }]
   assert.equal(finishTalk(talk, 2, { historyReset: true }), talk)
-  const moved = unanswered([{ id: 2, question: '이전', waiting: true }])
+  const moved = [{ id: 2, question: '이전', error: '답을 받지 못했어요.' }]
   assert.equal(finishTalk(moved, 2, { historyReset: true }), moved)
 })
 
@@ -160,4 +190,11 @@ test('기존 서버와 새 서버의 실제 HTTP 응답 형식을 읽고 실패�
   assert.doesNotMatch(failed.error, /private-token|한도/)
   assert.equal(fetch.mock.callCount(), 3)
   assert.deepEqual(await askQuestion({ ...body, history: [] }), reply)
+})
+
+test('버린 답은 소식이 새로 오면 다시 물을 수 있다', () => {
+  const [m] = hideOld([{ id: 1, question: '왜?', scope: 'a', ticker: 'NVDA', stale: true, error: '바뀌었어요' }], () => true)
+  assert.equal(m.stale, undefined)
+  assert.equal(m.old, true)
+  assert.match(m.error, /답을 받지 못했어요/)
 })

@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { parse, pathOf, start, step } from './route.js'
+
+const to = (old, hash, how) => step(old, parse(hash), how)
+
+test('주소와 화면이 서로 맞는다', () => {
+  for (const path of ['home', 'home/past', 'home/3b42', 'major', 'major/past', 'major/3b42', 'watch', 'watch/NVDA', 'watch/NVDA/3b42', 'chat', 'chat/NVDA', 'chat/3b42']) {
+    assert.equal(pathOf(parse('#' + path)), path)
+  }
+  assert.equal(pathOf(parse('')), 'home')
+  assert.equal(pathOf(parse('#nope')), 'home')
+  assert.equal(pathOf(parse('#watch/3b42')), 'home/3b42') // 예전 주소
+})
+
+test('새 소식과 지난 소식 선택은 전체 소식과 주요 소식이 함께 쓴다', () => {
+  let s = to(start('#home'), '#home/past')
+  assert.equal(s.lastGroup, 'past')
+  s = to(to(s, '#home/3b42'), '#watch')
+  assert.equal(s.lastGroup, 'past')
+  assert.equal(to(s, '#major').lastGroup, 'new')
+})
+
+test('다른 메뉴로 건너가면 온 길을 따라 하나씩 돌아온다', () => {
+  let s = to(start('#home'), '#home/3b42')
+  s = to(s, '#watch/NVDA/3b42', { from: '보던 소식' })
+  s = to(s, '#chat/3b42', { from: '보던 소식' })
+  assert.equal(s.motion, 'rise')
+  assert.equal(s.jump.from, 'watch/NVDA/3b42')
+  s = to(s, '#watch/NVDA/3b42', { back: true })
+  assert.equal(s.motion, 'sink')
+  assert.equal(s.jump.from, 'home/3b42')
+  s = to(s, '#home/3b42', { back: true })
+  assert.equal(s.jump, null)
+  assert.equal(to(s, '#home', { back: true }).motion, 'inL')
+})
+
+test('더 자세한 화면으로 갈 때만 밀려 들어온다', () => {
+  const s = start('#home')
+  assert.equal(to(s, '#home/3b42').motion, 'inR')
+  assert.equal(to(to(s, '#home/3b42'), '#home/9f').motion, 'fade')
+  assert.equal(to(s, '#watch').motion, 'fade')
+  assert.equal(to(to(s, '#watch'), '#watch/NVDA').motion, 'inR')
+  assert.equal(to(s, '#home'), s)
+})
