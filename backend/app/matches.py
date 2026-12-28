@@ -32,7 +32,8 @@ Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 _ECONOMIC_NOTATION = re.compile(
     r"[$€£¥₩](?= *[+−-]?(?:[0-9]|\.[0-9]))"
     r"|−(?=[$€£¥₩]?[0-9])"
-    r"|(?<![A-Za-z])S&P(?![A-Za-z])"
+    # Names such as S&P, R&D and DB&I. Character references still fail on ";" and "#".
+    r"|(?<=[가-힣A-Za-z0-9]) ?& ?(?=[가-힣A-Za-z0-9])"
     r"|(?<=원)/(?=달러)|(?<=달러)/(?=원)|(?<=USD)/(?=KRW)"
     # A heading or clock may contain a colon. Never allow arbitrary URI schemes.
     r"|[가-힣)%] *:(?= *\S)"
