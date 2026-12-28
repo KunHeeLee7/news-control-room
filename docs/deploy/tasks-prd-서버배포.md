@@ -2,13 +2,13 @@
 
 **2026.12.28 KST · 문지석 · `feature/jiseok-deploy` · [기획서](prd-서버배포.md)**
 
-상태: 12/28 지석이 Go로 승인했다. 같은 날 화면은 Vercel, 백엔드는 Mac Studio로 바꿨다. **1.1 승인 완료.** [기록](개발기록.md)
+상태: 12/28 지석이 Go로 승인했다. 같은 날 화면은 Vercel, 백엔드는 Mac Studio로 바꿨다. **1.0 승인 완료, 2.1 진행 중.** [기록](개발기록.md)
 
 ## 관련 파일
 
 - `backend/app/deploy_server.py` - 입력을 묻지 않는 서버용 실행기. 접속 허용, 요청 크기 제한
 - `backend/tests/test_deploy_server.py` - 위 실행기 시험
-- `deploy/Dockerfile`, `deploy/compose.yaml`, `.dockerignore` - 백엔드 Docker
+- `deploy/Dockerfile`, `deploy/compose.yaml`, `deploy/healthcheck.py`, `deploy/env.example`, `.dockerignore` - 백엔드 Docker
 - `deploy/load_test.py` - 동시 조회와 질문 시험
 - `docs/deploy/실행안내.md`, `docs/deploy/개발기록.md`
 
@@ -17,9 +17,9 @@
 ## 작업
 
 - [x] 0.0 브랜치 만들기 · `62069ea`에서 만들고 첫 커밋 전에 `1b36a80`으로 맞췄다
-- [ ] 1.0 서버용 실행기와 Docker 만들기 (D1·D3·D9)
+- [x] 1.0 서버용 실행기와 Docker 만들기 (D1·D3·D9)
   - [x] 1.1 서버용 실행기. 확인: 키 누락, 포트 충돌, 다른 호스트, 다른 사이트, 컨텍스트 윈도우보다 큰 요청을 거절한다. 터미널 닫힘에는 계속 실행하고, 종료 신호에는 작업자까지 순서대로 끈다. 기존 실행기 시험이 그대로 통과한다.
-  - [ ] 1.2 Docker. 확인: 키와 자료가 이미지에 없다. 이 MacBook에서 모의 자료로 켜고 다시 켠다. 작업자가 멈추면 상태 검사가 비정상이 된다.
+  - [x] 1.2 Docker. 확인: 키와 자료가 이미지에 없다. 이 MacBook에서 모의 자료로 켜고 다시 켠다. 작업자가 멈추면 상태 검사가 비정상이 된다.
 - [ ] 2.0 Mac Studio와 Vercel 연결 (D1·D2·D3·D8·D9)
   - [ ] 2.1 Mac Studio 환경 확인. 확인: Docker, Tailscale Funnel, 여유 공간, RNGD 연결. 읽기만 한다.
   - [ ] 2.2 실제 자료로 켜기. 확인: 공시 10개사 준비, 새 카드 발행, 터미널을 닫은 뒤에도 수집. 먼저 민호와 수집기 시점을 맞춘다.
@@ -36,5 +36,5 @@
 
 ## 먼저 정할 것
 
-- 2.2 전 · 민호 컴퓨터의 수집기를 끄는 시점
+- ~~2.2 전 · 민호 컴퓨터의 수집기~~ · 12/28 껐다고 지석이 전달
 - 2.3 전 · 발표에 쓸 화면, Vercel 계정

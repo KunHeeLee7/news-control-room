@@ -1,0 +1,28 @@
+# docker compose -f deploy/compose.yaml up -d --build
+# Settings: copy deploy/env.example to deploy/.env. Git ignores deploy/.env.
+name: news-control-room
+
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    env_file:
+      - path: .env
+        format: raw
+    environment:
+      DEPLOY_BIND: 0.0.0.0
+      DEPLOY_PORT: "8321"
+      TZ: Asia/Seoul
+    # Only this computer. Tailscale Funnel is the one way in from outside.
+    ports: ["127.0.0.1:8321:8321"]
+    volumes: ["data:/srv/backend/data"]
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 45s
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+
+volumes:
+  data:
