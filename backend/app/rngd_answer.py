@@ -11,7 +11,7 @@ from .db import KST
 from .rngd import RngdClient
 from .schemas import HISTORY
 
-PROMPT_VERSION = 12
+PROMPT_VERSION = 13
 # "자료에는 GDP의 정의가 없어요" is a hold written as an answer. It is an answer only to "모르는 점이 뭐야?".
 NO_ANSWER = re.compile(
     r"^\s*(?:(?:제공|제시)된\s*|주어진\s*|이\s*)?(?:자료|원문|facts)(?:들)?(?:에는|에서는|에|는|은)\s"
@@ -43,33 +43,58 @@ def prompt(data: AnswerInput) -> str:
         "unknown": data.unknown,
         "question": data.question,
     }
+    when = ""
+    if data.period:
+        label, start, end, held = data.period
+        payload["period"] = {"label": label, "start": start, "end": end}
+        when = (
+            "질문한 기간은 period입니다. published_on이 그 안에 있는 소식으로 답하세요. 넓게 물었으면 "
+            "중요한 것부터 서너 개를 알려주세요. 그 날짜가 발표한 날이 아니라 시행일처럼 내용에 "
+            "나오는 날이면 다른 소식으로 답해도 됩니다. "
+            if held
+            else f"질문한 기간({label})에 나온 소식은 모아둔 것에 없습니다. 그 기간의 소식을 넓게 물었으면 첫 문장에서 "
+            "그렇다고 말하고, 이어서 가장 최근 소식을 날짜와 함께 한두 개 알려주세요. 한 가지를 콕 집어 "
+            "물었는데 facts에 답이 없으면 보류하세요. "
+        )
     if data.kinds and not data.ticker:
         for fact, date in zip(payload["facts"], data.published_on, strict=True):
             fact.update(published_on=date)
+        for fact, importance in zip(payload["facts"], data.importance):
+            fact.update(importance=importance)
         payload["today"] = datetime.now(KST).date().isoformat()
         rules = (
             "facts는 모아둔 소식이고 최신순입니다. 질문과 관련 있는 소식만 골라 첫 문장에서 바로 답하세요. "
-            "관련 없는 소식은 언급하지 마세요. 소식을 쓸 때는 ‘12월 3일’처럼 published_on을 밝히세요. "
+            "관련 없는 소식은 언급하지 마세요. 단어만 짧게 적었으면 title이 그 단어를 다루는 소식부터 쓰고, "
+            "그 단어와 직접 관련 없는 소식은 최근 것이라도 빼세요. "
+            "importance는 1~5이고 클수록 중요합니다. 중요한 소식을 물으면 이 값이 높은 것부터 고르세요. "
+            "요즘 경제나 시장이 어떤지 물으면 금리, 물가, 고용, 성장, 무역 소식부터 쓰세요. "
+            "나쁜 소식이나 좋은 소식을 찾으면 감소, 부담, 중단, 침해나 증가, 지원처럼 facts에 분명히 적힌 일을 골라 두세 개 알려주세요. "
+            "나에게 무슨 상관인지, 누가 이익이고 손해인지 물었는데 facts에 그 내용이 없으면 짐작하지 말고 보류하세요. 관세가 붙었다고 수입 업체가 손해라고 이어서 짐작하는 것도 안 됩니다. 횟수나 전체를 물으면 모아둔 소식 기준이라고 밝히세요. ‘첫 번째 거’처럼 순서로 가리키면 facts 순서가 아니라 history의 마지막 answer에서 말한 순서입니다. "
+            "이 서비스가 무엇을 할 수 있는지, 어떤 기업을 다루는지 묻는 질문도 보류하세요. 소식을 쓸 때는 ‘12월 3일’처럼 published_on을 밝히세요. "
             "같은 주제의 소식이 여러 날 있으면 가장 최근 것을 지금 상태로 답하고, 이전 것은 "
             "날짜를 밝혀 과거로 구분하세요. 서로 다른 날의 내용을 한 일처럼 섞지 마세요. "
             "이번 주, 최근, 중요한 소식처럼 넓게 물으면 today와 비교해 최근 소식 두세 개를 알려주세요. "
             "발표 기관의 주장은 누구의 말인지 쓰세요. "
             "citations에는 답에 실제로 쓴 자료 번호만 한 번씩 넣으세요. "
-            '예시는 {"answer":"한국어 답변","citations":[1]}입니다. '
+            '예시는 {"answer":"한국어 답변","citations":[1]}입니다. ' + when
         )
     elif data.kinds:
         for fact, date, kind in zip(payload["facts"], data.published_on, data.kinds, strict=True):
             fact.update(kind=kind, published_on=date)
         for fact, (relation, reason) in zip(payload["facts"], data.links):
             fact.update(relation="직접" if relation == "direct" else "간접", why_related=reason)
+        for fact, importance in zip(payload["facts"], data.importance):
+            fact.update(importance=importance)
         payload["today"] = datetime.now(KST).date().isoformat()
         rules = (
             "companies에 적힌 기업에 대한 질문입니다. 첫 문장에서 바로 답하세요. "
             "kind가 event인 자료는 이 기업과 관련된 소식이고 최신순입니다. filing은 이 기업이 낸 공시입니다. "
-            "요즘, 최근, 어때처럼 넓게 물으면 가장 최근 소식부터 두세 개를 골라 각각 날짜와 함께 알려주세요. "
+            "요즘, 최근, 어때처럼 넓게 묻거나 기업 이름만 적으면 두세 개를 골라 각각 날짜와 함께 알려주세요. "
+            "relation이 직접인 소식을 최신순으로 먼저 쓰고, 모자라면 간접인 소식을 더하세요. "
             "모든 event는 이미 이 기업과 관련 있다고 확인된 소식이라 본문에 기업 이름이 없어도 소개할 수 있습니다. "
             "relation이 간접인 소식을 쓰면 회사가 직접 나온 소식이 아니라고 답 전체에서 한 번만 밝히고, "
             "why_related를 바탕으로 어떤 점이 닿아 있는지만 짧게 쓰세요. 회사가 한 일이나 겪은 일로 쓰지 마세요. "
+            "importance가 있으면 1~5이고 클수록 중요하니 높은 것부터 고르세요. "
             "사업, 제품, 위험, 경쟁처럼 기업 자체를 물으면 공시로 답하세요. "
             "답에 필요한 자료만 쓰고, 묻지 않은 배경과 한계는 덧붙이지 마세요. "
             "소식을 쓸 때는 ‘12월 3일’처럼 published_on을 밝히고, 공시 내용을 쓸 때는 "
@@ -80,7 +105,7 @@ def prompt(data: AnswerInput) -> str:
             "없으면 뚜렷하게 그런 소식은 확인되지 않았다고 말한 뒤 공시의 위험을 하나 알려주세요. "
             "자료에 없는 실제 결과나 영향은 추정하지 마세요. "
             "citations에는 답에 실제로 쓴 자료 번호만 한 번씩 넣으세요. "
-            '예시는 {"answer":"한국어 답변","citations":[1]}입니다. '
+            '예시는 {"answer":"한국어 답변","citations":[1]}입니다. ' + when
         )
     elif data.ticker:
         for fact, date in zip(payload["facts"], data.published_on, strict=True):
@@ -168,11 +193,15 @@ GENERAL = (
     "없다고 답하세요. "
     f"history에는 최근 문답 {HISTORY}개까지만 들어 있습니다. {HISTORY}개가 차 있는데 맨 처음을 물으면 "
     "기억하는 대화 중 처음이라고 밝히세요.\n"
+    "이 도우미가 무엇을 할 수 있는지, 어떤 기업을 볼 수 있는지 물어도 chat입니다. covered에 적힌 기업 이름을 들어 "
+    "‘애플 같은 기업의 소식과 공시, 미국 경제 소식, 경제 용어를 알려줄 수 있어요’처럼 답하세요. "
+    "covered라는 말은 답에 쓰지 마세요.\n"
     "3) search: 답하려면 최신 소식, 현재 수치나 가격, 특정 기업, 인물, 정부의 최근 행동이나 실적, "
     "날짜가 있는 사건, 개인에게 맞춘 투자, 법률, 의료 판단이 필요할 때. 알고 있어도 바뀔 수 있는 값이면 "
     "search입니다. answer는 null입니다.\n"
     "4) general: 경제 용어, 개념, 원리, 계산, 일반 상식, 글쓰기처럼 시간이 지나도 바뀌지 않는 "
-    "지식으로 답할 수 있을 때. answer에 답을 쓰세요.\n"
+    "지식으로 답할 수 있을 때. answer에 답을 쓰세요. ‘환율’처럼 경제 용어만 적었으면 그 뜻을 쉽게 설명하세요. "
+    "금리나 관세가 오른 것이 생활에 어떤 영향을 주는지 물으면 일반적인 원리로 설명하세요.\n"
     "question이 대상을 생략했으면 history의 마지막 문답이 다룬 주제를 묻는 것으로 보세요. 그 답이 "
     "보류였어도 주제는 이어집니다. chat과 general 답은 짧은 문장 다섯 개 이하의 한국어 평문으로 쓰세요. 목록, 마크다운, 링크, 줄바꿈, 수식 기호는 "
     "쓰지 마세요. 특정 종목이나 상품을 추천하거나 가격을 예측하지 마세요. 확실하지 않으면 search를 고르세요. "
@@ -183,6 +212,7 @@ def general_prompt(data: AnswerInput) -> str:
     payload = {
         "history": [turn.model_dump() for turn in data.history],
         "companies": data.company_names,
+        "covered": data.covered,
         "question": data.question,
     }
     return (
