@@ -94,21 +94,25 @@ def load_match_input(db: Database, event_id: str, revision: int, company_id: str
         return _snapshot(c, event_id, revision, company_id)[0]
 
 
-def _verify(db, c, result: MatchResult, *, documents=None) -> VisibleMatch:
+def _verify(db, c, result: MatchResult, *, documents=None, stored=False) -> VisibleMatch:
     event, article = _snapshot(c, result.event_id, result.revision, result.company_id)
     pairs = result.evidence_pairs
     if not 1 <= len(pairs) <= 100 or len(set(pairs)) != len(pairs):
         raise ValueError("Expected distinct evidence pairs")
-    versions = versions_at(c, event.company_id, time_of(event.published_at))
+    at = time_of(event.published_at)
+    versions = versions_at(c, event.company_id, at)
     if documents is None:
         documents = {}
     verified = []
+    superseded = False
     for pair in pairs:
         doc = pair.document_id
         if pair.article_id != event.article_id:
             raise ValueError("Article did not produce this revision")
         if doc not in versions or versions[doc]["document_version"] != pair.document_version:
-            raise ValueError("Filing unavailable for company at event time")
+            if not stored:
+                raise ValueError("Filing unavailable for company at event time")
+            superseded = True
         key = event.company_id, doc, pair.document_version
         if key not in documents:
             parts = read_version(
@@ -118,11 +122,15 @@ def _verify(db, c, result: MatchResult, *, documents=None) -> VisibleMatch:
         part = documents[key].get(pair.part_id)
         if part is None or not part.text.strip() or safe_url(part.url) != part.url:
             raise ValueError("Missing paragraph or invalid filing URL")
+        if time_of(part.published_at) > at:
+            raise ValueError("Filing unavailable for company at event time")
         verified.append(part)
-    # A valid historical reference can still overstate the inference. Preserve
-    # it for backup verification while withholding it from public responses.
+    # A valid historical reference can be replaced by a newer filing or overstate the inference.
+    # Preserve it for backup verification while withholding it from public responses.
     issue = None
-    if result.relation == "indirect":
+    if superseded:
+        issue = "superseded_filing"
+    elif result.relation == "indirect":
         issue = indirect.review_issue(event, verified[0], result.reason_ko, result.unknown_ko)
     return VisibleMatch(result, event.ticker, article, tuple(verified), issue)
 
@@ -246,7 +254,7 @@ def read_verified_match(db, c, row, *, documents=None) -> VisibleMatch:
             for r in refs
         ),
     )
-    checked = _verify(db, c, result, documents=documents)
+    checked = _verify(db, c, result, documents=documents, stored=True)
     # Pydantic normalizes whitespace. Stored references must also match verbatim.
     if any(
         (r["doc_id"], r["part_id"], r["section"]) != (p.document_id, p.part_id, p.section)
