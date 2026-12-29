@@ -136,3 +136,71 @@ def test_aggregate_only_traffic_reconciliation():
     overlap = windows(item for key, item in rows("DICT") if key in {"T5", "T6", "T7", "T8"})
     union = [a + b - c for a, b, c in zip(distinct, direct, overlap, strict=True)]
     assert sum(union) == 981  # addresses, not eligible events
+
+# RSS 7.0-A. Same Dec 28 publication cutoff, later one-time views.
+# Feed-specific IDs and the review rationale are in docs/RSS-7.0-A-무료출처.md.
+SECTOR_SAMPLE = {
+    "L": (
+        50, "200838",
+        "181017 181006 180610 171329 171319 171310 171301 171250 171240 171231 "
+        "171223 170912 142134 132711 131529 130911 130707 130645 130634 130625 "
+        "130338 121812 111844 111832 111811",
+    ),
+    "H": (50, "200944", "131245 131222"),
+    "R": (20, "200842", "141125 115808 113658 110101 103929 103037 100045 093024 090030 085652 083948"),
+    "X": (30, "200841", "152901 140001 124002 122001 120001 054935 054747"),
+    "E": (30, "200851", "140001 124002"),
+    "M": (30, "200852", ""),
+    "B": (30, "200852", ""),
+    "N": (30, "200925", ""),
+    "V": (30, "200925", ""),
+    "O": (10, "200844", ""),
+}
+
+
+def sector_rows():
+    return {
+        f"{source}{i}": {"published": et(hms), "seen": et(seen), "origin": "initial"}
+        for source, (_, seen, published) in SECTOR_SAMPLE.items()
+        for i, hms in enumerate(published.split(), 1)
+    }
+
+
+def test_sector_snapshot_cutoff_and_session_counts():
+    items = sector_rows()
+    assert sum(size for size, _, _ in SECTOR_SAMPLE.values()) == 310
+    assert all(r["published"] < et("194000") < r["seen"] for r in items.values())
+    counts = day_counts(items.values(), DAY)
+    assert counts["day"]["published"] == counts["day"]["first_seen"] == len(items) == 47
+    assert counts["day"]["live_received"] == 0
+    assert all(b["first_seen"] == 0 for b in counts["windows"].values())
+    assert windows(items.values()) == [2, 6, 5, 12, 4, 1, 0]
+    same_link = {"E1": "X2", "E2": "X3"}
+    for child, parent in same_link.items():
+        assert items[child]["published"] == items[parent]["published"]
+    unique = [r for k, r in items.items() if k not in same_link]
+    assert len(unique) == 45
+    assert windows(unique) == [2, 6, 5, 11, 3, 1, 0]
+
+
+def test_sector_evidence_is_exhaustive_without_promoting_an_old_decision():
+    items = sector_rows()
+    repeat = {"E1", "E2"} | {f"L{i}" for i in range(4, 11)}  # retain earliest, L11
+    old = {"R1", "R2", "R3", "R11"} | {f"L{i}" for i in range(16, 22)}
+    deals = {"R6", "R7", "R8", "R9"}
+    other = {
+        "L3", "L11", "L13", "L14", "L15", "L22", "L23", "L24", "H1", "R4", "R5", "R10"
+    } | {f"X{i}" for i in range(1, 8)}
+    primary = {"L12", "L25", "H2"}
+    secondary = {"L1", "L2"}
+    groups = [repeat, old, deals, other, primary, secondary]
+    assert [len(g) for g in groups] == [9, 10, 4, 19, 3, 2]
+    assert set.union(*groups) == set(items)
+    assert sum(map(len, groups)) == len(items)
+    assert min(repeat - {"E1", "E2"} | {"L11"}, key=lambda k: items[k]["published"]) == "L11"
+    assert windows(items[k] for k in primary) == [0, 1, 0, 1, 0, 0, 0]
+    assert sum(windows(items[k] for k in secondary)) == 0
+    title_mentions = {"H2", "R6", "R11"}
+    with_descriptions = title_mentions | {"L12", "R1", "R9"}
+    assert primary & title_mentions == {"H2"}
+    assert primary & with_descriptions == {"H2", "L12"}
