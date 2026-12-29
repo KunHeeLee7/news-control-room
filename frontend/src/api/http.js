@@ -13,6 +13,14 @@ async function request(path) {
 
 export const getEvents = () => request('/events')
 
+export async function getLocalNews(signal) {
+  const res = await fetch('/rss/home', {
+    signal, mode: 'same-origin', cache: 'no-store', redirect: 'error', headers: { Accept: 'text/html' },
+  })
+  if (!res.ok || !res.headers.get('content-type')?.startsWith('text/html')) throw new Error('RSS unavailable')
+  return res.text()
+}
+
 // 없는 소식(404)은 null. 접속 실패와 구분한다.
 export const getEvent = (id, { includeRevision = false } = {}) =>
   request(`/events/${encodeURIComponent(id)}${includeRevision ? '?include_revision=true' : ''}`).catch((e) => {

@@ -174,18 +174,18 @@ class Cache:
             [(key, "id", item.item_id, ident), (key, "url", url, ident)],
         )
 
-    def _collect(self, enabled, now, *, translator=None):
+    def _collect(self, enabled, now, *, translator=None, pages=None):
         states = []
         rows = {}
         cutoff = stamp(now - timedelta(days=1))
         with self.transaction(write=False) as c:
             for key in sorted(enabled):
                 source = source_for(key, Use.FETCH, enabled=enabled)
-                if (
-                    not source
-                    or not source.allows(Use.STORE_TITLE)
-                    or not source.allows(Use.DISPLAY_TITLE)
-                ):
+                if not source:
+                    continue
+                stored = source.allows(Use.STORE_TITLE) and source.allows(Use.DISPLAY_TITLE)
+                transient = pages is not None and source.allows(Use.ATTRIBUTED_FEED)
+                if not stored and not transient:
                     continue
                 poll = c.execute("SELECT * FROM polls WHERE source=?", (key,)).fetchone()
                 status = "checking"
@@ -212,7 +212,17 @@ class Cache:
                         ).fetchone()[0],
                     }
                 )
-                if source.kind != "news":
+                if pages is not None:
+                    states[-1]["next_at"] = poll["due"] if poll else None
+                if transient:
+                    page = pages.get(key)
+                    if page is None and status in {"ok", "partial"}:
+                        # A successful check in a different process cannot restore RAM-only headlines.
+                        states[-1]["status"] = "waiting"
+                    states[-1]["latest_published_at"] = (
+                        max((r.item.published_at for r in page.reports), default=None) if page else None
+                    )
+                if source.kind != "news" or not stored:
                     continue
                 for r in c.execute(
                     """SELECT i.*, t.result FROM items i LEFT JOIN translations t
@@ -239,6 +249,12 @@ class Cache:
                             else None,
                         }
         return states, rows
+
+    def home(self, enabled, now, pages):
+        """One read transaction. Only the local HTML view can include the live feeds."""
+        states, rows = self._collect(enabled, now, pages=pages)
+        feeds = (r for key, page in pages.items() for r in page.reports if r.item.source_key == key)
+        return edition(rows, feeds, enabled=enabled, now=now), states, rows
 
     def local_edition(self, enabled, now, feeds, times):
         _, rows = self._collect(enabled, now)

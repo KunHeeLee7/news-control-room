@@ -118,6 +118,15 @@ class Service:
                 feeds.extend(page.reports)
         return self.cache.local_edition(self.enabled, now, feeds, self._times)
 
+    def home(self):
+        now = self.clock()
+        pages = {k: v for k, v in self._pages.copy().items() if k not in self.failed}
+        groups, states, rows = self.cache.home(self.enabled, now, pages)
+        for source in states:
+            if source["key"] in self.failed:
+                source["status"] = "failed"
+        return now, groups, states, rows
+
     def read(self):
         data = self.cache.snapshot(self.enabled, self.clock(), translator=self.translator)
         for source in data["sources"]:
@@ -213,7 +222,10 @@ def attach_local(app):
         def unavailable():
             return JSONResponse({"detail": "보도 저장소를 열 수 없어요."}, status_code=503)
     else:
+        from .rss_home import attach_home
+
         attach(app, service)
+        attach_home(app, service)
 
 
 def preview():

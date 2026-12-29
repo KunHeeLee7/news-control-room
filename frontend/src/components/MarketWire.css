@@ -1,0 +1,32 @@
+.wire { margin: 24px 0; padding: 20px 22px 12px; border: 1px solid var(--g2); border-radius: 18px }
+.wire header, .wire-meta, .wire-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px }
+.wire header { justify-content: space-between }
+.in .wire h2 { margin: 0 }
+.wire header span, .wire-meta, .wire details, .wire p { font-size: 13px; color: var(--g7) }
+.wire header span, .wire-meta b { color: var(--bluet); font-weight: 600 }
+.wire-filters { gap: 6px; margin: 14px 0 4px }
+.wire-filters button { font-size: 13px; color: var(--g7); border-radius: 18px; padding: 7px 11px; background: var(--g0) }
+.wire-filters button b { margin-left: 3px; font-variant-numeric: tabular-nums }
+.wire-filters button:hover, .wire-more:hover { background: var(--g1) }
+.wire-filters button[aria-pressed=true] { background: var(--soft); color: var(--bluet); font-weight: 600 }
+.wire article { padding: 14px 0 }
+.wire article + article, .wire-status { border-top: 1px solid var(--g1) }
+.wire-item { display: grid; gap: 4px; color: var(--k); line-height: 1.5; overflow-wrap: anywhere }
+.wire-item:hover { text-decoration: none }
+.wire-item:hover [lang=en] { text-decoration: underline }
+.wire-title { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 16px; font-weight: 600; word-break: normal }
+.wire-title [lang=en] { white-space: pre-wrap }
+.wire-title svg { flex: none; color: var(--g5) }
+.wire > p { margin: 10px 0 }
+.wire summary { cursor: pointer; width: fit-content; padding: 8px 0 }
+.wire-others summary { color: var(--bluet); padding-bottom: 0 }
+.wire-others .wire-item { margin-top: 10px; padding: 2px 0 2px 14px; border-left: 2px solid var(--g2) }
+.wire-more { display: block; text-align: center; width: 100%; font-size: 14px; color: var(--bluet); font-weight: 600; background: var(--g0); padding: 10px; border-radius: 10px; margin: 0 0 12px }
+.wire-status { padding-top: 4px }
+.wire-status > div { padding: 6px 0 }
+@media (max-width: 480px) {
+  .wire { padding: 14px 14px 8px }
+  .wire-title { font-size: 15px }
+  .wire-filters button { padding: 8px 10px }
+  .wire-meta { gap: 2px 9px }
+}
