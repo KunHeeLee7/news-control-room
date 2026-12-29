@@ -9,6 +9,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
+from . import prefilter
 from .classify import Label, apply_classified, label_article
 from .db import Database, StaleCandidate, StaleWork, time_of
 from .match_ready import candidates, enqueue, readiness, run_pending
@@ -212,6 +213,7 @@ class NewsWorker:
         match_version=BASE_MATCH_VERSION,
     ):
         self.match_version = match_version
+        self.prefilter_mode = prefilter.mode()
         self.db = db
         self.client = RngdClient(settings, db=db, transport=transport)
         self.index = index
@@ -302,6 +304,20 @@ class NewsWorker:
             "companies": self._analyze(row["id"], row["revision"]),
         }
 
+    def headline_filter(self):
+        """None when it is off or its weights belong to another embedding model."""
+        if self.prefilter_mode == "off":
+            return None
+        model = prefilter.load()
+        return model if model.fits(self.client.settings) else None
+
+    def _prefilter(self, job, issuer):
+        """Only press headlines. Official releases and company filings always go to the model."""
+        if job["kind"] != "news" or issuer:
+            return None
+        model = self.headline_filter()
+        return model.check(self.db, self.client, job) if model else None
+
     def run_once(self, *, now=None, prioritize=False, resume_idle=True):
         """Process one pending article. When idle, recover one interrupted company pass."""
         job = self.db.claim_next(now, prefer=self.companies if prioritize else ())
@@ -315,11 +331,20 @@ class NewsWorker:
         job["country"] = scope.country
         job["issuer_name"] = self.names_ko.get(issuer)
         job["institution"] = f"issuer:{issuer}" if issuer else scope.institution
+        noted = {}
         try:
+            verdict = self._prefilter(job, issuer)
+            if verdict:
+                noted = {"prefilter": verdict}
+                if self.prefilter_mode == "filter" and verdict["drop"] and not prefilter.audited(aid):
+                    self.db.exclude_article(aid, tries, now=now)
+                    return {"state": "excluded", "article_id": aid, "kind": "prefilter", **noted}
             label = label_article(self.client, job, company_release=issuer is not None)
+            if verdict:
+                verdict["model_kept"] = label.is_event
             if not label.is_event:
                 self.db.exclude_article(aid, tries, now=now)
-                return {"state": "excluded", "article_id": aid, "kind": label.kind}
+                return {"state": "excluded", "article_id": aid, "kind": label.kind, **noted}
             if issuer:
                 label = Label(True, "발표")
             result = apply_classified(
@@ -350,4 +375,4 @@ class NewsWorker:
         states = {}
         if result["action"] != "attach":
             states = self._analyze(result["event_id"], result["revision"])
-        return {"state": "done", "article_id": aid, **result, "companies": states}
+        return {"state": "done", "article_id": aid, **result, "companies": states, **noted}

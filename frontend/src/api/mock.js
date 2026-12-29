@@ -7,7 +7,7 @@ const MINUTE = 60_000
 let known = [] // 지금 시각까지 저장된 소식 전체. 서버의 DB를 대신한다.
 let clock = Date.now() // 시안용 시계가 가리키는 시각
 
-// GET /events : 화면에 보일 소식 { checked_at, fresh, past, major, sources }. 지난 소식은 50개, 주요 소식은 10개까지.
+// GET /events : 화면에 보일 소식 { checked_at, fresh, past, major, sources }.
 // 소식마다 place는 'new'(새 소식), 'past'(지난 소식), 'hidden'(저장만 함). major는 주요 표시
 export async function getEvents(now) {
   clock = now

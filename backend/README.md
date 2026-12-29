@@ -704,6 +704,21 @@ result = worker.filings_ready("nvda")  # 해당 기업 중 준비된 사건 한 
 - `uv run --frozen python -m app.readiness_trial --live`는 설정된 키로 Qwen3와 Gemma를 각각 최대 1회 호출한다. 공용 장부에 사용량을 기록한다.
 - `uv run --frozen python ../docs/audit64a.py <실험폴더>`로 실호출 장부, 재개방, 추가 호출 차단과 FastAPI 인용을 대조한다. 장부 시간대가 겹치지 않도록 다른 모델 실험은 함께 돌리지 않는다.
 
+## 언론 기사 앞단 분류기
+
+언론 기사 제목 중 확실히 사건이 아닌 것을 Gemma보다 먼저 가려낸다. [prefilter.py](app/prefilter.py)가 Qwen3-Embedding-8B 벡터에 학습된 가중치 4,096개([prefilter.json](app/prefilter.json))를 곱해 판단한다. 연준·부처·백악관 발표와 기업 공시는 거치지 않는다.
+
+| `NEWS_PREFILTER` | 동작 |
+|---|---|
+| `record` (기본) | 판단만 기록하고 모든 기사를 지금처럼 Gemma가 분류한다. 임베딩 호출이 조금 늘어난다 |
+| `filter` | 버릴 글을 Gemma에게 묻지 않고 제외한다. 20개 중 1개는 점검용으로 그대로 보낸다 |
+| `off` | 임베딩도 부르지 않는다 |
+
+- 대기 중인 제목을 최대 16개씩 묶어 임베딩 한 번으로 처리한다. 임베딩이 실패하거나 설정한 임베딩 모델이 다르면 Gemma가 전부 판단한다.
+- 판단은 `data/worker.json`의 `processed[].prefilter`에 남는다. `drop`이 true인데 `model_kept`도 true면 분류기가 잘못 버릴 뻔한 기사다. DB와 API 형식은 그대로다.
+- **지금 자동 수집하는 출처에는 언론 기사가 없어 실제로는 아직 작동하지 않는다.** 언론 출처를 연결한 뒤 `record`로 지켜보고 `filter`로 바꾼다.
+- 다시 학습할 때는 `uv run --with scikit-learn python -m app.prefilter_train 정답.csv`를 쓴다. 기사 제목이 든 CSV는 저장소에 올리지 않는다.
+
 ## 6.4 공시 색인 점검과 복구
 
 [판정 기준과 실측](../docs/검증결과.md#64-색인-복구와-재개) · [복구 명령](app/index_repair.py) · [색인](app/filing_index.py) · [회귀 검사](tests/test_index_repair.py)

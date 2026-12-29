@@ -233,12 +233,14 @@ def test_rollback_and_reject_invalid_article(db):
         publish(db, 3, "update", kind=2)
 
 
-def test_ordering_and_limits(db):
+def test_lists_keep_every_past_card_in_order(db):
     for i in range(1, 61):
         publish(db, i, when=T - timedelta(hours=23 + i))
     publish(db, 61, importance=1)
     data = db.load_lists(T)
-    assert not data["fresh"] and len(data["major"]) == 10 and len(data["past"]) == 50
+    assert not data["fresh"] and len(data["major"]) == len(data["past"]) == 60
+    times = [e["published_at"] for e in data["past"]]
+    assert times == sorted(times, reverse=True)
     assert data["past"][0]["id"] == "gdp"
     assert db.load_event("61", T)["place"] == "hidden"
     assert db.load_event("missing") is None

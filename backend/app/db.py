@@ -769,27 +769,26 @@ class Database:
             checked = tick(c, at, advance=False)
             cutoff = stamp(time_of(at) - timedelta(hours=24))
 
-            def cards(where, args=(), limit=""):
+            def cards(where, args=()):
                 return [
                     self._view(c, r, at)
                     for r in c.execute(
                         "SELECT * FROM events WHERE published_at<=? AND "
                         + where
-                        + " ORDER BY published_at DESC,id "
-                        + limit,
+                        + " ORDER BY published_at DESC,id",
                         (at, *args),
                     )
                 ]
 
             fresh = cards("importance>=3 AND published_at>?", (cutoff,))
+            past = cards("importance>=3 AND published_at<=?", (cutoff,))
+            major = [card for card in fresh + past if card["major"]]  # Still newest first.
             fresh.sort(key=lambda x: (x["major"], x["buzz"]), reverse=True)
             return {
                 "checked_at": local(checked),
                 "fresh": fresh,
-                "past": cards("importance>=3 AND published_at<=?", (cutoff,), "LIMIT 50"),
-                "major": cards(
-                    "importance>=4 AND reliability>=0.5 AND verification!='conflict'", limit="LIMIT 10"
-                ),
+                "past": past,
+                "major": major,
                 "sources": [
                     {
                         "name": r["name"],
