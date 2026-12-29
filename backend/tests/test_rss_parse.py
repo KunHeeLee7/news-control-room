@@ -64,6 +64,7 @@ def test_rss_keeps_a_bodyless_title_and_uses_registered_publisher():
         "published_at": "2026-12-27T12:02:09.000000Z",
         "updated_at": None,
         "received_at": "2026-12-28T06:52:00.000000Z",
+        "publisher_time": DATE,
     }
 
 

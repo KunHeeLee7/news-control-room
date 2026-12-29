@@ -35,6 +35,15 @@ def _write(path, value):
         tmp.unlink(missing_ok=True)
 
 
+def record_edition(cache, counts):
+    """Keep a single aggregate sample. Waiting cannot replace real reception evidence."""
+    if not counts["received"]:
+        return
+    folder = cache.path.parent / "checks"
+    folder.mkdir(exist_ok=True)
+    _write(folder / "edition.latest.json", counts)
+
+
 def record(cache, key, report, now):
     """Called after commit, under the same publisher lock. Cache totals are not arrival counts."""
     if key not in SOURCES:

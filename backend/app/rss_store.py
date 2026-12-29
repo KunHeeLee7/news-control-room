@@ -7,6 +7,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from .db import stamp, time_of
+from .rss_edition import Report, edition
 from .rss_parse import Headline
 from .rss_poll import PollState
 from .rss_rights import rights
@@ -173,9 +174,9 @@ class Cache:
             [(key, "id", item.item_id, ident), (key, "url", url, ident)],
         )
 
-    def snapshot(self, enabled, now, *, translator=None):
+    def _collect(self, enabled, now, *, translator=None):
         states = []
-        rows = []
+        rows = {}
         cutoff = stamp(now - timedelta(days=1))
         with self.transaction(write=False) as c:
             for key in sorted(enabled):
@@ -222,24 +223,46 @@ class Cache:
                 ):
                     item = as_headline(r)
                     if rights(key, item, enabled=enabled).display_title:
-                        rows.append(
-                            {
-                                "id": r["id"],
-                                "publisher": source.publisher,
-                                "ai": source.mark_ai_authored,
-                                "title": item.title,
-                                "url": item.url,
-                                "published_at": item.published_at,
-                                "received_at": item.received_at,
-                                "saved_at": r["saved"],
-                                "revision": r["revision"],
-                                "fresh": bool(r["fresh"]),
-                                "translation": r["result"]
-                                if translator and translator.allowed(r, enabled)
-                                else None,
-                            }
-                        )
-        return {"server_at": stamp(now), "total": len(rows), "items": rows[:5], "sources": states}
+                        rows[Report(item, r["revision"])] = {
+                            "id": r["id"],
+                            "publisher": source.publisher,
+                            "ai": source.mark_ai_authored,
+                            "title": item.title,
+                            "url": item.url,
+                            "published_at": item.published_at,
+                            "received_at": item.received_at,
+                            "saved_at": r["saved"],
+                            "revision": r["revision"],
+                            "fresh": bool(r["fresh"]),
+                            "translation": r["result"]
+                            if translator and translator.allowed(r, enabled)
+                            else None,
+                        }
+        return states, rows
+
+    def local_edition(self, enabled, now, feeds, times):
+        _, rows = self._collect(enabled, now)
+        cached = (
+            replace(
+                r,
+                item=replace(
+                    r.item,
+                    publisher_time=times.get((r.item.source_key, r.item.url, r.item.published_at)),
+                ),
+            )
+            for r in rows
+        )
+        return edition(cached, feeds, enabled=enabled, now=now)
+
+    def snapshot(self, enabled, now, *, translator=None):
+        states, rows = self._collect(enabled, now, translator=translator)
+        public = edition(rows, (), enabled=enabled, now=now)
+        return {
+            "server_at": stamp(now),
+            "total": len(public.events),
+            "items": [rows[event[0]] for event in public.top],
+            "sources": states,
+        }
 
 
 def as_headline(row):

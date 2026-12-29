@@ -21,6 +21,8 @@ _JOURNAL = re.compile(
     r"(?:(?:international|midwest|national|southeast|east|southcentral|west)/)?"
     r"(?P<date>[0-9]{4}/[0-9]{2}/[0-9]{2})/[0-9]+\.htm"
 )
+# Observed only in Claims Journal's own RSS. No section or redirect under this path.
+_CLAIMS_OTHER = re.compile(r"(?P<date>[0-9]{4}/[0-9]{2}/[0-9]{2})/[0-9]+\.htm")
 ARTICLE_SUFFIX = {
     "insurance_journal": _JOURNAL,
     "claims_journal": _JOURNAL,
@@ -49,6 +51,7 @@ class Headline:
     published_at: str
     updated_at: str | None
     received_at: str
+    publisher_time: str | None = None  # In-memory original, including publisher offset.
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,22 +121,32 @@ def _article_url(node: ET.Element, atom: bool, key: str, source: Source) -> str:
         url = links[0]
     else:
         url = _text(node, "link", "invalid_link")
+    if not valid_article(key, source, url):
+        raise _BadItem("invalid_link")
+    return url
+
+
+def valid_article(key: str, source: Source, url: str) -> bool:
     prefix = f"https://{source.article_host}{source.article_path_prefix}"
     suffix = ARTICLE_SUFFIX.get(key)
+    if key == "claims_journal" and not url.startswith(prefix):
+        prefix = f"https://{source.article_host}/uncategorized/"
+        suffix = _CLAIMS_OTHER
     match = suffix.fullmatch(url[len(prefix) :]) if suffix and url.startswith(prefix) else None
     if match is None:
-        raise _BadItem("invalid_link")
-    if suffix is _JOURNAL:
+        return False
+    if suffix in (_JOURNAL, _CLAIMS_OTHER):
         try:
             datetime.fromisoformat(match["date"].replace("/", "-"))
         except ValueError:
-            raise _BadItem("invalid_link") from None
-    return url
+            return False
+    return True
 
 
 def _headline(node: ET.Element, atom: bool, key: str, source: Source, received: datetime) -> Headline:
     title = _text(node, ATOM + "title" if atom else "title", "invalid_title")
-    title = " ".join(title.split())
+    if not source.allows(Use.ATTRIBUTED_FEED):
+        title = " ".join(title.split())
     # A financial comparison such as "EPS < Forecast" is plain text.
     if not title or re.search(r"<[/!?A-Za-z]", html.unescape(title)):
         raise _BadItem("invalid_title")
@@ -162,6 +175,7 @@ def _headline(node: ET.Element, atom: bool, key: str, source: Source, received: 
         published_at=stamp(published),
         updated_at=stamp(updated) if updated else None,
         received_at=stamp(received),
+        publisher_time=raw_date,
     )
 
 

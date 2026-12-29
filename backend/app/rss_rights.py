@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from .rss_parse import ARTICLE_SUFFIX, Headline
+from .rss_parse import Headline, valid_article
 from .rss_sources import Use, source_for
 from .rss_tick import QUERIES, Story
 
@@ -13,6 +13,7 @@ class Rights:
     store_title: bool = False
     display_title: bool = False
     model: bool = False
+    attributed_feed: bool = False
 
 
 def rights(channel: str, item: Story | Headline, *, enabled: frozenset[str]) -> Rights:
@@ -28,16 +29,12 @@ def rights(channel: str, item: Story | Headline, *, enabled: frozenset[str]) -> 
         return Rights()
     # Revalidate the reviewed path even when a caller constructs a Headline itself.
 
-    prefix = f"https://{source.article_host}{source.article_path_prefix}"
-    if (
-        item.publisher != source.publisher
-        or not item.url.startswith(prefix)
-        or not ARTICLE_SUFFIX[channel].fullmatch(item.url[len(prefix) :])
-    ):
+    if item.publisher != source.publisher or not valid_article(channel, source, item.url):
         return Rights()
     return Rights(
         True,
         source.allows(Use.STORE_TITLE),
         source.allows(Use.DISPLAY_TITLE),
         source.allows(Use.EXTERNAL_MODEL),
+        source.allows(Use.ATTRIBUTED_FEED),
     )

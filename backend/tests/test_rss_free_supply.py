@@ -309,6 +309,10 @@ def test_candidate_volume_cannot_grant_publication_or_model_permission():
         approved = {k for k, url in CANDIDATE_FEEDS.items() if url.rstrip("/") in paths}
         if operation == Use.FETCH:
             assert approved == {"D", "I", "C"}
+        elif operation == Use.ATTRIBUTED_FEED:
+            assert approved == {"I", "C"}
+            for key in ("insurance_journal", "claims_journal"):
+                assert set(SOURCES[key].evidence) == {Use.FETCH, Use.ATTRIBUTED_FEED}
         else:
             assert approved == (set() if operation == Use.EXTERNAL_MODEL else {"D"})
             assert not {k for k in candidates if k[0] in approved}

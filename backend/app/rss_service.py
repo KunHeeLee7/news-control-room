@@ -14,6 +14,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import rss_receipt
 from .db import ROOT, Database, stamp, time_of
+from .rss_edition import Page
 from .rss_poll import FeedPoller
 from .rss_sources import SOURCES, Use, source_for
 from .rss_store import Cache
@@ -30,10 +31,13 @@ class Service:
         self.failed = set()
         self.reports = {}
         self.translator = translator
+        self._pages = {}
+        self._times = {}
 
     async def cycle(self, key):
         if not source_for(key, Use.FETCH, enabled=self.enabled):
             self.reports.pop(key, None)
+            self._pages.pop(key, None)
             return "disabled"
         # Serialize only this publisher, including across simultaneous server processes.
         lock = FileLock(self.cache.path.parent / f"{key}.lock", timeout=0, thread_local=False)
@@ -50,11 +54,27 @@ class Service:
                 # Check again after the await. Feed-only sources keep scheduler metadata only.
                 if not source_for(key, Use.FETCH, enabled=self.enabled):
                     self.reports.pop(key, None)
+                    self._pages.pop(key, None)
                     return "disabled"
                 store = source_for(key, Use.STORE_TITLE, enabled=self.enabled)
                 items = feeds[0].items if feeds and store else ()
                 now = self.clock()
+                page = None
+                if feeds and source_for(key, Use.ATTRIBUTED_FEED, enabled=self.enabled):
+                    page = self._pages.get(key, Page()).refresh(key, feeds[0].items, self.enabled)
                 await asyncio.to_thread(self.cache.finish, key, prior, result, items, now)
+                if (
+                    page is not None
+                    and source_for(key, Use.FETCH, enabled=self.enabled)
+                    and source_for(key, Use.ATTRIBUTED_FEED, enabled=self.enabled)
+                ):
+                    self._pages[key] = page
+                else:
+                    self._pages.pop(key, None)
+                if items and store.kind == "news":
+                    # Keep only the latest feed's declared offsets, never invent one for an older row.
+                    self._times = {k: v for k, v in self._times.items() if k[0] != key}
+                    self._times.update({(key, i.url, i.published_at): i.publisher_time for i in items})
                 report = {
                     "checked_at": stamp(now),
                     "next_at": stamp(result.state.next_at) if result.state.next_at else None,
@@ -85,8 +105,18 @@ class Service:
             return "busy"
         except (ValueError, OSError, sqlite3.Error):
             self.reports.pop(key, None)
+            self._pages.pop(key, None)
             self.failed.add(key)
             return "cache_error"
+
+    def local_edition(self):
+        """Attribution-preserving candidates for a local view. Never serialize as /rss."""
+        now = self.clock()
+        feeds = []
+        for key, page in self._pages.copy().items():
+            if key not in self.failed and source_for(key, Use.ATTRIBUTED_FEED, enabled=self.enabled):
+                feeds.extend(page.reports)
+        return self.cache.local_edition(self.enabled, now, feeds, self._times)
 
     def read(self):
         data = self.cache.snapshot(self.enabled, self.clock(), translator=self.translator)
@@ -103,6 +133,7 @@ class Service:
                 # An unexpected vendor/parser error must not silently kill this task.
                 # The persisted reservation still blocks immediate network retries.
                 self.failed.add(key)
+                self._pages.pop(key, None)
                 self.reports.pop(key, None)
                 logging.getLogger(__name__).error("RSS %s worker failed (%s)", key, type(exc).__name__)
             await asyncio.sleep(10)
@@ -126,6 +157,8 @@ class Service:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            self._pages.clear()
+            self._times.clear()
 
 
 def attach(app, service):
@@ -143,15 +176,24 @@ def attach(app, service):
     return app
 
 
-async def check_once():
+async def check_once(*, include_edition=False):
     """One normal cycle, sharing local locks and cooldowns. Print no articles."""
     service = Service(ROOT / "data" / "rss-local", enabled=LOCAL_FEEDS)
     keys = sorted(service.enabled)
     statuses = await asyncio.gather(*(service.cycle(key) for key in keys), return_exceptions=True)
-    return {
+    reports = {
         key: service.reports.get(key, {"status": status if isinstance(status, str) else "worker_error"})
         for key, status in zip(keys, statuses, strict=True)
     }
+    if include_edition:
+        counts = service.local_edition().counts()
+        counts["checked_at"] = stamp(service.clock())
+        counts["received"] = sorted(k for k, v in reports.items() if v["status"] == "received")
+        counts["all_verified"] = check_passed(reports)
+        counts["outcomes"] = {key: v.get("outcome", v["status"]) for key, v in reports.items()}
+        rss_receipt.record_edition(service.cache, counts)
+        return {"feeds": reports, "edition": counts}
+    return reports
 
 
 def check_passed(reports):
@@ -192,7 +234,10 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description="Run the local RSS worker once, respecting cooldowns.")
     parser.add_argument("--check", action="store_true", required=True)
-    parser.parse_args()
-    reports = asyncio.run(check_once())
-    print(json.dumps(reports, indent=2))
-    raise SystemExit(0 if check_passed(reports) else 2)
+    parser.add_argument(
+        "--edition", action="store_true", help="Include local event counts, never titles"
+    )
+    args = parser.parse_args()
+    result = asyncio.run(check_once(include_edition=args.edition))
+    print(json.dumps(result, indent=2))
+    raise SystemExit(0 if check_passed(result["feeds"] if args.edition else result) else 2)

@@ -115,7 +115,7 @@ def test_body_is_a_bounded_review_hint(lead):
 @pytest.mark.parametrize("key", MEDIA)
 def test_distribution_permissions_and_path_boundaries(key):
     source = SOURCES[key]
-    assert [use for use in Use if source.allows(use)] == [Use.FETCH]
+    assert [use for use in Use if source.allows(use)] == [Use.FETCH, Use.ATTRIBUTED_FEED]
     assert source.feed_url == f"https://{source.article_host}/rss/news/"
     assert source.interval_minutes == 60
     counts, rows = parse(

@@ -15,6 +15,7 @@ class Use(Enum):
     STORE_TITLE = auto()
     DISPLAY_TITLE = auto()
     EXTERNAL_MODEL = auto()
+    ATTRIBUTED_FEED = auto()  # Current RSS only. No storage, API, translation or body access.
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,7 +37,7 @@ class Source:
 
 
 def _distribution_feed(name: str, host: str) -> Source:
-    # Publisher's designated website RSS only. No HTML crawl, cache or republication.
+    # Original credit, headline and link must stay together. No article-page access.
     return Source(
         publisher=name,
         kind="news",
@@ -46,7 +47,12 @@ def _distribution_feed(name: str, host: str) -> Source:
         interval_minutes=60,
         mark_ai_authored=False,
         reviewed_on=date(2026, 12, 29),
-        evidence=MappingProxyType({Use.FETCH: f"https://{host}/newsfeed/"}),
+        evidence=MappingProxyType(
+            {
+                Use.FETCH: f"https://{host}/newsfeed/",
+                Use.ATTRIBUTED_FEED: f"https://{host}/newsfeed/",
+            }
+        ),
     )
 
 
