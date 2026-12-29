@@ -4,11 +4,12 @@ import re
 import unicodedata
 from collections.abc import Callable
 from dataclasses import astuple, dataclass, field, replace
+from datetime import timedelta
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PositiveInt
 
-from . import indirect
+from . import indirect, mentions
 from .amounts import settled, unsupported
 from .briefings import UnsupportedTicker, filing_evidence, public_match
 from .chat_memory import ChatMemory
@@ -33,7 +34,11 @@ NO_EVENT_ANSWER = (
 )
 NO_NEWS_ANSWER = (
     "모아둔 소식에서 답을 확인하지 못했어요. "
-    "기업 이름, 정책, 날짜처럼 기억나는 내용을 함께 적어 주면 찾기 쉬워요."
+    "지금은 미국 경제 소식과 애플, 엔비디아 같은 미국 기업 10곳을 다루고 있어요."
+)
+ABILITY = "{} 소식과 공시를 볼 수 있어요. 미국 경제 소식을 찾아 주고, 어려운 경제 용어도 쉽게 설명해요."
+ONE_FIRM = (
+    "모아둔 소식에서 답을 확인하지 못했어요. 기업을 하나씩 물어보면 그 기업의 공시까지 찾아볼게요."
 )
 NO_FIRM = "이 기업에 대해 확인된 소식이나 공시를 아직 찾지 못했어요."
 NO_FIRM_ANSWER = (
@@ -142,6 +147,9 @@ class AnswerInput:
     published_on: tuple[str, ...] = ()
     kinds: tuple[str, ...] = ()  # "event" or "filing" for each fact. Only for the company itself.
     links: tuple[tuple[str, str], ...] = ()  # Relation and reason for each event above.
+    importance: tuple[int, ...] = ()  # 1 to 5 for each event, when all news is searched.
+    period: tuple[str, str, str, bool] | None = None  # Label, first and last day, any news in it.
+    covered: tuple[str, ...] = ()  # Every company this service follows.
     aside: bool = False  # The last turn was not about these facts, so "그게 오르면?" is not either.
     # Set only while streaming. An answerer that ignores it still returns the whole answer.
     on_text: Callable[[str], None] | None = field(default=None, repr=False, compare=False)
@@ -368,19 +376,72 @@ def _firm_cards(db, ticker):
     )
 
 
+def _unjudged(db, company_id, ids):
+    """Those of the news items whose link to the company has no finished judgement yet."""
+    if not ids:
+        return []
+    marks = ",".join("?" for _ in ids)
+    with db.transaction() as c:
+        rows = c.execute(
+            f"""SELECT m.event_id FROM event_companies m
+                JOIN events e ON e.id=m.event_id AND e.revision=m.revision
+                WHERE m.company_id=? AND m.state='done' AND m.event_id IN ({marks})""",
+            (company_id, *ids),
+        ).fetchall()
+    done = {r["event_id"] for r in rows}
+    return [i for i in ids if i not in done]
+
+
 def _all_cards(db):
-    """All collected news, newest first."""
+    """All collected news, newest first, and the importance and release time of each."""
     with db.transaction() as c:
         at = stamp()
         rows = c.execute(
-            """SELECT e.id,e.title_ko,e.summary_ko,a.id article_id FROM events e
+            """SELECT e.id,e.title_ko,e.summary_ko,e.importance,a.id article_id,
+                      a.published_at article_at FROM events e
                JOIN event_versions v ON v.event_id=e.id AND v.revision=e.revision
                JOIN articles a ON a.id=v.article_id AND a.event_id=e.id AND a.state='done'
                WHERE e.published_at<=? AND a.published_at<=?
                ORDER BY e.published_at DESC,e.id LIMIT ?""",
             (at, at, FIRM_SCAN),
         ).fetchall()
-    return tuple(Card(r["id"], r["article_id"], f"{r['title_ko']}\n{r['summary_ko']}") for r in rows)
+    cards = tuple(Card(r["id"], r["article_id"], f"{r['title_ko']}\n{r['summary_ko']}") for r in rows)
+    return cards, {r["id"]: (r["importance"], r["article_at"]) for r in rows}
+
+
+def _choose(shelf, order, span, weighty, first=()):
+    """The news one answer may read: the asked days or the newest first, then the closest."""
+    asked = [i for i in shelf if span and span.holds(shelf[i][1])]
+    if asked:
+        top = sorted(asked, key=lambda i: -shelf[i][0])[: FIRM_LATEST - 1]
+        near = [i for i in order if i in asked]
+        # A date can also be one inside the news, so the closest others stay readable.
+        ids = [*dict.fromkeys((*top, *near, *asked))][: FIRM_NEWS - 2]
+        return tuple(dict.fromkeys((*ids, *order)))[:FIRM_NEWS]
+    latest = list(first or shelf)
+    if weighty and latest:
+        since = time_of(shelf[latest[0]][1]) - timedelta(days=30)
+        recent = [i for i in latest if time_of(shelf[i][1]) >= since]
+        latest = sorted(recent, key=lambda i: -shelf[i][0])
+    return tuple(dict.fromkeys((*latest[:FIRM_LATEST], *order)))[:FIRM_NEWS]
+
+
+def _asked(span, shelf):
+    """The asked period for the prompt, and whether any of this news is from it."""
+    if not span:
+        return None
+    held = any(span.holds(at) for _, at in shelf.values())
+    return span.label, str(span.start), str(span.end), held
+
+
+@dataclass(frozen=True)
+class _Reply:
+    """What one company's sources gave: answered, none, rejected by a check, or blocked."""
+
+    state: str
+    text: str
+    event_ids: tuple[str, ...] = ()
+    evidence: tuple = ()
 
 
 def _unavailable(exc):
@@ -499,7 +560,7 @@ class QuestionService:
             data = replace(data, facts=tuple(data.facts[i - 1] for i in numbers))
         return result if self._allowed(result.answer, data, lambda text: False) else False
 
-    def _talk(self, body, history, message, names=(), on_text=None):
+    def _talk(self, body, history, message, names=(), on_text=None, covered=()):
         """The sources had no answer. Let the model answer general knowledge, or hold it back.
 
         Returns the text and its basis. "none" means the question needs sources we do not have.
@@ -507,7 +568,7 @@ class QuestionService:
         if self.general is None:
             return message, "sources"  # Nothing here can follow up on a topic without sources.
         held = message, "none"
-        data = AnswerInput(body.question, history, body.ticker, (), company_names=names)
+        data = AnswerInput(body.question, history, body.ticker, (), company_names=names, covered=covered)
 
         said = tuple(part for turn in history for part in (turn.question, turn.answer))
 
@@ -616,49 +677,131 @@ class QuestionService:
         )
         return self._remember(db, scope, body, response)
 
-    def _general_news(self, db, scope, body, history, label, message, on_text, rejected=False):
+    def _general_news(
+        self, db, scope, body, history, label, message, on_text, rejected=False, names=(), covered=()
+    ):
         """A rejected answer must not come back as general knowledge."""
         text, basis = (
-            (message, "none") if rejected else self._talk(body, history, message, on_text=on_text)
+            (message, "none")
+            if rejected
+            else self._talk(body, history, message, names, on_text, covered)
         )
         response = NewsAnswer(answer=label + text, source=None, event_ids=[], basis=basis)
         return response if text == PRIVATE else self._remember(db, scope, body, response)
 
     def _answer_all(self, db, body, label, on_reset, on_text):
-        """Search every collected news item by meaning, not by shared words."""
+        """Search every collected news item by meaning, and the filings of a company it names."""
         scope = ("global",)
-        cards = _all_cards(db)
+        cards, shelf = _all_cards(db)
         history = self._history(db, scope, body, on_reset, cards)
-        if not cards:
-            return self._general_news(db, scope, body, history, label, NO_EVIDENCE, on_text)
-        query = "\n".join([turn.question for turn in history[-1:]] + [body.question])
-        try:
-            found = self.retriever.firm(db, query, cards, at=stamp())
-        except RngdError as exc:
-            raise _unavailable(exc) from exc
-        ids = tuple(dict.fromkeys((*(card.event_id for card in cards[:FIRM_LATEST]), *found.order)))[
-            :FIRM_NEWS
-        ]
-        rows = _news(db, body, history, ids)
-        facts = []
-        for r in rows:
-            passages = found.news.get(r.event_id)
-            text = "\n".join([r.fact.text, f"[{PASSAGE}]", *passages]) if passages else r.fact.text
-            facts.append(Fact(r.fact.title, text))
-        data = AnswerInput(
-            body.question,
-            history,
-            None,
-            tuple(facts),
-            published_on=tuple(r.published_on for r in rows),
-            kinds=("event",) * len(rows),
-        )
-        result = self._generate(db, scope, data, on_text) if rows else None
-        if _news(db, body, history, ids) != rows:
-            return NewsAnswer(answer=label + NO_NEWS_ANSWER, source=None, event_ids=[])
+        with db.transaction() as c:
+            covered = c.execute(
+                "SELECT ticker,name_ko,name_en FROM companies ORDER BY ticker"
+            ).fetchall()
+        if mentions.ABILITY.search(body.question):
+            names = ", ".join(row["name_ko"] for row in covered)
+            response = NewsAnswer(
+                answer=label + ABILITY.format(names), source=None, event_ids=[], basis="chat"
+            )
+            return self._remember(db, scope, body, response, cards)
+        named = mentions.companies(body.question, covered)
+        firm = named[0] if len(named) == 1 else None
+        earlier = None if named else self._earlier_firm(db, scope, history, covered)
+        asks_firm = mentions.THAT_FIRM.search(body.question) or mentions.FIRM_TOPIC.search(body.question)
+        if earlier and asks_firm:
+            firm, earlier = earlier, None
+
+        def titled(rows):
+            """News with one of these companies in its title."""
+            return [c.event_id for c in cards if mentions.companies(c.text.split("\n")[0], rows)]
+
+        def from_firm(row, sure=True):
+            """The finished response, or None when the company's sources hold no answer.
+
+            Without sure the company is only a guess, so a refused answer is dropped as well.
+            """
+            about = body.model_copy(update={"ticker": row["ticker"]})
+            try:
+                reply = self._ask_firm(
+                    db,
+                    about,
+                    scope,
+                    history,
+                    on_text,
+                    own=titled([row]),
+                    shelf=shelf,
+                    focus=(span, weighty),
+                )
+            except AnswerUnavailable as exc:
+                if str(exc) != UNAVAILABLE:
+                    raise
+                return None  # Its filings cannot be read now. The news still can.
+            if reply.state == "none" or (reply.state != "answered" and not sure):
+                return None
+            response = NewsAnswer(
+                answer=label + reply.text,
+                source=None,
+                event_ids=list(reply.event_ids),
+                basis="sources" if reply.state == "answered" else "none",
+                extra_evidence=reply.evidence,
+            )
+            return self._remember(db, scope, body, response, cards)
+
+        span = mentions.period(body.question)
+        if not span and history and mentions.ORDINAL.search(body.question):
+            span = mentions.period(history[-1].question)
+        weighty = bool(mentions.WEIGHTY.search(body.question))
+        if firm and (response := from_firm(firm)):
+            return response
+        result = rows = None
+        if cards:
+            query = "\n".join([turn.question for turn in history[-1:]] + [body.question])
+            try:
+                found = self.retriever.firm(db, query, cards, at=stamp())
+            except RngdError as exc:
+                raise _unavailable(exc) from exc
+            first = titled(covered) if mentions.FIRM_NEWS.search(body.question) else ()
+            ids = _choose(shelf, found.order, span, weighty, first)
+            rows = _news(db, body, history, ids)
+        if rows:
+            facts = []
+            for r in rows:
+                passages = found.news.get(r.event_id)
+                text = "\n".join([r.fact.text, f"[{PASSAGE}]", *passages]) if passages else r.fact.text
+                facts.append(Fact(r.fact.title, text))
+            data = AnswerInput(
+                body.question,
+                history,
+                None,
+                tuple(facts),
+                published_on=tuple(r.published_on for r in rows),
+                kinds=("event",) * len(rows),
+                importance=tuple(shelf[r.event_id][0] for r in rows),
+                period=_asked(span, shelf),
+            )
+            result = self._generate(db, scope, data, on_text)
+            if _news(db, body, history, ids) != rows:
+                return NewsAnswer(answer=label + NO_NEWS_ANSWER, source=None, event_ids=[])
         if not result:
+            guess = result is None and earlier and mentions.leans_on_context(body.question)
+            if guess and (response := from_firm(earlier, sure=False)):
+                return response
+            message = NO_FIRM_ANSWER if firm else ONE_FIRM if len(named) > 1 else NO_NEWS_ANSWER
+            about, names = body, ()
+            if firm:  # Next to a company, general knowledge follows the stricter company rules.
+                about = body.model_copy(update={"ticker": firm["ticker"]})
+                names = (firm["name_ko"], firm["name_en"])
             return self._general_news(
-                db, scope, body, history, label, NO_NEWS_ANSWER, on_text, result is False
+                db,
+                scope,
+                about,
+                history,
+                label,
+                message if cards else NO_EVIDENCE,
+                on_text,
+                result is False,
+                names,
+                tuple(row["name_ko"] for row in covered),
             )
         cited = [rows[i - 1] for i in sorted(result.citations)]
         response = NewsAnswer(
@@ -667,6 +810,18 @@ class QuestionService:
             event_ids=[r.event_id for r in cited],
         )
         return self._remember(db, scope, body, response, cards)
+
+    def _earlier_firm(self, db, scope, history, covered):
+        """The one company this conversation is still about. "경쟁사는?" does not repeat its name."""
+        for turn in reversed(history):
+            if named := mentions.companies(turn.question, covered):
+                return named[0] if len(named) == 1 else None
+            about_firm = mentions.FIRM_TOPIC.search(turn.question) or mentions.THAT_FIRM.search(
+                turn.question
+            )
+            if not about_firm:
+                return None  # The conversation moved to something else.
+        return None
 
     def _answer_firm(self, db, body, label, restricted, on_reset, on_text):
         """Answer from everything verified about one company, not from one chosen news item."""
@@ -681,6 +836,41 @@ class QuestionService:
             return empty(POLICY)
         scope = ("firm", firm["ticker"])
         history = self._history(db, scope, body, on_reset, cards)
+        reply = self._ask_firm(db, body, scope, history, on_text, (firm, cards))
+        if reply.state == "blocked":
+            return empty(reply.text)
+        if reply.state == "answered":
+            response = FirmAnswer(
+                ticker=firm["ticker"],
+                answer_status="answered",
+                answer=label + reply.text,
+                event_ids=reply.event_ids,
+                extra_evidence=reply.evidence,
+            )
+            return self._remember(db, scope, body, response, cards)
+        names = (firm["name_ko"], firm["name_en"])
+        text, basis = (
+            (reply.text, "none")
+            if reply.state == "rejected"
+            else self._talk(body, history, reply.text, names, on_text)
+        )
+        response = FirmAnswer(
+            ticker=firm["ticker"],
+            answer_status="answered" if basis in ("general", "chat") else "insufficient_evidence",
+            answer=label + text,
+            basis=basis,
+        )
+        return self._remember(db, scope, body, response, cards)
+
+    def _ask_firm(
+        self, db, body, scope, history, on_text, known=None, own=(), shelf=None, focus=(None, False)
+    ):
+        """Search one company's verified news and filings, and answer from them if they can.
+
+        own is news with the company in its title. It is read even while its judgement waits.
+        shelf and focus (the asked period, and whether important news was asked) choose what is read.
+        """
+        firm, cards = known or _firm_cards(db, body.ticker)
         found = FirmFound(tuple(card.event_id for card in cards))
         if self.retriever is not None:
             query = "\n".join([turn.question for turn in history[-1:]] + [body.question])
@@ -695,72 +885,79 @@ class QuestionService:
             except UnknownEvent:
                 return None
 
+        own = _unjudged(db, firm["company_id"], own)
+        first, order = [card.event_id for card in cards][:FIRM_LATEST], found.order
+        span, weighty = focus
+        shelf = {
+            i: v for i, v in (shelf or {}).items() if i in own or any(c.event_id == i for c in cards)
+        }
+        if span or weighty:
+            order, first = _choose(shelf, order, span, weighty), ()
+            own = [i for i in order if i in own]
+        own = own[:FIRM_LATEST]
+        # The company is not a scope of this lookup, only the ids are.
+        waiting = _news(db, body, history, own) if own else ()
         latest = [card.event_id for card in cards]
         chosen = {}
-        for event_id in dict.fromkeys((*latest[:FIRM_LATEST], *found.order)):
+        for event_id in dict.fromkeys((*first, *order)):
             record = read(event_id)
             if record and record.checked and not record.checked.review_issue:
                 chosen[event_id] = record
-            if len(chosen) == FIRM_NEWS:
+            if len(chosen) >= FIRM_NEWS - len(waiting):
                 break
         news = [(i, chosen[i]) for i in latest if i in chosen]
         # Without a search, the paragraphs that linked each news item still describe the company.
         filings = tuple(dict.fromkeys(found.filings or [r.checked.primary for _, r in news]))[:FIRM_NEWS]
         names = (firm["name_ko"], firm["name_en"])
 
-        def general(message, rejected=False):
-            text, basis = (
-                (message, "none") if rejected else self._talk(body, history, message, names, on_text)
-            )
-            response = FirmAnswer(
-                ticker=firm["ticker"],
-                answer_status="answered" if basis in ("general", "chat") else "insufficient_evidence",
-                answer=label + text,
-                basis=basis,
-            )
-            return self._remember(db, scope, body, response, cards)
-
-        if not news and not filings:
-            return general(NO_FIRM)
-        facts, days = [], []
+        if not news and not filings and not waiting:
+            return _Reply("none", NO_FIRM)
+        items = []  # Release day, id, fact, and how it is linked to the company.
         for event_id, record in news:
             text = record.event.text
             if passages := found.news.get(event_id):
                 text = "\n".join([text, f"[{PASSAGE}]", *passages])
-            facts.append(Fact(record.event.title, text))
-            days.append(public_match(record.checked).evidence[0].published_on)
+            day = public_match(record.checked).evidence[0].published_on
+            link = (record.checked.result.relation, record.checked.result.reason_ko)
+            items.append((day, event_id, Fact(record.event.title, text), link))
+        for r in waiting:
+            items.append((r.published_on, r.event_id, r.fact, ("direct", "제목에 이 회사가 나온 소식")))
+        items.sort(key=lambda item: item[0], reverse=True)
         sources = tuple(filing_evidence(firm["ticker"], part) for part in filings)
         data = AnswerInput(
             body.question,
             history,
             firm["ticker"],
-            (*facts, *(Fact(part.section, part.text) for part in filings)),
+            (*(fact for _, _, fact, _ in items), *(Fact(part.section, part.text) for part in filings)),
             company_names=names,
-            published_on=(*days, *(s.published_on for s in sources)),
-            kinds=("event",) * len(news) + ("filing",) * len(filings),
-            links=tuple((r.checked.result.relation, r.checked.result.reason_ko) for _, r in news),
+            published_on=(*(day for day, *_ in items), *(s.published_on for s in sources)),
+            kinds=("event",) * len(items) + ("filing",) * len(filings),
+            links=tuple(link for *_, link in items),
+            importance=tuple(shelf[i][0] for _, i, *_ in items) if weighty else (),
+            period=_asked(span, shelf),
         )
         # Citations arrive last, so an unfinished answer follows the strictest rule.
-        indirect_news = {
-            i for i, (_, r) in enumerate(news, 1) if r.checked.result.relation == "indirect"
-        }
+        indirect_news = {i for i, (*_, link) in enumerate(items, 1) if link[0] == "indirect"}
         refuse = indirect.asserts_impact if indirect_news else lambda text: False
         result = self._generate(db, scope, data, on_text, refuse)
-        if any(read(event_id) != record for event_id, record in news):
-            return empty(NO_FIRM_ANSWER)  # The news changed while the answer was being written.
+        if any(read(event_id) != record for event_id, record in news) or (
+            own and _news(db, body, history, own) != waiting
+        ):
+            return _Reply(
+                "blocked", NO_FIRM_ANSWER
+            )  # The news changed while the answer was being written.
         if not result:
-            return general(NO_FIRM_ANSWER if news else NO_FIRM_NEWS, result is False)
+            message = NO_FIRM_ANSWER if items else NO_FIRM_NEWS
+            return _Reply("rejected" if result is False else "none", message)
         if indirect_news.intersection(result.citations) and refuse(result.answer):
-            return empty(NO_IMPACT)
+            return _Reply("blocked", NO_IMPACT)
         cited = sorted(result.citations)
-        response = FirmAnswer(
-            ticker=firm["ticker"],
-            answer_status="answered",
-            answer=label + result.answer,
-            event_ids=tuple(news[i - 1][0] for i in cited if i <= len(news)),
-            extra_evidence=tuple(sources[i - len(news) - 1] for i in cited if i > len(news)),
+        return _Reply(
+            "answered",
+            result.answer,
+            tuple(items[i - 1][1] for i in cited if i <= len(items)),
+            tuple(sources[i - len(items) - 1] for i in cited if i > len(items)),
         )
-        return self._remember(db, scope, body, response, cards)
 
     def _answer_company(self, db, body, label, restricted, on_reset, on_text):
         record = _company(db, body)

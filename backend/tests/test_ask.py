@@ -37,7 +37,7 @@ def reply(client, body=BODY, code=200):
 def test_existing_demo_general_and_detail():
     with TestClient(create_demo_app()) as client:
         global_answer = reply(client, {"event_id": None, "question": "물가와 성장률 소식은?"})
-        assert set(global_answer) == {"answer", "source", "event_ids", "basis"}
+        assert set(global_answer) == {"answer", "source", "event_ids", "basis", "extra_evidence"}
         assert set(global_answer["event_ids"]) == {"pce", "gdp"}
         assert global_answer["source"] is None and global_answer["answer"].startswith("[예시]")
         event = reply(client, {"question": "물가 발표 근거는?", "event_id": "pce"})

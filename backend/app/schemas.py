@@ -154,6 +154,8 @@ class NewsAnswer(BaseModel):
     event_ids: list[str] = Field(max_length=8)
     # "general" is the model's own knowledge. It has no source and the screen must say so.
     basis: Literal["sources", "general", "chat", "none"] = "sources"
+    # Filing paragraphs of a company the question named.
+    extra_evidence: tuple[FilingEvidence, ...] = ()
 
 
 class FirmAnswer(BaseModel):
