@@ -15,15 +15,11 @@ export function classify(event, now) {
   }
 }
 
-// 화면에 보여줄 개수. 넘친 소식도 지우지 않으며, 전체 채팅에서 찾을 수 있다.
-const MAX_PAST = 50
-const MAX_MAJOR = 10
-
 export function toLists(events) {
   const shown = events.filter((e) => e.place !== 'hidden').sort(byNewest)
   return {
     fresh: shown.filter((e) => e.place === 'new').sort(byWeight), // 주요 소식, 화제성 높은 순
-    past: shown.filter((e) => e.place === 'past').slice(0, MAX_PAST), // 최근 순
-    major: shown.filter((e) => e.major).slice(0, MAX_MAJOR), // 새 소식과 지난 소식을 합쳐 최근 10개
+    past: shown.filter((e) => e.place === 'past'), // 최근 순
+    major: shown.filter((e) => e.major), // 새 소식과 지난 소식을 합쳐 최근 순
   }
 }

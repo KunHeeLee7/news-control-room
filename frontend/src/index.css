@@ -138,6 +138,10 @@ h1{font-size:30px;line-height:1.38;font-weight:700;letter-spacing:-.025em}
 .acts>*:hover,.line:hover{background:var(--g1)}
 .acts [aria-current]{background:var(--soft);border-color:var(--soft);color:var(--bluet);font-weight:600}
 .line{margin-top:20px}
+.turn{display:flex;justify-content:center;gap:12px;margin-top:28px}
+.turn button{width:44px;height:44px;border:1px solid var(--g2);border-radius:50%;background:var(--bg);color:var(--g7);display:grid;place-items:center}
+.turn button:hover:not(:disabled){background:var(--g1)}
+.turn path{stroke:currentColor}
 
 /* 자세히 보기 */
 .det .in{padding:36px max(24px,(100% - 720px)/2)}

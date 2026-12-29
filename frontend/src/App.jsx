@@ -20,7 +20,7 @@ import { useTalks, useWatch } from './lib/hooks'
 import { atRest, go, useNav } from './lib/nav'
 import { isRecent, linkCompanies, loadRead, newsOf, readKey, saveRead, sorter } from './lib/news'
 import { MINUTE, poll } from './lib/poll'
-import { GROUP_NAMES, parse, pathOf, VIEW_NAMES } from './lib/route'
+import { GROUP_NAMES, pageAt, parse, pastPath, pathOf, VIEW_NAMES } from './lib/route'
 import { chatPath, companyKey, hideOld, questionTarget, scopeOf } from './lib/talk'
 import { evidenceKey, FAILED, nameOf, relationOf } from './lib/watchlist'
 
@@ -188,8 +188,8 @@ export default function App() {
     if (nav.jump?.to === nav.path) return { label: nav.jump.label, path: nav.jump.from }
     if (view === 'chat' || (!id && !ticker)) return null
     if (view === 'watch') return id ? { label: nameOf(companies, ticker), path: `watch/${ticker}` } : { label: VIEW_NAMES.watch, path: 'watch' }
-    const list = nav.lastList[view] ?? group
-    return { label: GROUP_NAMES[list], path: list === 'past' ? `${view}/past` : view }
+    const list = nav.lastList[view] ?? (group === 'past' ? pastPath(view, pageAt(lists[view].past, id)) : view)
+    return { label: GROUP_NAMES[parse('#' + list).group], path: list }
   }
   const crumb = back()
 
