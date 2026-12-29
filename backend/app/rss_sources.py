@@ -11,6 +11,7 @@ from typing import Literal
 
 class Use(Enum):
     FETCH = auto()
+    READ_BODY = auto()
     STORE_TITLE = auto()
     DISPLAY_TITLE = auto()
     EXTERNAL_MODEL = auto()
@@ -34,11 +35,26 @@ class Source:
         return bool(policy and policy.startswith(f"https://{self.article_host}/"))
 
 
-# These permissions cover original titles with publisher credit and the original link.
-# Neither source is approved for external model input. Other feeds, including Atom
-# mirrors, are outside this registry even if a caller passes their keys as enabled.
+def _distribution_feed(name: str, host: str) -> Source:
+    # Publisher's designated website RSS only. No HTML crawl, cache or republication.
+    return Source(
+        publisher=name,
+        kind="news",
+        feed_url=f"https://{host}/rss/news/",
+        article_host=host,
+        article_path_prefix="/news/",
+        interval_minutes=60,
+        mark_ai_authored=False,
+        reviewed_on=date(2026, 12, 29),
+        evidence=MappingProxyType({Use.FETCH: f"https://{host}/newsfeed/"}),
+    )
+
+
+# No external model use. Body permission covers transient reading only.
 SOURCES: Mapping[str, Source] = MappingProxyType(
     {
+        "insurance_journal": _distribution_feed("Insurance Journal", "www.insurancejournal.com"),
+        "claims_journal": _distribution_feed("Claims Journal", "www.claimsjournal.com"),
         "cdw": Source(
             publisher="Capital Data Wire",
             kind="news",
@@ -47,10 +63,11 @@ SOURCES: Mapping[str, Source] = MappingProxyType(
             article_path_prefix="/stories/",
             interval_minutes=5,
             mark_ai_authored=True,
-            reviewed_on=date(2026, 12, 28),
+            reviewed_on=date(2026, 12, 29),
             evidence=MappingProxyType(
                 {
                     Use.FETCH: "https://capitaldatawire.com/docs/rss",
+                    Use.READ_BODY: "https://capitaldatawire.com/copyright",
                     Use.STORE_TITLE: "https://capitaldatawire.com/copyright",
                     Use.DISPLAY_TITLE: "https://capitaldatawire.com/docs/attribution",
                 }

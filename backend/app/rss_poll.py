@@ -11,6 +11,7 @@ from typing import Literal
 import httpx
 
 from .db import time_of
+from .rss_coverage import Coverage
 from .rss_fetch import FetchError, fetch_feed
 from .rss_parse import FeedParseError, ParsedFeed, parse_feed
 from .rss_sources import Use, source_for
@@ -39,6 +40,7 @@ class PollResult:
     state: PollState
     http_status: int | None = None
     rejected: dict[str, int] = field(default_factory=dict)
+    coverage: Coverage | None = None
 
 
 def _retry_after(value: str | None, now: datetime) -> datetime:
@@ -78,9 +80,16 @@ def _failed(
 class FeedPoller:
     """Share one instance across sources and ticks. A key has at most one request in flight."""
 
-    def __init__(self, *, clock: Callable[[], datetime] = time_of):
+    def __init__(
+        self,
+        *,
+        clock: Callable[[], datetime] = time_of,
+        initial: dict[str, PollState] | None = None,
+        inspect_feed=False,
+    ):
         self._clock = clock
-        self._states: dict[str, PollState] = {}
+        self._states = dict(initial or {})
+        self._inspect = inspect_feed
         self._busy: set[str] = set()
 
     def resume_after_review(self, key: str) -> None:
@@ -135,8 +144,18 @@ class FeedPoller:
         if status != 200:
             return _failed(previous, now, interval, f"http_{status}", status, reply.retry_after)
 
+        if source_for(key, Use.FETCH, enabled=enabled) is None:
+            return PollResult("disabled", previous)
         try:
-            feed = parse_feed(key, reply.body, received_at=now, enabled=enabled)
+            coverage = Coverage() if self._inspect else None
+            feed = parse_feed(
+                key,
+                reply.body,
+                received_at=now,
+                enabled=enabled,
+                coverage=coverage,
+                previous_success=previous.last_success_at,
+            )
         except FeedParseError as exc:
             return _failed(previous, now, interval, str(exc), status)
 
@@ -152,4 +171,4 @@ class FeedPoller:
         # Identical bytes may yield more items later, e.g. when publication time arrives.
         etag = None if feed.rejected else reply.etag
         state = PollState(next_at=now + interval, last_success_at=now, etag=etag)
-        return PollResult("received", state, status, feed.rejected)
+        return PollResult("received", state, status, feed.rejected, coverage)

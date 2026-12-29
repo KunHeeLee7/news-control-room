@@ -11,12 +11,19 @@ from typing import Literal
 from xml.etree import ElementTree as ET
 
 from .db import stamp, time_of
+from .rss_coverage import Coverage, article_text
 from .rss_fetch import MAX_BYTES
 from .rss_sources import Source, Use, source_for
 
 ATOM = "{http://www.w3.org/2005/Atom}"
-# Only public story slugs and Board banking releases. The entire remaining path must match.
+# Only the reviewed final destinations under each publisher's own article prefix.
+_JOURNAL = re.compile(
+    r"(?:(?:international|midwest|national|southeast|east|southcentral|west)/)?"
+    r"(?P<date>[0-9]{4}/[0-9]{2}/[0-9]{2})/[0-9]+\.htm"
+)
 ARTICLE_SUFFIX = {
+    "insurance_journal": _JOURNAL,
+    "claims_journal": _JOURNAL,
     "cdw": re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*/?"),
     "fed_bcreg": re.compile(r"[0-9]{8}[a-z]\.htm"),
 }
@@ -113,8 +120,14 @@ def _article_url(node: ET.Element, atom: bool, key: str, source: Source) -> str:
         url = _text(node, "link", "invalid_link")
     prefix = f"https://{source.article_host}{source.article_path_prefix}"
     suffix = ARTICLE_SUFFIX.get(key)
-    if not url.startswith(prefix) or suffix is None or not suffix.fullmatch(url[len(prefix) :]):
+    match = suffix.fullmatch(url[len(prefix) :]) if suffix and url.startswith(prefix) else None
+    if match is None:
         raise _BadItem("invalid_link")
+    if suffix is _JOURNAL:
+        try:
+            datetime.fromisoformat(match["date"].replace("/", "-"))
+        except ValueError:
+            raise _BadItem("invalid_link") from None
     return url
 
 
@@ -158,6 +171,8 @@ def parse_feed(
     *,
     received_at: str | datetime,
     enabled: AbstractSet[str] = frozenset(),
+    coverage: Coverage | None = None,
+    previous_success: datetime | None = None,
 ) -> ParsedFeed:
     """Keep valid entries in source order. Do not fetch, merge or persist articles."""
     source = source_for(key, Use.FETCH, enabled=enabled)
@@ -170,9 +185,28 @@ def parse_feed(
     kind, nodes = _entries(raw)
     items = []
     rejected = Counter()
+    ids, urls = set(), set()
+    if coverage is not None and previous_success is not None:
+        coverage.published_since_check = 0
+    inspect = coverage is not None and key == "cdw" and kind == "rss" and source.allows(Use.READ_BODY)
+    if coverage is not None and len(nodes) > 250:
+        raise FeedParseError("too_many_items")
     for node in nodes:
         try:
-            items.append(_headline(node, kind == "atom", key, source, received))
+            item = _headline(node, kind == "atom", key, source, received)
         except _BadItem as exc:
             rejected[str(exc)] += 1
+            continue
+        items.append(item)
+        if coverage is not None:
+            url = item.url.rstrip("/")
+            repeat = item.item_id in ids or url in urls
+            ids.add(item.item_id)
+            urls.add(url)
+            if repeat:
+                coverage.repeated += 1
+                continue
+            # Never align independently filtered texts and titles by list position.
+            body = article_text(node, item.url) if inspect else ""
+            coverage.record(item, body, previous_success)
     return ParsedFeed(kind, tuple(items), dict(rejected))

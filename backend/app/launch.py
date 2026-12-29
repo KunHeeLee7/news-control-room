@@ -411,6 +411,10 @@ class Screen(StaticFiles):
 
 def service_app():
     app = create_rngd_app()
+    if os.environ.get("VITE_NCR_RSS") == "1":
+        from .rss_service import attach_local
+
+        attach_local(app)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[HOST, "localhost"])
     app.mount("/", Screen(directory=SITE, html=True))
     return app

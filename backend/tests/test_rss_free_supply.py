@@ -303,9 +303,15 @@ def test_candidate_volume_cannot_grant_publication_or_model_permission():
             for key, source in SOURCES.items()
             if source_for(key, operation, enabled=enabled) is not None
         }
-        approved = {k for k, url in CANDIDATE_FEEDS.items() if url in permitted}
-        assert approved == (set() if operation == Use.EXTERNAL_MODEL else {"D"})
-        assert not {k for k in candidates if k[0] in approved}
+        # Compare the sampled publisher with its reviewed final path. The HTTP client
+        # still requests only the exact registered URL and never follows a redirect.
+        paths = {url.rstrip("/") for url in permitted}
+        approved = {k for k, url in CANDIDATE_FEEDS.items() if url.rstrip("/") in paths}
+        if operation == Use.FETCH:
+            assert approved == {"D", "I", "C"}
+        else:
+            assert approved == (set() if operation == Use.EXTERNAL_MODEL else {"D"})
+            assert not {k for k in candidates if k[0] in approved}
 
 
 def test_synthetic_union_repeats_new_decisions_and_changed_numbers():

@@ -11,8 +11,10 @@ from app.rss_sources import SOURCES, Use, source_for
 ACTIVE = frozenset({"cdw", "fed_bcreg"})
 
 
-def test_only_the_two_reviewed_feeds_can_be_selected():
-    assert SOURCES.keys() == ACTIVE
+def test_only_the_reviewed_feeds_can_be_selected():
+    assert SOURCES.keys() == ACTIVE | {"insurance_journal", "claims_journal"}
+    assert {k for k, s in SOURCES.items() if s.allows(Use.STORE_TITLE)} == ACTIVE
+    assert {k for k, s in SOURCES.items() if s.allows(Use.READ_BODY)} == {"cdw"}
     cdw = source_for("cdw", Use.FETCH, enabled=ACTIVE)
     fed = source_for("fed_bcreg", Use.FETCH, enabled=ACTIVE)
     assert cdw.feed_url == "https://capitaldatawire.com/feeds/main.rss"
@@ -29,7 +31,7 @@ def test_only_the_two_reviewed_feeds_can_be_selected():
 @pytest.mark.parametrize("key", sorted(ACTIVE))
 def test_each_permission_has_its_own_reviewed_basis(key):
     source = SOURCES[key]
-    assert source.reviewed_on == date(2026, 12, 28)
+    assert source.reviewed_on == date(2026, 12, 29 if key == "cdw" else 28)
     for use in (Use.FETCH, Use.STORE_TITLE, Use.DISPLAY_TITLE):
         assert source_for(key, use, enabled=ACTIVE) is source
         url = urlsplit(source.evidence[use])
