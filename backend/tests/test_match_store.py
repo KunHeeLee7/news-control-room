@@ -7,7 +7,7 @@ from match_cases import AT, KEY, NOW, counts, make_db, publish, register
 from app import company_knowledge as ck
 from app.db import Database, stamp
 from app.demo_matches import EVENT, REPLY
-from app.match_store import load_match_input, store_match, visible_match
+from app.match_store import load_match_input, read_verified_match, store_match, visible_match
 from app.matches import MatchResult, judge
 
 
@@ -162,6 +162,9 @@ def test_recheck_all_evidence_at_read(db, sql):
     with db.transaction(write=True) as c:
         c.execute(sql)
     assert visible_match(db, *KEY) is None
+    # A backup must refuse this. Only a filing that was replaced may merely hide the judgment.
+    with db.transaction() as c, pytest.raises((LookupError, ValueError)):
+        read_verified_match(db, c, c.execute("SELECT * FROM event_companies").fetchone())
 
 
 @pytest.mark.parametrize("missing", [True, False])

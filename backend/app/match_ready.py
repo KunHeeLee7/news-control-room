@@ -1,4 +1,4 @@
-"""Resume only current pending judgments. One analysis process per DB, as in match_jobs."""
+"""Resume current judgments that wait for a filing. One analysis process per DB, as in match_jobs."""
 
 from .company_knowledge import load_version
 from .db import time_of
@@ -26,6 +26,7 @@ def enqueue(db, event_id, revision, companies):
 
 
 def candidates(db, companies, prompt_version):
+    """Never judged, or citing a filing that a newer one may have replaced before the news."""
     if not companies:
         return []
     marks = ",".join("?" for _ in companies)
@@ -36,7 +37,13 @@ def candidates(db, companies, prompt_version):
                 f"""SELECT m.event_id,m.revision,m.company_id FROM event_companies m
                 JOIN events e ON e.id=m.event_id AND e.revision=m.revision
                 JOIN event_versions v ON v.event_id=m.event_id AND v.revision=m.revision
-                WHERE m.state='pending' AND m.company_id IN ({marks})
+                WHERE m.company_id IN ({marks})
+                  AND (m.state='pending' OR EXISTS (
+                    SELECT 1 FROM match_evidence r
+                    JOIN company_documents old USING (doc_id,document_version)
+                    JOIN company_documents new ON new.company_id=m.company_id
+                    WHERE r.match_id=m.match_id AND new.published_at>old.published_at
+                      AND new.published_at<=e.published_at))
                   AND v.prompt_version IN ('news-card-v1','news-card-v2','news-card-v3','news-card-v4',?)
                 ORDER BY m.match_id""",
                 (*companies, prompt_version),
@@ -45,16 +52,9 @@ def candidates(db, companies, prompt_version):
 
 
 def pending(c, key):
-    """A pending row is bound to one revision. Never infer retry intent from held/failed."""
-    current = c.execute(
-        """SELECT 1 FROM event_companies m JOIN events e
-           ON e.id=m.event_id AND e.revision=m.revision
-           WHERE m.event_id=? AND m.revision=? AND m.company_id=? AND m.state='pending'""",
-        key,
-    ).fetchone()
-    if not current:
-        return None
-    return _plan(c, key, False)
+    """A row is bound to one revision. Never infer retry intent from held/failed."""
+    plan = _plan(c, key, False)
+    return plan if plan and plan.match_id else None
 
 
 def readiness(db, index, key, cache):

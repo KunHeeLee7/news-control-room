@@ -169,6 +169,19 @@ def test_future_correction_does_not_rewrite_past(db):
     assert model.run() == first and model.calls == 1
 
 
+def test_judgment_is_kept_while_a_newer_filing_is_prepared(db):
+    """No filing is eligible then. Judging without one would overwrite the result with "held"."""
+    model = Probe(db)
+    model.run()
+    before = record(db)
+    new = {"accepted": AT, "period": "2023-09-30", "state": "pending", "doc_id": "new"}
+    folder = db.path.with_name(db.path.name + ".filings") / "tracking"
+    folder.mkdir()
+    (folder / "CHIP.json").write_text(json.dumps({"entries": {"new": new}}))
+    assert visible_match(db, *KEY) is model.run() is None
+    assert record(db) == before and (model.searches, model.calls) == (1, 1)
+
+
 def test_superseded_correction_and_unknown_version_are_skipped(db):
     Probe(db).run()
     register(db, version=2, when="2023-10-10T01:00:00Z")

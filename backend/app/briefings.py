@@ -108,10 +108,10 @@ def list_briefings(db: Database, tickers: list[str]) -> Briefings:
                 failed += 1
                 continue
             except (ValueError, LookupError, OverflowError):
-                # Incomplete or superseded references are awaiting review.
+                # Incomplete references are awaiting review.
                 continue
             if verified.review_issue:
-                continue  # Needs review; do not count it as unrelated or complete.
+                continue  # Superseded or needs review; do not count it as unrelated or complete.
             complete += 1
             eid = row["event_id"]
             match = public_match(verified)

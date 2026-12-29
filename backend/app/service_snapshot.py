@@ -7,15 +7,16 @@ import os
 import re
 import shutil
 import sqlite3
+from collections import defaultdict
 from contextlib import closing
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import snapshots
 from .annual_setup import DIM, MODEL
 from .company_knowledge import load_version
-from .db import Database, stamp
+from .db import Database, stamp, time_of
 from .filing_index import FilingIndex
 from .match_store import read_verified_match
 from .news_loop import exclusive
@@ -125,14 +126,23 @@ def verify(home):
         versions = {tuple(row) for row in docs}
         require({r[0] for r in docs} == {x.lower() for x in COMPANIES}, "Expected all ten companies")
         cards = 0
+        replaced = defaultdict(list)
         cache = {}
         for row in c.execute("""SELECT m.* FROM event_companies m JOIN events e ON m.event_id=e.id AND m.revision=e.revision
                               WHERE m.state='done' AND m.relation IN ('direct','indirect')"""):
-            read_verified_match(db, c, row, documents=cache)
+            match = read_verified_match(db, c, row, documents=cache)
+            if match.review_issue == "superseded_filing":
+                replaced[row["company_id"]].append(
+                    (match.primary.published_at, match.article.published_at)
+                )
             cards += 1
     tracking = home / FILES / "tracking"
     tracked = 0
+    preparing = set()
+    settled = {}
     for key in COMPANIES:
+        at = time_of()
+        released = []
         info = catalog[key]
         require(
             info["status"] == "saved"
@@ -154,28 +164,45 @@ def verify(home):
             for entry in entries.values():
                 if entry.get("raw_hash"):
                     check_raw(tracking, entry["raw_hash"])
+                when = time_of(entry["accepted"])
+                if entry["state"] == "pending":
+                    released.append(when)
+                    preparing.add(entry["url"])
+                    at = min(at, when - timedelta(seconds=1))
                 if entry["state"] == "ready":
+                    released.append(when)
                     require(
                         (key.lower(), entry["doc_id"], entry["version"]) in versions,
                         "Missing tracked version",
                     )
             tracked += 1
+        settled[key.lower()] = stamp(at)
+        for cited, news in replaced[key.lower()]:
+            # Only a filing released in between may replace the cited one. Anything else is damage.
+            require(
+                any(time_of(cited) < when <= time_of(news) for when in released),
+                "Filing unavailable for company at event time",
+            )
     total = 0
     seen = set()
     require((home / INDEX / "chroma.sqlite3").is_file(), "Missing vector store")
     with closing(FilingIndex(db, model=MODEL, dimension=DIM)) as index:
         for company, doc, version in docs:
             parts = load_version(db, version, company_id=company, document_id=doc)
+            if parts[0].url in preparing:
+                continue  # The worker completes this index later. Nothing uses the filing until then.
             require(index._receipt(parts[0]).is_file(), "Missing verified checksums")
             vectors, errors = index.inspect_parts(parts)
             require(not errors and len(vectors) == len(parts), "Incomplete index")
             total += len(parts)
             if company not in seen:
+                # Nothing is found from the release of a filing until it is ready. Look just before.
                 hits = index.search(
-                    next(iter(vectors.values())).tolist(), company_id=company, event_at=stamp()
+                    next(iter(vectors.values())).tolist(), company_id=company, event_at=settled[company]
                 )
                 require(hits and all(p.company_id == company for p in hits), "Search failure")
                 seen.add(company)
+    require(len(seen) == len(COMPANIES), "Search failure")
     return {
         "documents": len(docs),
         "paragraphs": total,
