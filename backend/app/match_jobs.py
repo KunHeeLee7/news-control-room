@@ -64,10 +64,13 @@ def _plan(
             and "evidence_rank" in columns
             and any(r["evidence_rank"] is None for r in refs)
         )
-        if not needs_order and not any(
-            r["doc_id"] in versions and versions[r["doc_id"]]["document_version"] > r["document_version"]
+        # No version is eligible while a newer filing is being prepared. Wait for that one.
+        superseded = versions and any(
+            r["doc_id"] not in versions
+            or versions[r["doc_id"]]["document_version"] > r["document_version"]
             for r in refs
-        ):
+        )
+        if not needs_order and not superseded:
             return None
     return _Plan(event, versions, prior["match_id"], prior["judged_at"])
 

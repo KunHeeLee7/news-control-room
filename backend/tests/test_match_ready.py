@@ -3,6 +3,7 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import replace
 from datetime import timedelta
 from threading import Barrier
 
@@ -97,8 +98,37 @@ def test_missing_index_restart_before_signal(db):
             assert client.get("/events/" + event).status_code == 200
 
 
+@pytest.mark.parametrize("seconds", [-1, 0, 1])
+def test_correction_after_the_judgment(db, seconds):
+    """Judge again only if the correction was out before the news, once a call is allowed."""
+    stub = Stub()
+    with open_index(db) as idx:
+        worker = stub.worker(db, index=idx)
+        publish(worker, stub)
+        put_version(db, idx, 1, -3)
+        stub.replies.extend([VECTOR, JUDGE])
+        assert worker.filings_ready()["companies"] == {"chip": "done"}
+        before = rows(db, "SELECT * FROM event_companies")
+        put_version(db, idx, 2, seconds)
+        if seconds <= 0:
+            spent = stub.worker(db, index=idx, settings=replace(CFG, daily_limit=4))
+            assert spent.resume_one()["companies"] == {"chip": "pending"}
+            assert rows(db, "SELECT * FROM event_companies") == before and len(stub.requests) == 4
+            stub.replies.extend([VECTOR, JUDGE])
+            assert worker.resume_one()["companies"] == {"chip": "done"}
+        assert worker.resume_one() is None and not worker.waiting()
+        cited = 2 if seconds <= 0 else 1
+        assert rows(db, "SELECT match_id,document_version FROM match_evidence") == [(1, cited)]
+        assert (rows(db, "SELECT * FROM event_companies") == before) is (seconds > 0)
+
+
 @pytest.mark.parametrize(
-    ("reply", "state"), [(JUDGE | {"relation": None, "candidate_numbers": []}, "held"), (503, "failed")]
+    ("reply", "state"),
+    [
+        (JUDGE | {"relation": None, "candidate_numbers": []}, "held"),
+        (JUDGE | {"relation": "unrelated", "candidate_numbers": []}, "done"),
+        (503, "failed"),
+    ],
 )
 def test_no_retry_after_real_decision_or_error(db, reply, state):
     stub = Stub()
