@@ -207,6 +207,10 @@ def cycle(db, feeds, meter, index, companies, *, jobs, offset=0, now=None, feed_
     worker.client = meter
     # Recovery gets a slot even when the article queue never empties.
     decision_calls = 1 + len(worker.companies)
+    with db.transaction() as c:
+        press = c.execute("SELECT 1 FROM sources WHERE kind='news' LIMIT 1").fetchone()
+    # A press headline may need one embedding before its first label.
+    article_calls = 10 + bool(press and worker.headline_filter())
     online = meter.reachable()
     resumed = worker.resume_one() if online and meter.room() >= decision_calls else None
     processed = []
@@ -216,7 +220,7 @@ def cycle(db, feeds, meter, index, companies, *, jobs, offset=0, now=None, feed_
         if meter.trouble:
             break
         # Label twice at most, then two candidate/card attempts per optimistic comparison.
-        if meter.room() < 10 + decision_calls:
+        if meter.room() < article_calls + decision_calls:
             stop = "budget"
             break
         priority = (offset + i) % 4 != 3
@@ -228,7 +232,17 @@ def cycle(db, feeds, meter, index, companies, *, jobs, offset=0, now=None, feed_
             {
                 k: v
                 for k, v in result.items()
-                if k in ("article_id", "state", "action", "event_id", "revision", "companies", "reason")
+                if k
+                in (
+                    "article_id",
+                    "state",
+                    "action",
+                    "event_id",
+                    "revision",
+                    "companies",
+                    "reason",
+                    "prefilter",
+                )
             }
         )
         if result.get("reason") in ("quota_exhausted", "run_budget", "reservation_failed"):
