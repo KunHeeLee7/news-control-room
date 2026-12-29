@@ -4,10 +4,13 @@ Labels and matching decisions are reviewed observations from docs/RSS-7.0-무료
 There are no original headlines, URLs, payloads or publisher credentials here.
 """
 
+from dataclasses import replace
 from datetime import date, datetime
 from itertools import chain
 
-from app.rss_trial import ET, day_counts
+from app.rss_sources import SOURCES, Use, source_for
+from app.rss_tick import BATCH, Page, Story
+from app.rss_trial import ET, _observed, day_counts, evaluate
 
 DAY = date(2026, 12, 28)
 # ET snapshot batch completion and publication times, Dec 28 in feed order.
@@ -137,14 +140,18 @@ def test_aggregate_only_traffic_reconciliation():
     union = [a + b - c for a, b, c in zip(distinct, direct, overlap, strict=True)]
     assert sum(union) == 981  # addresses, not eligible events
 
+
 # RSS 7.0-A. Same Dec 28 publication cutoff, later one-time views.
 # Feed-specific IDs and the review rationale are in docs/RSS-7.0-A-무료출처.md.
 SECTOR_SAMPLE = {
     "L": (
-        50, "200838",
-        "181017 181006 180610 171329 171319 171310 171301 171250 171240 171231 "
-        "171223 170912 142134 132711 131529 130911 130707 130645 130634 130625 "
-        "130338 121812 111844 111832 111811",
+        50,
+        "200838",
+        (
+            "181017 181006 180610 171329 171319 171310 171301 171250 171240 171231 "
+            "171223 170912 142134 132711 131529 130911 130707 130645 130634 130625 "
+            "130338 121812 111844 111832 111811"
+        ),
     ),
     "H": (50, "200944", "131245 131222"),
     "R": (20, "200842", "141125 115808 113658 110101 103929 103037 100045 093024 090030 085652 083948"),
@@ -156,6 +163,12 @@ SECTOR_SAMPLE = {
     "V": (30, "200925", ""),
     "O": (10, "200844", ""),
 }
+
+
+PRIMARY = {"L12", "L25", "H2"}
+SECONDARY = {"L1", "L2"}
+SAME_URL = {"E1": "X2", "E2": "X3"}
+SECTOR_MENTIONS = {"H2", "R6", "R11"}
 
 
 def sector_rows():
@@ -175,10 +188,9 @@ def test_sector_snapshot_cutoff_and_session_counts():
     assert counts["day"]["live_received"] == 0
     assert all(b["first_seen"] == 0 for b in counts["windows"].values())
     assert windows(items.values()) == [2, 6, 5, 12, 4, 1, 0]
-    same_link = {"E1": "X2", "E2": "X3"}
-    for child, parent in same_link.items():
+    for child, parent in SAME_URL.items():
         assert items[child]["published"] == items[parent]["published"]
-    unique = [r for k, r in items.items() if k not in same_link]
+    unique = [r for k, r in items.items() if k not in SAME_URL]
     assert len(unique) == 45
     assert windows(unique) == [2, 6, 5, 11, 3, 1, 0]
 
@@ -188,19 +200,173 @@ def test_sector_evidence_is_exhaustive_without_promoting_an_old_decision():
     repeat = {"E1", "E2"} | {f"L{i}" for i in range(4, 11)}  # retain earliest, L11
     old = {"R1", "R2", "R3", "R11"} | {f"L{i}" for i in range(16, 22)}
     deals = {"R6", "R7", "R8", "R9"}
-    other = {
-        "L3", "L11", "L13", "L14", "L15", "L22", "L23", "L24", "H1", "R4", "R5", "R10"
-    } | {f"X{i}" for i in range(1, 8)}
-    primary = {"L12", "L25", "H2"}
-    secondary = {"L1", "L2"}
-    groups = [repeat, old, deals, other, primary, secondary]
+    other = {"L3", "L11", "L13", "L14", "L15", "L22", "L23", "L24", "H1", "R4", "R5", "R10"} | {
+        f"X{i}" for i in range(1, 8)
+    }
+    groups = [repeat, old, deals, other, PRIMARY, SECONDARY]
     assert [len(g) for g in groups] == [9, 10, 4, 19, 3, 2]
     assert set.union(*groups) == set(items)
     assert sum(map(len, groups)) == len(items)
     assert min(repeat - {"E1", "E2"} | {"L11"}, key=lambda k: items[k]["published"]) == "L11"
-    assert windows(items[k] for k in primary) == [0, 1, 0, 1, 0, 0, 0]
-    assert sum(windows(items[k] for k in secondary)) == 0
-    title_mentions = {"H2", "R6", "R11"}
-    with_descriptions = title_mentions | {"L12", "R1", "R9"}
-    assert primary & title_mentions == {"H2"}
-    assert primary & with_descriptions == {"H2", "L12"}
+    assert windows(items[k] for k in PRIMARY) == [0, 1, 0, 1, 0, 0, 0]
+    assert sum(windows(items[k] for k in SECONDARY)) == 0
+    with_descriptions = SECTOR_MENTIONS | {"L12", "R1", "R9"}
+    assert PRIMARY & SECTOR_MENTIONS == {"H2"}
+    assert PRIMARY & with_descriptions == {"H2", "L12"}
+
+
+# RSS 7.0-C compares the same frozen rows as the two audits above.
+# Map only the sources of reviewed candidates plus CDW, the positive policy control.
+CANDIDATE_FEEDS = {
+    "D": "https://capitaldatawire.com/feeds/main.rss",
+    "I": "https://www.insurancejournal.com/rss/news",
+    "C": "https://www.claimsjournal.com/rss/news",
+    "L": "https://laws.com/news/business/rss.xml",
+    "H": "https://laws.com/news/tech/rss.xml",
+}
+
+
+def earliest(records, aliases):
+    """Cluster the observed subset first, then attribute it to its earliest publication."""
+    result = {}
+    for key in sorted(records, key=lambda k: (records[k]["published"], k)):
+        result.setdefault(aliases.get(key, key), records[key])
+    return result
+
+
+def reviewed_events(records, *, include_secondary=False):
+    accepted = REVIEWED | PRIMARY
+    if include_secondary:
+        accepted |= SECONDARY
+    return earliest({k: row for k, row in records.items() if k in accepted}, EVENT)
+
+
+def test_combined_publications_and_live_observation_have_different_denominators():
+    raw = dict(rows("DICT")) | sector_rows()
+    assert all(et("000000") <= r["published"] < et("194000") < r["seen"] for r in raw.values())
+    addresses = earliest(raw, SAME_URL)
+    assert (len(raw), len(addresses)) == (95, 93)
+    assert windows(raw.values()) == [5, 12, 10, 13, 5, 2, 1]
+    assert windows(addresses.values()) == [5, 12, 10, 12, 4, 2, 1]
+    assert len(addresses.keys() & (REVIEWED | PRIMARY)) == 18
+    assert {r["origin"] for r in raw.values()} == {"initial"}
+    initial = sorted({et(t) for t, _ in SAMPLE.values()} | {et(t) for _, t, _ in SECTOR_SAMPLE.values()})
+    counts = _observed(raw.values(), [{"at": t} for t in initial], DAY)
+    assert counts["day"]["first_seen"] == 95
+    assert counts["day"]["live_received"] == 0
+    for bucket in counts["windows"].values():
+        assert bucket["coverage"] == "unobserved"
+        assert bucket["first_seen"] is bucket["live_received"] is None
+
+
+def test_combined_supply_is_order_independent_and_keeps_the_first_publication():
+    raw = dict(rows("DICT")) | sector_rows()
+    baseline = reviewed_events(dict(rows("DICT")))
+    combined = reviewed_events(raw)
+    assert baseline == by_event("DICT")
+    assert len(combined) == 15
+    assert combined["I25"]["published"] == et("010033")
+    # One disputed appeal pair would add a premarket event only if proven distinct.
+    split = earliest(
+        {k: raw[k] for k in REVIEWED | PRIMARY}, {k: v for k, v in EVENT.items() if k != "C5"}
+    )
+    assert len(split) == 16 and windows(split.values()) == windows(combined.values())
+    assert combined.keys() - baseline.keys() == PRIMARY
+    assert combined.keys() & (WATCH | SECTOR_MENTIONS) == {"I11", "C1", "H2"}
+    assert sum(r["published"] < et("093000") for r in combined.values()) == 8
+    assert sum(r["published"] >= et("160000") for r in combined.values()) == 1
+    assert combined["I12"]["published"] == et("083418")  # C3 appeared after the open.
+    assert combined["I20"]["published"] == et("010044")  # C4 was earlier than I20.
+    assert windows(combined.values()) == [0, 1, 4, 1, 0, 0, 0]
+    for order in (reversed(raw), sorted(raw), sorted(raw, key=lambda k: raw[k]["seen"], reverse=True)):
+        reordered = {k: raw[k] for k in order}
+        assert reviewed_events(reordered) == combined
+        assert earliest(reordered, SAME_URL) == earliest(raw, SAME_URL)
+    for source in SAMPLE.keys() | SECTOR_SAMPLE.keys():
+        without = reviewed_events({k: r for k, r in raw.items() if not k.startswith(source)})
+        assert len(combined.keys() - without.keys()) == {"I": 7, "C": 2, "L": 2, "H": 1}.get(source, 0)
+    wider = reviewed_events(raw, include_secondary=True)
+    assert wider.keys() - combined.keys() == SECONDARY
+    assert windows(wider.values()) == windows(combined.values())
+
+
+def test_candidate_volume_cannot_grant_publication_or_model_permission():
+    raw = dict(rows("DICT")) | sector_rows()
+    candidates = {k for k in raw if k in REVIEWED | PRIMARY}
+    assert {k[0] for k in candidates} == CANDIDATE_FEEDS.keys() - {"D"}
+    # Even enabling every registered source cannot authorize an unknown feed.
+    enabled = frozenset(SOURCES)
+    for operation in Use:
+        permitted = {
+            source.feed_url
+            for key, source in SOURCES.items()
+            if source_for(key, operation, enabled=enabled) is not None
+        }
+        approved = {k for k, url in CANDIDATE_FEEDS.items() if url in permitted}
+        assert approved == (set() if operation == Use.EXTERNAL_MODEL else {"D"})
+        assert not {k for k in candidates if k[0] in approved}
+
+
+def test_synthetic_union_repeats_new_decisions_and_changed_numbers():
+    # Use the actual screening and event index via evaluate. No publisher text.
+    base = Story("1", et("092000"), "a.test", "Apple approves $5 billion buyback", "https://a.test/n")
+    tracked = replace(base, id="2", published=et("094000"), url=base.url + "?utm_source=local")
+    quote = replace(base, id="3", site="b.test", published=et("100000"), url="https://b.test/q")
+    update = replace(
+        quote,
+        id="4",
+        published=et("101000"),
+        url="https://b.test/u",
+        title="Apple approves $6 billion buyback",
+    )
+    decision = replace(
+        quote,
+        id="5",
+        published=et("101100"),
+        url="https://b.test/d",
+        title="Apple announces a new dividend",
+    )
+    items = (base, tracked, quote, update, decision)
+    for order in (items, items[::-1], items[2:] + items[:2]):
+        state = {}
+        pages = {"curated": Page(order[:2]), "watch": Page(order[2:])}
+        result = evaluate(state, pages, et("101500"))
+        assert result["events"] == {"new": 2, "same_url": 1, "same_title": 1, "possible_followup": 1}
+        assert result["origins"] == {"initial": 2}
+        assert result["actual_displayed"] is None and result["display_eligible"] == 0
+        assert windows(state["records"]) == [1, 0, 0, 0, 0, 0, 0]
+        repeated = evaluate(state, pages, et("102000"))
+        assert repeated["events"] == {"repeat": 5}
+        assert repeated["live_candidates"] == 0
+    # Only a reviewer with independent confirmation can split the changed figure.
+    decisions = {
+        s.id: {"published": s.published, "seen": et("101500"), "origin": "initial"} for s in items
+    }
+    assert len(earliest(decisions, {"2": "1", "3": "1", "4": "1"})) == 2
+    confirmed = earliest(decisions, {"2": "1", "3": "1"})
+    assert set(confirmed) == {"1", "4", "5"}
+    assert windows(confirmed.values()) == [2, 0, 0, 0, 0, 0, 0]
+
+
+def test_failure_truncation_and_late_recovery_do_not_establish_zero_supply():
+    down = Page(error="network")
+    state = {}
+    outage = evaluate(state, {"curated": down, "watch": down}, et("093000"))
+    assert outage["days_et"][DAY.isoformat()]["observed"] is None
+    assert outage["live_candidates"] is outage["added_ids"] is None
+    empty = Page(status=200)
+    evaluate(state, {"curated": empty, "watch": empty}, et("093500"))
+    stories = tuple(
+        Story(str(i), et("093700"), "a.test", "Apple approves $5 billion buyback", f"https://a.test/{i}")
+        for i in range(BATCH)
+    )
+    pages = {"curated": Page(stories, status=200), "watch": empty}
+    truncated = evaluate(state, pages, et("094000"))
+    assert truncated["channels"]["curated"]["possible_gap"]
+    assert truncated["origins"] == {"recovery": 1}
+    partial = evaluate(state, {"curated": empty, "watch": down}, et("094500"))
+    assert partial["channels"]["watch"]["valid"] is None
+    delayed = evaluate(state, pages, et("103000"))
+    for report in (truncated, partial, delayed):
+        assert report["added_ids"] is None and report["target_status"] == "unverified"
+        assert report["days_et"][DAY.isoformat()]["gaps"] > 0
