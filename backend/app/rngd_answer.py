@@ -11,7 +11,14 @@ from .db import KST
 from .rngd import RngdClient
 from .schemas import HISTORY
 
-PROMPT_VERSION = 11
+PROMPT_VERSION = 12
+# "자료에는 GDP의 정의가 없어요" is a hold written as an answer. It is an answer only to "모르는 점이 뭐야?".
+NO_ANSWER = re.compile(
+    r"^\s*(?:(?:제공|제시)된\s*|주어진\s*|이\s*)?(?:자료|원문|facts)(?:들)?(?:에는|에서는|에|는|은)\s"
+    r"(?:[^.\n]*(?:다루고|설명하고|담고)\s*있어요\.\s*)?[^.\n]*(?:없어요|않아요|않았어요|없습니다|않습니다)\."
+)
+OPENS_WITHOUT = re.compile(r"^\s*(?:제공|제시|주어진)")
+ASKS_LIMITS = re.compile(r"없는|모르|모를|알수없|확인할|확인해야|불확실|안나온|빠진|한계")
 STYLE = (
     "경제를 처음 접하는 사람에게 친구처럼 설명하듯 쓰세요. 모든 문장은 ‘~요’로 끝내세요. "
     "한 문장에는 한 가지 내용만 담고 짧게 끊으세요. "
@@ -114,6 +121,8 @@ def prompt(data: AnswerInput) -> str:
             "누가, 얼마를 물으면 모든 facts에서 이름과 금액이 함께 나온 곳을 찾아 ‘누구는 얼마’처럼 큰 것부터 두세 개 쓰세요. "
             "published_on은 원문이 나온 날입니다. 언제 나온 소식인지 물으면 이 날짜로 답하세요. "
             "발표 기관의 주장이나 평가는 ‘백악관은 ~라고 밝혔다’처럼 누구의 말인지 쓰세요. "
+            "확인할 수 없는 것이나 모르는 점이 무엇인지 물을 때만, 보류하지 말고 facts가 어디까지 다루는지 말한 뒤 "
+            "거기에 없는 내용을 한두 가지 알려주세요. "
             '사용한 자료 번호만 한 번씩 넣으세요. 예시는 {"answer":"한국어 답변","citations":[1]}입니다. '
         )
     return (
@@ -129,8 +138,7 @@ def prompt(data: AnswerInput) -> str:
         "무엇이 달라지는지 답하세요. 자료에 없는 영향은 지어내지 마세요. "
         "이 조치로 실제로 얼마나 늘거나 줄었는지 물으면 facts가 그 조치 때문이라고 적은 결과만 답입니다. "
         "목표, 계획, 다른 정책이나 전체 경제의 수치로 대신하지 말고, 그런 결과가 없으면 보류하세요. "
-        "확인할 수 없는 것이나 모르는 점을 물으면 보류하지 말고, facts가 어디까지 다루는지 말한 뒤 "
-        "거기에 없는 내용을 한두 가지 알려주세요. "
+        "용어의 뜻을 물었는데 facts에 그 뜻풀이가 없으면 자료에 없다고 설명하지 말고 보류하세요. "
         "급여, 보상, 규제처럼 조건이 붙은 내용은 언제까지인지와 예외를 빠뜨리지 마세요. "
         "reason과 unknown은 해석과 한계이며 추가 사실의 근거가 아닙니다. "
         "투자 조언, 예측, 링크, 마크다운, 본문 속 인용 번호 없이 JSON 객체 하나만 출력하세요. "
@@ -191,6 +199,11 @@ def _leaks(text: str, rules: str = GENERAL + STYLE, size: int = 18) -> bool:
     rules = "".join(re.sub(r"‘[^’]*’", " ", rules).split())
     said = "".join(text.split())
     return any(said[i : i + size] in rules for i in range(max(0, len(said) - size + 1)))
+
+
+def _dodges(text: str, question: str) -> bool:
+    """The answer only says that the sources lack it. The question may still be general knowledge."""
+    return bool(NO_ANSWER.search(text)) and not ASKS_LIMITS.search("".join(question.split()))
 
 
 def _unique(pairs):
@@ -254,7 +267,9 @@ class RngdAnswerer:
 
         def preview(raw):
             text = _clean(written(raw), data)
-            if not _leaks(text, rules, 30):
+            if OPENS_WITHOUT.match(text) and not ASKS_LIMITS.search("".join(data.question.split())):
+                return  # It may turn out to say only that the sources lack it.
+            if not _leaks(text, rules, 30) and not _dodges(text, data.question):
                 show(text)
 
         if show is None:
@@ -263,6 +278,8 @@ class RngdAnswerer:
             raw = self.client.generate_stream(asked, preview)
         draft = parse(raw)
         if draft is None:
+            return None
+        if _dodges(draft.answer, data.question):
             return None
         if _leaks(draft.answer, rules, 30):
             return Draft(answer=draft.answer, citations=())  # Without a source it is never shown.

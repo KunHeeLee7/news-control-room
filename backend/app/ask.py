@@ -490,7 +490,9 @@ class QuestionService:
             # Only the provider boundary catches arbitrary SDK exceptions. Never expose provider text.
             raise AnswerUnavailable(MODEL_ERROR) from exc
         numbers = result.citations
-        if not numbers or len(set(numbers)) != len(numbers) or max(numbers) > len(data.facts):
+        if not numbers:
+            return None  # It used no source. Drop the text and ask again as general knowledge.
+        if len(set(numbers)) != len(numbers) or max(numbers) > len(data.facts):
             return False
         if data.kinds:
             # These facts come from different events, so a figure must be in one the answer cites.
