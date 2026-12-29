@@ -16,6 +16,7 @@ export default function Stage({ nav, render }) {
   }, [now, gone])
 
   // 옮긴 화면의 제목으로, 돌아왔으면 눌렀던 버튼으로 포커스를 옮긴다. 돌아온 화면과 목록은 보던 위치를 되살린다.
+  // 화살표로 떠난 쪽은 맨 아래에 있었으므로, 뒤로 가기가 아니면 맨 위부터 보여준다.
   const first = useRef(now)
   useLayoutEffect(() => {
     if (first.current === now) return
@@ -24,7 +25,7 @@ export default function Stage({ nav, render }) {
     const place = placeOf(now.path)
     const { view, ticker, id } = now.route
     const list = !ticker && !id
-    if (view !== 'chat') pane.querySelector('.in').scrollTop = now.back || list ? (place?.top ?? 0) : 0
+    if (view !== 'chat') pane.querySelector('.in').scrollTop = now.back || (list && !now.turned && !place?.turned) ? (place?.top ?? 0) : 0
     const opener = now.back && place?.opener && pane.querySelector(`[data-f="${CSS.escape(place.opener)}"]`)
     const typing = now.motion === 'rise' && matchMedia('(hover:hover)').matches && pane.querySelector('textarea')
     ;(opener || typing || pane.querySelector('h1') || pane).focus({ preventScroll: true })

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useData } from '../lib/data'
 import { go } from '../lib/nav'
-import { GROUP_NAMES, VIEW_NAMES } from '../lib/route'
+import { GROUP_NAMES, pageAt, pageOf, VIEW_NAMES } from '../lib/route'
 import { nameOf } from '../lib/watchlist'
 import { BubbleIcon, BuildingIcon, FindIcon, FlagIcon, PaperIcon } from './Icons'
 import Notice from './Notice'
@@ -47,13 +47,14 @@ function Groups({ view, id, group }) {
   const { lists, sort } = useData()
   return Object.entries(GROUP_NAMES).map(([g, name]) => {
     const list = lists[view][g]
+    const shown = g === 'past' ? pageOf(list, pageAt(list, id)).items : list // 지난 소식은 열어 둔 소식이 있는 쪽만
     return (
       <div key={g}>
         <Pick to={g === 'past' ? `${view}/past` : view} f={`group-${g}`} on={g === group} note={list.length}>
           {name}
           {list.some(sort.unread) && <Dot />}
         </Pick>
-        {id && g === group && <Titles items={list.map((e) => ({ id: e.id, title: e.title_ko, event: e }))} current={id} to={view} />}
+        {id && g === group && <Titles items={shown.map((e) => ({ id: e.id, title: e.title_ko, event: e }))} current={id} to={view} />}
       </div>
     )
   })

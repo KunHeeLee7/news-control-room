@@ -1,12 +1,23 @@
 import { useData } from '../lib/data'
-import { GROUP_NAMES } from '../lib/route'
+import { GROUP_NAMES, pageOf, pastPath } from '../lib/route'
 import { go } from '../lib/nav'
 import { clockText, greeting } from '../lib/time'
+import { BackIcon, NextIcon } from './Icons'
 import { NewsCard } from './NewsCard'
 import Notice from './Notice'
 
+// 지난 소식을 10개씩 넘기는 화살표
+function Turn({ view, page, pages }) {
+  const arrow = (to, name, Icon) => (
+    <button type="button" data-f={`page-${name}`} disabled={to < 1 || to > pages} aria-label={`${name} 소식 10개 (${pages}쪽 중 ${page}쪽을 보는 중)`} onClick={() => go(pastPath(view, to))}>
+      <Icon />
+    </button>
+  )
+  return <nav className="turn" aria-label="지난 소식 넘기기">{arrow(page - 1, '이전', BackIcon)}{arrow(page + 1, '다음', NextIcon)}</nav>
+}
+
 // 전체 소식과 주요 소식의 목록. 새 소식과 지난 소식을 나눠 한 번에 하나만 보여준다.
-export default function NewsList({ route: { view, group } }) {
+export default function NewsList({ route: { view, group, page: wanted } }) {
   const { feed, failed, now, lists, links, picked, sort, reload } = useData()
   if (!feed) {
     return (
@@ -19,12 +30,13 @@ export default function NewsList({ route: { view, group } }) {
   const list = lists[view][group]
   const { past } = lists[view]
   const n = list.length
+  const { page, pages, items } = group === 'past' ? pageOf(list, wanted) : { page: 1, pages: 1, items: list }
   const late = feed.sources.filter((s) => !s.ok).map((s) => s.name)
   const mine = list.filter((e) => links.get(e.id)?.firms.some((f) => picked.includes(f.ticker))).length
 
   const [title, sub] =
     group === 'past' ? [view === 'major' ? '지난 주요 소식' : '지난 소식', n ? '읽었거나 나온 지 하루가 지난 소식이에요.' : '아직 없어요.']
-    : view === 'major' ? [n ? `안 읽은 주요 소식이 ${n}개 있어요.` : '새로 볼 주요 소식은 없어요.', '시장 전체에 영향을 줄 수 있고 믿을 만한 소식을 최근 10개까지 모았어요.']
+    : view === 'major' ? [n ? `안 읽은 주요 소식이 ${n}개 있어요.` : '새로 볼 주요 소식은 없어요.', '시장 전체에 영향을 줄 수 있고 믿을 만한 소식을 모았어요.']
     : [
         n ? `안 읽은 새 소식이 ${n}개 있어요.` : past.some(sort.recent) ? '새 소식을 모두 읽었어요.' : '새로 들어온 소식은 없어요.',
         `${clockText(now)} 기준 · 읽었거나 하루가 지난 소식은 지난 소식으로 옮겨져요.`,
@@ -48,8 +60,9 @@ export default function NewsList({ route: { view, group } }) {
         ))}
       </div>
       <div style={{ marginTop: 24 }}>
-        {list.map((e, i) => <NewsCard key={e.id} event={e} view={view} first={group === 'new' && !i} />)}
+        {items.map((e, i) => <NewsCard key={e.id} event={e} view={view} first={group === 'new' && !i} />)}
       </div>
+      {pages > 1 && <Turn view={view} page={page} pages={pages} />}
       {group === 'new' && !n && past.length > 0 && (
         <>
           <h2>가장 최근 소식</h2>

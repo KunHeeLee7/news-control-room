@@ -5,7 +5,7 @@ import { parse, start, step } from './route'
 let state = start(window.location.hash)
 let intent = null // go로 옮길 때의 방식. 브라우저의 뒤로·앞으로 가기면 비어 있다
 const listeners = new Set()
-const places = new Map() // 화면마다 { top, opener }
+const places = new Map() // 화면마다 { top, opener, turned }. turned는 화살표로 쪽을 넘겨 떠났다는 표시
 
 const scroller = () => document.querySelector('.pane:not([inert]) .in')
 
@@ -15,7 +15,7 @@ window.addEventListener('hashchange', () => {
   const next = step(state, parse(window.location.hash), how)
   if (next === state) return
   const opener = how.back ? places.get(state.path)?.opener : document.activeElement?.dataset?.f
-  places.set(state.path, { top: scroller()?.scrollTop ?? 0, opener })
+  places.set(state.path, { top: scroller()?.scrollTop ?? 0, opener, turned: next.turned })
   state = next
   listeners.forEach((run) => run())
 })
