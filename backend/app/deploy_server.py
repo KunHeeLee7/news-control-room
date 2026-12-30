@@ -88,8 +88,15 @@ class ContextLimit:
         await self.app(scope, replay, send)
 
 
+RSS_SCREEN = "https://news-control-room.vercel.app"
+
+
 def service_app(hosts, origins):
     app = create_rngd_app()
+    if RSS_SCREEN in origins and os.environ.get("DEPLOY_RSS") != "0":
+        from .rss_service import attach_web
+
+        attach_web(app, RSS_SCREEN)
 
     # The status check in service_status also reads "/", where the desktop version has its screen.
     @app.get("/", include_in_schema=False)
