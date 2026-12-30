@@ -20,6 +20,7 @@ from app.ask import (
     Draft,
     General,
     _choose,
+    _firm_cards,
 )
 from app.main import create_app
 from app.mentions import ABILITY, companies, period
@@ -49,6 +50,12 @@ TODAY = date(2026, 12, 29)  # A Tuesday.
         ("파인애플 관세", ""),
         ("메타버스가 뭐야?", ""),
         ("아마존 열대우림", ""),
+        ("아마존 강 가뭄", ""),
+        ("아마존 강세 이유", "AMZN"),
+        ("알파벳 순으로", ""),
+        ("알파벳 순이익 얼마야?", "GOOGL"),
+        ("메타데이터가 뭐야?", ""),
+        ("메타데이터센터", "META"),
         ("pineapple", ""),
         ("삼성전자", ""),
     ],
@@ -80,6 +87,12 @@ def test_company_names(text, expected):
         ("12월 9일부터 15일까지", "2026-12-09", "2026-12-15"),
         ("12월 1일~5일 뉴스", "2026-12-01", "2026-12-05"),
         ("작년 11월부터 1월까지", "2025-11-01", "2026-01-31"),
+        ("25년 11월 소식", "2025-11-01", "2025-11-30"),
+        ("25년 11월부터 12월까지", "2025-11-01", "2025-12-31"),
+        ("11월보다 12월 고용이 늘었어?", "2026-11-01", "2026-12-29"),
+        ("작년 11월이랑 12월 비교", "2025-11-01", "2025-12-31"),
+        ("12월 24일, 25일 소식", "2026-12-24", "2026-12-25"),
+        ("12월 24일, 30일 유예", "2026-12-24", "2026-12-24"),
     ],
 )
 def test_periods(text, start, end):
@@ -99,10 +112,17 @@ def test_periods(text, start, end):
         "2월 30일",
         "오늘날 경제",
         "13월",
+        "9999년 12월",
+        "작년 3월이랑 올해 12월 비교",
     ],
 )
 def test_no_period(text):
     assert period(text, TODAY) is None
+
+
+def test_range_guesses_the_last_winter_before_a_leap_year():
+    span = period("10월부터 2월까지 금리 소식", date(2027, 1, 3))
+    assert (span.start, span.end) == (date(2026, 10, 1), date(2027, 1, 3))
 
 
 def test_period_accepts_the_korean_and_the_original_day():
@@ -360,3 +380,40 @@ def test_unreadable_filing_leaves_the_news(db, monkeypatch):
     monkeypatch.setattr("app.ask._company", broken)
     with client(db, answers) as api:
         assert reply(api, {"question": "CHIP 소식"})["event_ids"] == ["rule"]
+
+
+def test_older_company_news_survives_a_busy_week(db, monkeypatch):
+    save_result(db, relation="direct")  # From October 17, outside the newest three.
+    add_news(db, 4)
+    monkeypatch.setattr("app.ask.FIRM_SCAN", 3)
+    monkeypatch.setattr("app.ask._firm_cards", _every_card)
+    answers = firm_only()
+    with client(db, answers) as api:
+        assert reply(api, {"question": "CHIP 중요한 소식"})["basis"] == "sources"
+        reply(api, {"question": "CHIP 2023년 10월 17일 소식"})
+        data = answers.call_args.args[0]
+        assert data.period[3] is True and "2023-10-17" in data.published_on
+        answers.side_effect = lambda data: None
+        reply(api, {"question": "2023년 10월 17일 소식"})
+        data = answers.call_args.args[0]
+        assert data.ticker is None and data.period[3] is True and "2023-10-17" in data.published_on
+
+
+def _every_card(db, ticker, load=_firm_cards):
+    """The company list has its own limit, so it still holds what the whole list left out."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("app.ask.FIRM_SCAN", 200)
+        return load(db, ticker)
+
+
+def test_failed_judgement_never_ends_the_company_search(db):
+    save_result(db, relation="direct")
+    add_news(db, 1)
+    with db.transaction(True) as c:
+        c.execute("UPDATE events SET title_ko='CHIP 실적 발표' WHERE id='e2'")
+        c.execute("UPDATE event_companies SET state='failed',relation=NULL WHERE event_id='e2'")
+    answers = firm_only()
+    with client(db, answers) as api:
+        for question in ("CHIP 소식", "CHIP 중요한 소식", "CHIP 2023년 10월 소식"):
+            assert reply(api, {"question": question})["basis"] == "sources", question
+            assert "CHIP 실적 발표" in [fact.title for fact in answers.call_args.args[0].facts]
