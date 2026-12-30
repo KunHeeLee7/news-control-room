@@ -409,8 +409,34 @@ def _all_cards(db):
     return cards, {r["id"]: (r["importance"], r["article_at"]) for r in rows}
 
 
+def _shelf(db, ids=(), span=None):
+    """Importance and release time of these news items, or of all news around the asked days.
+
+    The newest FIRM_SCAN of all news leave out older items a company or a period still has.
+    """
+    if span:
+        days = [span.start - timedelta(days=1), span.end + timedelta(days=2)]
+        where, args = "a.published_at>=? AND a.published_at<?", [day.isoformat() for day in days]
+    elif ids:
+        where, args = f"e.id IN ({','.join('?' for _ in ids)})", list(ids)
+    else:
+        return {}
+    with db.transaction() as c:
+        at = stamp()
+        rows = c.execute(
+            f"""SELECT e.id,e.importance,a.published_at article_at FROM events e
+                JOIN event_versions v ON v.event_id=e.id AND v.revision=e.revision
+                JOIN articles a ON a.id=v.article_id AND a.event_id=e.id AND a.state='done'
+                WHERE e.published_at<=? AND a.published_at<=? AND {where}
+                ORDER BY e.published_at DESC,e.id LIMIT ?""",
+            (at, at, *args, 2 * FIRM_SCAN),
+        ).fetchall()
+    return {r["id"]: (r["importance"], r["article_at"]) for r in rows}
+
+
 def _choose(shelf, order, span, weighty, first=()):
     """The news one answer may read: the asked days or the newest first, then the closest."""
+    order = [i for i in order if i in shelf]
     asked = [i for i in shelf if span and span.holds(shelf[i][1])]
     if asked:
         top = sorted(asked, key=lambda i: -shelf[i][0])[: FIRM_LATEST - 1]
@@ -729,7 +755,6 @@ class QuestionService:
                     history,
                     on_text,
                     own=titled([row]),
-                    shelf=shelf,
                     focus=(span, weighty),
                 )
             except AnswerUnavailable as exc:
@@ -750,6 +775,8 @@ class QuestionService:
         span = mentions.period(body.question)
         if not span and history and mentions.ORDINAL.search(body.question):
             span = mentions.period(history[-1].question)
+        if span:  # Older than the newest news, but still collected.
+            shelf = shelf | _shelf(db, span=span)
         weighty = bool(mentions.WEIGHTY.search(body.question))
         if firm and (response := from_firm(firm)):
             return response
@@ -862,13 +889,11 @@ class QuestionService:
         )
         return self._remember(db, scope, body, response, cards)
 
-    def _ask_firm(
-        self, db, body, scope, history, on_text, known=None, own=(), shelf=None, focus=(None, False)
-    ):
+    def _ask_firm(self, db, body, scope, history, on_text, known=None, own=(), focus=(None, False)):
         """Search one company's verified news and filings, and answer from them if they can.
 
         own is news with the company in its title. It is read even while its judgement waits.
-        shelf and focus (the asked period, and whether important news was asked) choose what is read.
+        focus (the asked period, and whether important news was asked) chooses what is read.
         """
         firm, cards = known or _firm_cards(db, body.ticker)
         found = FirmFound(tuple(card.event_id for card in cards))
@@ -888,12 +913,13 @@ class QuestionService:
         own = _unjudged(db, firm["company_id"], own)
         first, order = [card.event_id for card in cards][:FIRM_LATEST], found.order
         span, weighty = focus
-        shelf = {
-            i: v for i, v in (shelf or {}).items() if i in own or any(c.event_id == i for c in cards)
-        }
+        shelf = {}
         if span or weighty:
-            order, first = _choose(shelf, order, span, weighty), ()
-            own = [i for i in order if i in own]
+            shelf = _shelf(db, dict.fromkeys((*own, *(card.event_id for card in cards))))
+            picked = _choose(shelf, order, span, weighty)
+            # Unjudged news is read below. A failed judgement must not end the whole search here.
+            order, first = [i for i in picked if i not in own], ()
+            own = [i for i in picked if i in own]
         own = own[:FIRM_LATEST]
         # The company is not a scope of this lookup, only the ids are.
         waiting = _news(db, body, history, own) if own else ()

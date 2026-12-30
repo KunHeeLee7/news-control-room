@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from itertools import pairwise
 
 from .db import KST, time_of
 
@@ -13,10 +14,12 @@ ALIASES = {
     "MSFT": ("마소",),
     "NVDA": ("엔비디어",),
 }
-# 애플리케이션 and 메타버스 only start like a company, and 아마존 is also a river.
+# 애플리케이션 and 메타버스 only start like a company, and 아마존 is also a river. 알파벳 순이익 and
+# 아마존 강세 are about the companies.
 OTHER_WORDS = re.compile(
-    r"애플(?:리케이션|파이|민트|망고)|메타(?:버스|인지|데이터|포|분석)|알파벳\s?(?:순|대문자|소문자)|"
-    r"아마존\s?(?:강|우림|열대|밀림|정글)"
+    r"애플(?:리케이션|파이|민트|망고)|메타(?:버스|인지|데이터(?!\s?센터)|포|분석)|"
+    r"알파벳\s?(?:순(?!이익|손실|매출|현금|자산|부채)|대문자|소문자)|"
+    r"아마존\s?(?:강(?=$|[\s?!.,은이가을의물에])|우림|열대|밀림|정글)"
 )
 WEIGHTY = re.compile(
     r"중요|주요|핵심|굵직|(?:제일|가장)\s*큰\s*(?:소식|뉴스)|"
@@ -83,7 +86,7 @@ class Period:
         )
 
 
-_YEAR = r"(?:(\d{4})년\s*|(재작년|작년|지난해|올해|내년)\s*)?(?<!\d)"
+_YEAR = r"(?:(?<!\d)(\d{4}|\d{2})년\s*|(재작년|작년|지난해|올해|내년)\s*)?(?<!\d)"
 _SIDE = r"(?:\s*(이후|부터|이전|까지|전(?=에|\s|[?.!,]|$)(?!\s?세계)))?"
 _DAY = re.compile(_YEAR + r"(\d{1,2})월\s*(\d{1,2})일" + _SIDE)
 _MONTH = re.compile(_YEAR + r"(\d{1,2})월(?!\s*\d|물|\s*인도)" + _SIDE)
@@ -91,6 +94,8 @@ _RANGE = re.compile(
     _YEAR + r"(\d{1,2})월(?:\s*(\d{1,2})일)?\s*(?:부터|에서|~|-)\s*"
     r"(?:(\d{1,2})월\s*(?:(\d{1,2})일)?|(\d{1,2})일)(?:\s*까지)?"
 )
+# "12월 24일, 25일" names its second day without the month.
+_ALSO = re.compile(r"\s*(?:,|이?랑|하고|[과와]|및)\s*(\d{1,2})일(?!\s*(?:간|동안|이내|안에|만에|유예))")
 _AGO = {"재작년": 2, "작년": 1, "지난해": 1, "올해": 0, "내년": -1}
 _NAMED = (
     (re.compile(r"그저께|그제"), "그저께", 2),
@@ -104,6 +109,42 @@ def _month(year, month):
     return start, (start + timedelta(days=31)).replace(day=1) - timedelta(days=1)
 
 
+def _several(found, year_of, today):
+    """One period over every day or month a comparison names. None when they lie far apart."""
+    spans, labels, last = [], [], None
+    for match in found:
+        digits, word, month, *day, _ = match.groups()
+        year, named = year_of(digits, word)
+        month = int(month)
+        if not named and last:  # "작년 11월이랑 12월" names the year once.
+            year = last[0] + (month < last[1])
+        days = [int(day[0])] if day else []
+        at = match.end()
+        while days and (also := _ALSO.match(match.string, at)):
+            days.append(int(also[1]))
+            at = also.end()
+        labels.append(match.string[match.start() : at].strip())
+
+        def dated(year, month=month, days=days):
+            if days:
+                return date(year, month, min(days)), date(year, month, max(days))
+            return _month(year, month)
+
+        span = dated(year)
+        if span[0] > today and not named and not last:
+            span = dated(year - 1)
+        if span[0] > today:
+            return None
+        if named or last:
+            last = span[0].year, month
+        spans.append(span)
+    spans.sort()
+    if any(b[0] - a[1] > timedelta(days=31) for a, b in pairwise(spans)):
+        return None
+    end = min(max(end for _, end in spans), today)
+    return Period(", ".join(labels), spans[0][0], end)
+
+
 def period(text: str, today: date | None = None) -> Period | None:
     """The days a question asks about. None when it names none, or only future ones."""
     today = today or datetime.now(KST).date()
@@ -111,20 +152,23 @@ def period(text: str, today: date | None = None) -> Period | None:
     def years(digits, word):
         """The year, and whether the question named it."""
         if digits or word:
-            return int(digits) if digits else today.year - _AGO[word], True
+            if digits:
+                return int(digits) + 2000 * (len(digits) == 2), True
+            return today.year - _AGO[word], True
         return today.year, False
 
     try:
         if found := _RANGE.search(text):
             digits, word, month, day, last_month, last_day, same_month_day = found.groups()
-            year, _ = years(digits, word)
+            year, named = years(digits, word)
             month, last_month = int(month), int(last_month or month)
-            start = date(year, month, int(day)) if day else _month(year, month)[0]
+            start = date(year, month, int(day or 1))
+            if start > today and not named:
+                year -= 1
+                start = date(year, month, int(day or 1))
             year += last_month < month
             last = last_day or same_month_day
             end = date(year, last_month, int(last)) if last else _month(year, last_month)[1]
-            if start > today and not (digits or word):
-                start, end = start.replace(year=start.year - 1), end.replace(year=end.year - 1)
             return (
                 None
                 if start > today or end < start
@@ -133,6 +177,10 @@ def period(text: str, today: date | None = None) -> Period | None:
         for pattern in (_DAY, _MONTH):
             if not (found := pattern.search(text)):
                 continue
+            every = list(pattern.finditer(text))
+            also = pattern is _DAY and _ALSO.match(text, found.end())
+            if (len(every) > 1 or also) and not any(m.groups()[-1] for m in every):
+                return _several(every, years, today)
             digits, word, month, *day, side = found.groups()
             if side in ("이전", "까지", "전"):
                 return None
@@ -147,7 +195,7 @@ def period(text: str, today: date | None = None) -> Period | None:
             if start > today:
                 return None
             return Period(found[0].strip(), start, min(today if side else end, today))
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
     if re.search(r"(?:지난|저번)\s?주(?!말)", text):
         start = today - timedelta(days=today.weekday() + 7)
