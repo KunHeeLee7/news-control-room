@@ -36,7 +36,7 @@
 
 ## 발표 자료
 
-[12월 29일 화면](images/화면_기업별소식.png) · [현재 화면 구성](diagrams/화면설계_전체.png) · [서비스 구성도](diagrams/NewsControlRoom_System.png) · [뉴스 처리 흐름](diagrams/NewsControlRoom_Overview.png) · [알림 동작](diagrams/흐름도5_새소식알림.png)
+[시연 영상](../README.md#시연-영상) · [12월 30일 서비스 화면](../README.md#서비스-화면) · [12월 29일 화면](images/화면_기업별소식.png) · [현재 화면 구성](diagrams/화면설계_전체.png) · [서비스 구성도](diagrams/NewsControlRoom_System.png) · [뉴스 처리 흐름](diagrams/NewsControlRoom_Overview.png) · [알림 동작](diagrams/흐름도5_새소식알림.png)
 
 - [프로그램 흐름 PDF 5쪽](diagrams/NewsControlRoom_Flows.pdf) · 공식·언론 분리, 사건 처리, 기업 판정, 화면과 알림, 질문 경로
 - [데이터 설계 PDF 3쪽](diagrams/NewsControlRoom_DB_Atlas.pdf) · 저장 위치, SQLite 주요 참조 관계, 사건·기업·언론 집계 예시
