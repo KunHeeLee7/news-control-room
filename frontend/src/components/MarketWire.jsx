@@ -47,13 +47,14 @@ function Headline({ item }) {
 
 function Coverage({ group, filter }) {
   const main = group.find(item => item.key === filter) ?? group[0]
+  const others = group.filter(item => item !== main)
   return (
     <article>
       <Headline key={main.url + main.revision} item={main} />
-      {group.length > 1 && (
+      {others.length > 0 && (
         <details className="wire-others">
-          <summary>다른 매체 원문 {group.length - 1}건</summary>
-          {group.filter(item => item !== main).map(item =>
+          <summary>같은 소식을 {others.map(item => item.publisher).join(', ')}도 보도했어요</summary>
+          {others.map(item =>
             <Headline key={item.url + item.revision} item={item} />)}
         </details>
       )}
@@ -85,15 +86,17 @@ export default function MarketWire({ endpoint }) {
     return watchWire(readHome, next => setState({ data: next, offline: !next }))
   }, [endpoint])
   const notice = wireNotice(data, offline)
-  const filters = [['all', '전체'], ...(data?.sources ?? []).map(s => [s.key, s.publisher]), ['shared', '함께 보도']]
+  const filters = [['all', '전체'], ...(data?.sources ?? []).map(s => [s.key, s.publisher])]
+  if (filterGroups(data?.groups ?? [], 'shared').length) filters.push(['shared', '여러 언론사가 보도'])
   const current = filters.some(([key]) => key === filter) ? filter : 'all'
   const groups = filterGroups(data?.groups ?? [], current)
   return (
     <section className="wire" aria-label="언론 보도">
       <header>
-        <h2>언론 보도</h2>
-        <span>최근 24시간{data && ' · 기사 ' + data.articles + '건 → ' + data.total + '개 묶음'}</span>
+        <h2>언론 보도 <small>시범 운영</small></h2>
+        <span>최근 24시간{data && ' · 기사 ' + data.articles + '건' + (data.articles > data.total ? ' (같은 소식은 하나로 모았어요)' : '')}</span>
       </header>
+      <p>언론사에서 낸 기사 제목을 그대로 보여드려요. 누르면 언론사 원문으로 이동해요.</p>
       {notice && <p role="status">{notice}</p>}
       {data?.sources.length > 0 && <>
         <div className="wire-filters" role="group" aria-label="매체별 보기">
@@ -107,7 +110,7 @@ export default function MarketWire({ endpoint }) {
         {groups.slice(0, limit).map(group =>
           <Coverage key={group[0].url} group={group} filter={current} />)}
         {groups.length === 0 && current !== 'all' && (
-          <p>{current === 'shared' ? '여러 매체가 함께 보도한 사건이 없어요.' : '이 매체에서 표시할 기사가 없어요.'}</p>
+          <p>이 매체에서 표시할 기사가 없어요.</p>
         )}
         {limit < groups.length && <button className="wire-more" type="button" onClick={() => setLimit(n => n + 5)}>
           {Math.min(5, groups.length - limit)}건 더 보기
