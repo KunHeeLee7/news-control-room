@@ -55,7 +55,12 @@ export default function NewsList({ route: { view, group, page: wanted } }) {
         {view === 'home' && group === 'new' && <>{greeting(now)}<br /></>}
         {wire ? '오늘의 소식을 확인해 보세요.' : title}
       </h1>
-      {wire && <h2>공식 소식 · {n ? '안 읽은 소식 ' + n + '건' : '새 소식 없음'}</h2>}
+      {wire && (
+        <>
+          <h2>공식 소식 · {n ? '안 읽은 소식 ' + n + '건' : '새 소식 없음'}</h2>
+          <p className="sm">미국 정부 기관과 기업의 공식 발표를 AI가 한국어로 요약했어요. 누르면 요약과 발표 원문을 볼 수 있어요.</p>
+        </>
+      )}
       <p className="sm sub">{sub}</p>
       {late.length > 0 && <p className="sm">일부 출처의 소식이 늦어지고 있어요: {late.join(', ')}</p>}
       {failed && <Notice actions={{ '다시 시도': reload }}>새 소식을 불러오지 못했어요.</Notice>}

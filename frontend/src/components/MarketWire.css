@@ -2,6 +2,7 @@
 .wire header, .wire-meta, .wire-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px }
 .wire header { justify-content: space-between }
 .in .wire h2 { margin: 0 }
+.wire h2 small { display: inline-block; vertical-align: 2px; margin-left: 4px; padding: 2px 8px; border-radius: 8px; font-size: 12px; font-weight: 600; color: var(--bluet); background: var(--soft) }
 .wire header span, .wire-meta, .wire details, .wire p { font-size: 13px; color: var(--g7) }
 .wire header span, .wire-meta b { color: var(--bluet); font-weight: 600 }
 .wire-filters { gap: 6px; margin: 14px 0 4px }
