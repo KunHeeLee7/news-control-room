@@ -49,9 +49,36 @@ jobs:
       - run: npm test
       - run: npm run build
 
+  screen:
+    name: 화면 배포
+    needs: [backend, frontend]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Deploy
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: team_kqGlGNr6G132bXO0vCj8zhz6
+          VERCEL_PROJECT_ID: prj_ZOvrQEc4fB9ykwuG62UhUtV3I8EV
+        run: |
+          # A rerun of an older commit must not move the screen back.
+          test "$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          # Outside the repository, so Vercel does not check whether the commit author is in its team.
+          cp -R frontend "$RUNNER_TEMP/screen"
+          cd "$RUNNER_TEMP/screen"
+          npx -y vercel@69.11.1 deploy --prod --yes --meta "commit=$GITHUB_SHA"
+
   image:
     name: 배포 이미지
-    needs: [backend, frontend]
+    # The screen goes first: an old screen misreads answers from a new server.
+    needs: screen
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     # The server is an Apple Silicon Mac.
     runs-on: ubuntu-24.04-arm
