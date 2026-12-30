@@ -1,5 +1,7 @@
 # 경제 뉴스 RSS 확장 작업 목록
 
+**12/30 현재**　8.4 이후 [D1 운영 대조](검증결과.md#d1-운영-화면과-발표-기준)에서 홈페이지 표시와 세 매체의 원문 링크를 확인했다. 운영 중인 화면과 서버의 정확한 커밋을 각각 확인하지 못해 마지막 배포 점검은 열어 둔다. 9단계 장중·하루 공급량과 새 RSS의 기업 분류는 별개의 과제다.
+
 [경제 뉴스 RSS 기획서](prd-경제뉴스RSS.md) · [작업 분해 지침](../ai-dev-tasks/generate-tasks.md) · [실행 지침](../ai-dev-tasks/process-task-list.md)
 
 2026년 12월 29일 · 박민호 · [장중 공급량·약관 비교](RSS-1.5-A.md) · 1.4 승인 및 커밋 `c373c54` · 하위 작업 4/22 승인 · [1.5 앱 수신 성공 및 연속 관측](검증결과.md#rss-15-아침-실수신과-연속-관측)
@@ -18,7 +20,9 @@
 - 1.4 · [조건부 요청](../backend/app/rss_fetch.py) · [출처별 대기](../backend/app/rss_poll.py) · [가상 시계 시험](../backend/tests/test_rss_poll.py) · [개발 기록](개발기록.md#rss-14-출처별-재시도와-요청-간격) · [검증 결과](검증결과.md#rss-14-출처별-요청-검증)
 - 1.5 · [일회성 수신 도구](../backend/app/rss_probe.py) · [수신 결과 시험](../backend/tests/test_rss_probe.py) · [개발 기록](개발기록.md#rss-15-두-출처-실수신-실험) · [검증 결과](검증결과.md#rss-15-두-피드-실수신-확인)
 
-아래 경로는 저장소 루트 기준이다. 나머지 신규 파일명은 제안이며 공용 파일은 실제 연결 위치가 확정된 뒤 필요한 부분만 수정한다.
+**현재 파일**　[수집기](../backend/app/rss_service.py)와 [저장소](../backend/app/rss_store.py)가 언론 목록을 만들고 [운영용 HTML](../backend/app/rss_home.py)을 제공한다. 화면은 [조회](../frontend/src/lib/marketWire.js) → [언론 패널](../frontend/src/components/MarketWire.jsx) → [소식 목록](../frontend/src/components/NewsList.jsx) 순으로 연결된다. [번역 모듈](../backend/app/rss_translation.py)은 운영 세 매체에 사용하지 않는다. [서버 시험](../backend/tests/test_rss_service.py)과 [화면 시험](../frontend/src/lib/marketWire.test.js)에서 현재 연결을 확인한다.
+
+아래 표는 최초 계획 당시 저장소 루트를 기준으로 한 파일명 제안이다. 실제 파일 위치는 위 링크를 따른다.
 
 | 작업 | 신규 파일 제안 | 기존 파일과의 관계 |
 |---|---|---|
