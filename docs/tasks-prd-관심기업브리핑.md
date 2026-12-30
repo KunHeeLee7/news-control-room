@@ -1,6 +1,32 @@
-# 관심 기업 브리핑 · 주말 개발 체크리스트
+# 관심 기업 브리핑 · 개발 체크리스트
 
-**현재 · 박민호 · `develop` · [6단계 실사용 서비스](#6-실사용-서비스)**
+## D3 운영 시스템 구성도와 배포 순서
+
+- [x] **D3** [문서 일치 조건](prd-관심기업브리핑.md#d3-운영-시스템-구성도와-배포-순서)에 따라 D2 이후의 변경과 배포 구조를 대조한다.
+    - 원격 main의 변경을 보존한다. 배포용 진입점, 화면 요청, 데이터 경계와 CI 순서를 그림과 대조한다.
+    - README와 실행 안내에서 기존 그림, 새 시스템 구성도와 시점별 기록을 구분한다. 실제 화면의 표시 순서와 필터 노출 조건을 확인한다.
+    - 저장소 추적 파일과 내부 참조, DB·API, 그림·묶음 파일, 배포 및 RSS 시험, 프론트 검사와 빌드를 다시 확인한다. 코드와 배포 설정에 자체 변경이 없는지 대조한다.
+    - [결과와 한계](검증결과.md#d3-시스템-구성과-전체-파일-대조) · [파일별 검사 목록](파일대조-1230.md#파일별-검사-목록)
+
+## D2 최종 문서와 그림 검증
+
+- [x] **D2** 12/30 사용자가 [현재 코드 기준](prd-관심기업브리핑.md#d2-최종-코드와-문서의-일치-조건)의 재검증과 로컬 `main` 단독 커밋을 요청했다. 서비스 코드·데이터·배포 설정은 유지한다.
+    - GitHub와 로컬 기준 SHA를 대조한다. 추적 파일 전체의 경로, 스키마, 클라이언트 요청, 작업자, 모델 및 배포 진입점을 확인한다.
+    - README 4개와 API·저장·실행·요구사항 문서의 현재 설명을 맞춘다. 날짜가 있는 실험 및 감사는 당시 조건을 보존한다.
+    - 현행 도식을 교체하고 PDF의 페이지·문구, ZIP과 PNG의 일치, 문서 경로·제목 링크를 확인한다.
+    - 백엔드 검사와 화면 시험·빌드, 변경 파일과 공백을 확인하고 [개발 기록](개발기록.md)과 [검증 결과](검증결과.md)에 범위 및 실패 내역을 남긴다.
+
+## D1 발표 기준 문서 대조
+
+- [x] **D1**　12/30 발표 준비를 위해 [기획 기준](prd-관심기업브리핑.md#12월-30일-발표-기준)과 배포본을 대조한다. 기존 실험의 날짜·버전·결과는 유지한다. D2 재검토와 사용자 요청에 따라 문서 대조를 마쳤다.
+    - 기준은 GitHub `main`의 `abe1984`와 같은 파일 트리의 `develop`이다. API·DB·서비스 코드·배포 설정은 변경하지 않는다.
+    - README와 문서 안내, 실행 방법, API 명세, 처리 흐름에서 홈페이지와 로컬의 차이, 공식 소식과 언론 목록, AI 판정과 회사 발표를 각각 구분한다.
+    - 실제 화면의 회사별 수와 기사·묶음·주소 수를 재계산한다. 새로 실행한 실험과 이전 실측을 구분하고 미검증 항목을 표시한다. 내부 링크, 코드 경로 및 문서 변경 범위를 확인한다.
+    - [개발 기록](개발기록.md#d1-발표용-문서-검토) · [검증 결과](검증결과.md#d1-운영-화면과-발표-기준) · [RSS 작업](tasks-prd-경제뉴스RSS.md)
+
+## 이전 일정과 작업 기준
+
+**박민호 · `develop` · [6단계 실사용 서비스](#6-실사용-서비스)**
 
 12/26~27 주말의 시연 계획은 아래에 보존한다. 5.6-C.2 이후와 팀원에게 실사용을 요청하는 일은 보류한다.
 
@@ -302,7 +328,7 @@
 |---|---|
 | C.1 | `frontend/src/api/{index,http}.js`, `backend/app/main.py`, `backend/app/briefing_demo.py` |
 | C.2 | `frontend/src/lib/{hooks,talk}.js`, `frontend/src/components/{BriefingDetail,Chat}.jsx` |
-| C.3 | `frontend/src/App.jsx`, `frontend/src/lib/hooks.js`, `frontend/src/components/WatchPane.jsx` |
+| C.3 | `frontend/src/App.jsx`, `frontend/src/lib/hooks.js`, 당시 `WatchPane.jsx` → 현재 [WatchPages.jsx](../frontend/src/components/WatchPages.jsx) |
 | C.4 | `backend/app/schemas.py`, `backend/app/main.py`, `frontend/src/components/BriefingDetail.jsx` |
 | C.5 | `frontend/src/lib/{talk,watchlist}.js`, `frontend/src/components/Evidence.jsx`, `backend/app/{briefings,schemas}.py` |
 | C.6 | `docs/audit57.mjs`, `frontend/src/lib/*.test.js`, `backend/tests/` |
@@ -625,7 +651,7 @@
 | 3.1 | [입력·판정 검증](../backend/app/matches.py), [시연](../backend/app/demo_matches.py), [시험](../backend/tests/test_matches.py), [실행법](../backend/README.md#기업-관련성-판정-시연), [입출력](API명세서.md#c-기업-분석-결과와-두-근거), [전체 안내](../README.md), [개발 기록](개발기록.md#작업-31-검증) | 승인 완료 |
 | 3.2 | [저장·조회](../backend/app/match_store.py), [시험](../backend/tests/test_match_store.py), [판정](../backend/app/matches.py), [공시](../backend/app/company_knowledge.py), [검색](../backend/app/filing_index.py), [데이터 관계](ERD.md), [처리 흐름](로직흐름도.md), [명세](API명세서.md), [서버 안내](../backend/README.md), [전체 안내](../README.md), [개발 기록](개발기록.md#작업-32-검증) | 승인 완료 |
 | 3.3 | [공유·재검토](../backend/app/match_jobs.py), [저장](../backend/app/match_store.py), [변경 시험](../backend/tests/test_match_jobs.py), [공통 시험 자료](../backend/tests/match_cases.py), [저장 시험](../backend/tests/test_match_store.py), [처리 흐름](로직흐름도.md), [데이터 관계](ERD.md), [명세](API명세서.md), [서버 안내](../backend/README.md), [전체 안내](../README.md), [개발 기록](개발기록.md#작업-33-검증) | 승인 완료 |
-| 4 | [App.jsx](../frontend/src/App.jsx), [통신](../frontend/src/api/index.js), [점수](../frontend/src/lib/score.js), [채팅](../frontend/src/components/Chat.jsx) | `frontend/src/components/Watchlist.jsx`, `frontend/src/components/Evidence.jsx` |
+| 4 | [App.jsx](../frontend/src/App.jsx), [통신](../frontend/src/api/index.js), [점수](../frontend/src/lib/score.js), [채팅](../frontend/src/components/Chat.jsx) | 초안 `Watchlist.jsx` → [기업 선택](../frontend/src/components/Picker.jsx)과 [관심 목록](../frontend/src/components/WatchPages.jsx), [근거](../frontend/src/components/Evidence.jsx) |
 | 5 | [예시 DB](../backend/app/seed_demo.py), [화면 실행법](../frontend/README.md), [검증결과](검증결과.md) | [통합 시험](../backend/tests/test_briefing_flow.py) |
 | 5.2 | [평가 계획](검증결과.md), [사례 배정표](평가사례.md), [준비 검사](check_evaluation.py), [개발 기록](개발기록.md#작업-52-평가-준비) | 검증 통과 · 승인 완료 |
 | 5.3 | [인계 안내](인계리허설.md), [홈](../README.md), [문서 목록](README.md), [서버 안내](../backend/README.md), [개발 기록](개발기록.md#작업-53-인계-리허설) | 리허설 승인 완료 · 실제 브라우저 미확인 |

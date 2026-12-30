@@ -10,7 +10,7 @@
 
 ## 1. 소개
 
-지금은 `uv run start.py`를 실행한 컴퓨터에서만 관제실을 볼 수 있다. Mac Studio 한 대에서 뉴스 수집과 AI 답변을 맡고, 화면은 Vercel에서 보여 준다. 팀원과 시연자는 설치나 키 입력 없이 Vercel 주소 하나로 접속한다.
+배포 전에는 `uv run start.py`를 실행한 컴퓨터에서만 관제실을 볼 수 있었다. 현재는 [운영 홈페이지](https://news-control-room.vercel.app/)로 접속할 수 있다. Mac Studio 한 대에서 뉴스 수집과 AI 답변을 맡고, 화면은 Vercel에서 보여 준다. 팀원과 시연자는 설치나 키 입력 없이 Vercel 주소 하나로 접속한다.
 
 ## 2. 목표
 
