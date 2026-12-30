@@ -94,6 +94,7 @@ export default function MarketWire({ endpoint }) {
         <h2>언론 보도</h2>
         <span>최근 24시간{data && ' · 기사 ' + data.articles + '건 → ' + data.total + '개 묶음'}</span>
       </header>
+      <p>언론사에서 낸 기사예요. 누르면 원문으로 이동해요.</p>
       {notice && <p role="status">{notice}</p>}
       {data?.sources.length > 0 && <>
         <div className="wire-filters" role="group" aria-label="매체별 보기">
