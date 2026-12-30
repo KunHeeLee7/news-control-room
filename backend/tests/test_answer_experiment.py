@@ -39,7 +39,7 @@ def test_dates_and_history_no_fourth_call(corpus):
     assert [row["evidence"] for row in rows] == [2, 2, 0, 0]
     for i, call in enumerate(client.generate.call_args_list):
         body = json.loads(call.args[0].splitlines()[-1])
-        assert run.PROMPT_VERSION == 12
+        assert run.PROMPT_VERSION == 13
         assert list(body)[-1] == "question"
         assert ("이어 묻는 질문입니다" in call.args[0]) == (i > 0)
         # Issue 4. A fixed two-part outline made each follow-up repeat the first answer.
