@@ -1,6 +1,10 @@
 # 경제 뉴스 관제실
 
-[서비스 열기](https://news-control-room.vercel.app/) · [시연 영상](#시연-영상) · [서비스 화면](#서비스-화면) · [시스템 구성도](docs/diagrams/NewsControlRoom_System.png) · [로컬 설치](docs/실행안내.md) · [문서와 그림](docs/README.md) · [배포 안내](docs/deploy/실행안내.md) · [개발 기록](docs/개발기록.md)
+## [▶ 시연 링크 · 바로 써 보기](https://news-control-room.vercel.app/)
+
+주소는 [news-control-room.vercel.app](https://news-control-room.vercel.app/)입니다. 설치와 로그인 없이 열립니다. 기업을 고르고 소식을 연 뒤 채팅으로 물어보세요.
+
+[시연 영상](#시연-영상) · [서비스 화면](#서비스-화면) · [평가 항목별 증빙](#평가-항목별-증빙) · [시스템 구성도](docs/diagrams/NewsControlRoom_System.png) · [로컬 설치](docs/실행안내.md) · [문서와 그림](docs/README.md) · [배포 안내](docs/deploy/실행안내.md) · [개발 기록](docs/개발기록.md)
 
 미국 경제 발표와 내 관심 기업이 어떤 관계인지 한국어로 확인합니다. **관심 기업 → 기업 선택 → 관련 소식**에서 연결 이유와 아직 확인되지 않은 점을 읽고, 발표 원문과 기업 연차보고서를 열어 대조할 수 있습니다. 매매 추천이나 주가 예측은 제공하지 않습니다.
 
@@ -53,6 +57,20 @@ https://github.com/user-attachments/assets/8773367a-2712-4b3d-a387-2c343608123c
 
 [메뉴별 화면 구성](docs/diagrams/화면설계_전체.png) · [화면별 확인 결과](docs/파일대조-1230.md) · [12월 29일 화면](docs/images/화면_기업별소식.png)
 
+## 평가 항목별 증빙
+
+| 평가 항목 | 확인할 곳 |
+|---|---|
+| 문제 발견 및 정의 | [팀 기획서 02](docs/팀기획서.md#02-문제-정의와-근거) · 사용자, 상황, 근거, 확인한 사실과 가설 |
+| 아이디어 선정 | [팀 기획서 01](docs/팀기획서.md#01-아이디어-선정) · 선정 기준과 비교한 대안 |
+| 데이터 확보 및 분석 | [팀 기획서 04](docs/팀기획서.md#04-rag-지식-문서) · [AI에 들어가는 자료](#어떤-자료가-ai에-들어가나) · [언론 매체 이용 조건 조사](docs/RSS-7.0-C-무료조합.md) |
+| 해결 방안 설계 | [As-Is와 To-Be](docs/팀기획서.md#03-as-is와-to-be) · [시스템 구성도](docs/diagrams/NewsControlRoom_System.png) · [처리 흐름](docs/로직흐름도.md) · [DB 설계](docs/ERD.md) |
+| 시행착오 및 개선 | [처음 계획에서 바뀐 점](docs/팀기획서.md#08-처음-계획에서-바뀐-점) · [개발 기록](docs/개발기록.md) · [배포 기록](docs/deploy/개발기록.md) · [해결한 이슈](https://github.com/KunHeeLee7/news-control-room/issues?q=is%3Aissue+is%3Aclosed) |
+| 검증 및 성찰 | [검증 결과](docs/검증결과.md) · [시험의 한계](docs/RAG-60문항-시험.md#한계) · 팀 회고는 발표 자료에 있습니다 |
+| NPU 기반 추론 구현 | [RNGD 연결 코드](backend/app/rngd.py) · [호출 기록](docs/실제연동-5.7-E.md) · [RNGD 모델 비교 실험](https://github.com/KunHeeLee7/rngd-inference-lab) |
+| RAG 답변 품질 | [RAG 60문항 시험](docs/RAG-60문항-시험.md) · 소식별 채팅의 정답 21개 → 57개. 질문, 정답, 채점은 모두 AI가 했습니다 |
+| 핵심 기능 및 활용 가능성 | [시연 링크](https://news-control-room.vercel.app/) · [시연 영상](#시연-영상) · [자동 시험](.github/workflows/ci.yml) |
+
 ## 어떤 자료가 AI에 들어가나
 
 | 들어오는 자료 | 처리와 표시 | 기업 판정·질문에서 쓰는 범위 |
@@ -97,7 +115,7 @@ https://github.com/user-attachments/assets/8773367a-2712-4b3d-a387-2c343608123c
 
 | 목적 | 시작 방법 | 알아둘 점 |
 |---|---|---|
-| 바로 사용 | [운영 홈페이지](https://news-control-room.vercel.app/) | 개인 키가 필요 없습니다. 중앙 서버의 카드와 분석 결과를 공유하고 선택·읽음·대화는 브라우저별로 관리합니다. |
+| 바로 사용 | [시연 링크](https://news-control-room.vercel.app/) | 개인 키가 필요 없습니다. 중앙 서버의 카드와 분석 결과를 공유하고 선택·읽음·대화는 브라우저별로 관리합니다. |
 | 내 PC에서 수집·질문 | 저장소 루트에서 `uv run start.py` | Git·uv·Node.js 24 권장. 최초 실행에서 RNGD 키와 SEC 연락 이메일을 확인합니다. 서버와 작업자를 함께 켜고 별도 DB를 만듭니다. [설치와 재시작](docs/실행안내.md) |
 | 예시 화면만 확인 | `frontend`에서 `npm ci` 후 `npm run dev` | `VITE_API_URL`을 비운 상태로 실행합니다. 예시 데이터이며 서버·키가 필요 없습니다. [화면 실행](frontend/README.md) |
 | 키 없이 API 확인 | `backend`에서 `uv run --frozen uvicorn app.main:create_demo_app --factory --host 127.0.0.1 --port 8000` | 임시 DB에 일반 소식 5건을 넣습니다. 기업 2곳을 쓰는 [합성 예시](backend/README.md#관심-기업-조회-api)는 별도입니다. |
