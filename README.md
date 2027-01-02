@@ -2,7 +2,7 @@
 
 ## [▶ 시연 링크 · 바로 써 보기](https://news-control-room.vercel.app/)
 
-주소는 [news-control-room.vercel.app](https://news-control-room.vercel.app/)입니다. 설치와 로그인 없이 열립니다. 기업을 고르고 소식을 연 뒤 채팅으로 물어보세요.
+주소는 [news-control-room.vercel.app](https://news-control-room.vercel.app/)입니다. **프로젝트가 끝나 서버는 종료했습니다**(2027년 1월 2일 기준). 지금은 화면만 열리고 소식과 채팅은 나오지 않습니다.
 
 [시연 영상](#시연-영상) · [서비스 화면](#서비스-화면) · [평가 항목별 증빙](#평가-항목별-증빙) · [시스템 구성도](docs/diagrams/NewsControlRoom_System.png) · [로컬 설치](docs/실행안내.md) · [문서와 그림](docs/README.md) · [배포 안내](docs/deploy/실행안내.md) · [개발 기록](docs/개발기록.md)
 
